@@ -43,7 +43,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const base = `from public.fox_lead_daily_snapshots s cross join (${latest}) latest where s.snapshot_date = latest.snapshot_date and ${scope.sql}${requestedTeamFilter}`;
     const sellerBase = `from public.fox_lead_daily_snapshots s left join public.sellers v on v.id = s.seller_id cross join (${latest}) latest where s.snapshot_date = latest.snapshot_date and ${scope.sql}${requestedTeamFilter}`;
 
-    const [summaryResult, sellerResult, reasonResult] = await Promise.all([
+    const [summaryResult, lastSuccessfulRun, sellerResult, reasonResult] = await Promise.all([
       pool.query(`
         select max(s.snapshot_date) as snapshot_date,
           count(*)::int as total_leads,
@@ -54,6 +54,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           count(*) filter (where s.sold is true)::int as vendidos
         ${base}
       `, metricParams),
+      pool.query(`
+        select snapshot_date, created_at
+        from public.fox_import_runs
+        where status = 'completed' and stored_rows > 0
+        order by created_at desc
+        limit 1
+      `),
       pool.query(`
         select s.seller_id, s.team_id,
           case when v.full_name = 'RECURSOS CON BAJA — histórico Fox'
@@ -82,6 +89,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       summary: summaryResult.rows[0] || null,
       bySeller: sellerResult.rows,
       closeReasons: reasonResult.rows,
+      sync: lastSuccessfulRun.rows[0]
+        ? { status: 'success', lastSuccessfulRun: lastSuccessfulRun.rows[0] }
+        : { status: 'pending', lastSuccessfulRun: null },
     });
   } catch (error) {
     console.error('Fox lead metrics failed', error);

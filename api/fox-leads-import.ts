@@ -110,7 +110,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(400).json({ success: false, message: 'Las fechas o la firma del reporte no son válidas.' });
   }
 
-  const leads = (sourceRows as ImportedLead[]).map(cleanLead).filter((row): row is NonNullable<ReturnType<typeof cleanLead>> => row !== null);
+  const rowsByLeadId = new Map<string, NonNullable<ReturnType<typeof cleanLead>>>();
+  for (const sourceRow of sourceRows as ImportedLead[]) {
+    const lead = cleanLead(sourceRow);
+    if (lead) rowsByLeadId.set(lead.lead_id, lead);
+  }
+  const leads = [...rowsByLeadId.values()];
   if (leads.length === 0) return res.status(400).json({ success: false, message: 'No se encontraron IDs de Fox válidos.' });
 
   const db = await pool.connect();

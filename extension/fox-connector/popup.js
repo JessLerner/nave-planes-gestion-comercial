@@ -2,6 +2,15 @@ const time = document.getElementById('time');
 const start = document.getElementById('start');
 const end = document.getElementById('end');
 const status = document.getElementById('status');
+async function findFoxReportTab() {
+  const tabs = await chrome.tabs.query({});
+  return tabs.find(tab => {
+    try {
+      const url = new URL(tab.url || '');
+      return url.origin === 'https://foxcrm.net' && url.pathname === '/app/reporte_cartera_leads.php';
+    } catch { return false; }
+  });
+}
 
 chrome.storage.local.get(['time', 'start', 'end']).then(settings => {
   if (settings.time) time.value = settings.time;
@@ -20,10 +29,10 @@ document.getElementById('open').addEventListener('click', () => {
   chrome.tabs.create({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php' });
 });
 document.getElementById('check').addEventListener('click', async () => {
-  const tabs = await chrome.tabs.query({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php*' });
-  if (!tabs[0]?.id) { status.textContent = 'Abrí el reporte de Fox e iniciá sesión.'; return; }
+  const tab = await findFoxReportTab();
+  if (tab?.id == null) { status.textContent = 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   try {
-    const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'inspect-fox-report' });
+    const result = await chrome.tabs.sendMessage(tab.id, { type: 'inspect-fox-report' });
     status.textContent = result?.ready ? 'Sesión y controles del reporte detectados. Sincronización aún no habilitada.' : 'No se detectaron los controles del reporte. Comprobá la sesión de Fox.';
   } catch {
     status.textContent = 'No se pudo inspeccionar Fox. Recargá la página del reporte y volvé a intentar.';
@@ -31,11 +40,11 @@ document.getElementById('check').addEventListener('click', async () => {
 });
 document.getElementById('export').addEventListener('click', async () => {
   if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
-  const tabs = await chrome.tabs.query({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php*' });
-  if (!tabs[0]?.id) { status.textContent = 'Abrí el reporte de Fox e iniciá sesión.'; return; }
+  const tab = await findFoxReportTab();
+  if (tab?.id == null) { status.textContent = 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   status.textContent = 'Actualizando el listado de Fox…';
   try {
-    const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'export-current-report', start: start.value, end: end.value });
+    const result = await chrome.tabs.sendMessage(tab.id, { type: 'export-current-report', start: start.value, end: end.value });
     status.textContent = result?.message || 'No se pudo iniciar la exportación.';
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
 });

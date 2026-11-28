@@ -1,5 +1,6 @@
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
+import { compareFoxImport } from '../src/services/fox/importFreshness';
 
 type ImportedLead = {
   leadId?: unknown;
@@ -95,8 +96,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const periodEnd = date(body?.periodEnd);
   const fileName = text(body?.fileName, 240);
   const fileHash = text(body?.fileHash, 64);
+  const extractedAt = timestamp(body?.extractedAt);
   const sourceRows = Array.isArray(body?.leads) ? body?.leads : null;
-  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !sourceRows || sourceRows.length === 0 || sourceRows.length > MAX_ROWS) {
+  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !extractedAt || Date.parse(extractedAt) > Date.now() + 60_000 || !sourceRows || sourceRows.length === 0 || sourceRows.length > MAX_ROWS) {
     return res.status(400).json({ success: false, message: 'El reporte no tiene un formato o tamaño válido.' });
   }
   if (periodStart > periodEnd || snapshotDate < periodStart || snapshotDate > periodEnd || !/^[a-f0-9]{64}$/i.test(fileHash)) {
@@ -122,6 +124,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     // All full-report publications serialize, including replacements of the
     // same day. The delete and inserts remain invisible until commit.
     await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    const last = await db.query<{ id: string; extracted_at: string | null; source_file_sha256: string; stored_rows: number; unmapped_rows: number; period_start: string; period_end: string; snapshot_date: string }>(`select id, summary->>'extractedAt' as extracted_at, source_file_sha256, stored_rows, unmapped_rows, period_start::text, period_end::text, snapshot_date::text from public.fox_import_runs where status='completed' and summary->>'via'='full_report' order by created_at desc,id desc limit 1`);
+    const previous = last.rows[0];
+    const freshness = previous?.extracted_at ? compareFoxImport(
+      { extractedAt, hash: fileHash, periodStart, periodEnd, snapshotDate },
+      { extractedAt: previous.extracted_at, hash: previous.source_file_sha256, periodStart: previous.period_start, periodEnd: previous.period_end, snapshotDate: previous.snapshot_date },
+    ) : 'newer';
+    if (freshness !== 'newer') {
+      await db.query('rollback');
+      if (freshness === 'repeat' && previous) {
+        return res.status(200).json({ success: true, runId: previous.id, stored: previous.stored_rows, unmappedRows: previous.unmapped_rows, repeated: true });
+      }
+      return res.status(409).json({ success: false, message: 'El reporte no es más reciente que el último corte importado.' });
+    }
     await db.query('delete from public.fox_lead_daily_snapshots where snapshot_date = $1', [snapshotDate]);
     const run = await db.query(`
       insert into public.fox_import_runs (
@@ -187,7 +202,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
-    const summary = { via: 'full_report', stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
+    const summary = { via: 'full_report', extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     await db.query('commit');
     return res.status(200).json({ success: true, runId, ...summary });

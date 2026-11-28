@@ -11,6 +11,7 @@ export const FoxReportImportPanel: React.FC = () => {
   const { session } = useAuth();
   const [snapshotDate, setSnapshotDate] = useState(isoToday());
   const [periodStart, setPeriodStart] = useState(firstDayOfMonth());
+  const [extractedAt, setExtractedAt] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<FoxLeadReportPreview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -34,7 +35,7 @@ export const FoxReportImportPanel: React.FC = () => {
   };
 
   const upload = async () => {
-    if (!file || !preview || !periodValid || !session || preview.invalidRows > 0 || preview.rows.length === 0) return;
+    if (!file || !preview || !periodValid || !session || !extractedAt || preview.invalidRows > 0 || preview.rows.length === 0) return;
     setLoading(true);
     setMessage(null);
     try {
@@ -42,7 +43,7 @@ export const FoxReportImportPanel: React.FC = () => {
       const response = await fetch('/api/fox-leads-import', {
         method: 'POST',
         headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, fileName: file.name, fileHash: preview.sha256, leads: preview.rows }),
+        body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName: file.name, fileHash: preview.sha256, leads: preview.rows }),
       });
       const result = await response.json() as ImportResult;
       if (!response.ok || !result.success) throw new Error(result.message || 'La importación fue rechazada.');
@@ -71,6 +72,9 @@ export const FoxReportImportPanel: React.FC = () => {
       <label className="text-xs font-semibold text-slate-300">Corte del reporte
         <input type="date" value={snapshotDate} onChange={event => setSnapshotDate(event.target.value)} className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
       </label>
+      <label className="text-xs font-semibold text-slate-300">Fecha y hora de extracción en Fox
+        <input type="datetime-local" value={extractedAt} onChange={event => setExtractedAt(event.target.value)} className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />
+      </label>
       <label className="text-xs font-semibold text-slate-300">Archivo Fox (CSV o XLS)
         <input type="file" accept=".csv,.xls,.xlsx" onChange={event => void chooseFile(event.target.files?.[0] ?? null)} className="mt-1.5 block w-full text-xs text-slate-400 file:mr-3 file:rounded file:border-0 file:bg-slate-700 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white" />
       </label>
@@ -86,7 +90,7 @@ export const FoxReportImportPanel: React.FC = () => {
     {message && <p className="mt-3 rounded border border-slate-700 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">{message}</p>}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
       <span className="flex items-center gap-1.5 text-[11px] text-slate-500"><LockKeyhole className="h-3.5 w-3.5" /> No se conserva el archivo ni PII de clientes.</span>
-      <button type="button" disabled={!preview || !file || !periodValid || loading || preview.invalidRows > 0 || preview.rows.length === 0 || preview.rows.length > 20000} onClick={() => void upload()} className="inline-flex items-center gap-2 rounded bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-50">
+      <button type="button" disabled={!preview || !file || !periodValid || !extractedAt || loading || preview.invalidRows > 0 || preview.rows.length === 0 || preview.rows.length > 20000} onClick={() => void upload()} className="inline-flex items-center gap-2 rounded bg-orange-500 px-3 py-2 text-xs font-bold text-white hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-50">
         {loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />} Registrar corte diario
       </button>
     </div>

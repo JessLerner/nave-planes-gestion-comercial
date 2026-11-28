@@ -4,6 +4,7 @@ import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 const rawConnectionString = process.env.POSTGRES_URL || process.env.DATABASE_URL || '';
 const pool = databasePool(rawConnectionString);
+const canReviewUnscopedMappings = (role: string) => role !== 'supervisor';
 
 async function userIdFromRequest(req: ApiRequest) {
   const header = req.headers?.authorization;
@@ -27,6 +28,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
     const profile = await accessProfile(db, userId);
     if (!profile || !['admin','direccion', 'supervisor'].includes(profile.role)) return res.status(403).json({ success: false, message: 'No tenés permisos para revisar asociaciones de Fox.' });
+    // Unmapped Fox identities have no reliable team until confirmed. The
+    // historical handler returned all users and staff to every supervisor.
+    if (!canReviewUnscopedMappings(profile.role)) return res.status(403).json({ success: false, message: 'La revisión de asociaciones queda reservada a Administración.' });
     if (req.method === 'GET') {
       const [users, historicalMappings, resources, pendingSuggestions] = await Promise.all([
         db.query(`

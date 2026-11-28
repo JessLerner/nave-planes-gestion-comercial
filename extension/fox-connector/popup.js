@@ -19,3 +19,13 @@ document.getElementById('save').addEventListener('click', async () => {
 document.getElementById('open').addEventListener('click', () => {
   chrome.tabs.create({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php' });
 });
+document.getElementById('check').addEventListener('click', async () => {
+  const tabs = await chrome.tabs.query({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php*' });
+  if (!tabs[0]?.id) { status.textContent = 'Abrí el reporte de Fox e iniciá sesión.'; return; }
+  try {
+    const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'inspect-fox-report' });
+    status.textContent = result?.ready ? 'Sesión y controles del reporte detectados. Sincronización aún no habilitada.' : 'No se detectaron los controles del reporte. Comprobá la sesión de Fox.';
+  } catch {
+    status.textContent = 'No se pudo inspeccionar Fox. Recargá la página del reporte y volvé a intentar.';
+  }
+});

@@ -1,4 +1,3 @@
-import { confidentNameMatch, matchesSupervisorContext } from './lib/name-match';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 
@@ -43,12 +42,6 @@ const timestamp = (value: unknown) => {
 const normalizeUser = (value: string | null) => value
   ? value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ').toLowerCase()
   : null;
-
-const nameSignature = (value: string | null) => normalizeUser(value)
-  ?.split(' ')
-  .filter(Boolean)
-  .sort((left, right) => left.localeCompare(right, 'es-AR'))
-  .join(' ') || null;
 
 async function verifySupabaseAccessToken(req: ApiRequest) {
   const header = req.headers?.authorization;
@@ -112,8 +105,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const rowsByLeadId = new Map<string, NonNullable<ReturnType<typeof cleanLead>>>();
   for (const sourceRow of sourceRows as ImportedLead[]) {
+    if (!sourceRow || typeof sourceRow !== 'object') return res.status(400).json({ success: false, message: 'El reporte contiene filas inválidas.' });
     const lead = cleanLead(sourceRow);
-    if (lead) rowsByLeadId.set(lead.lead_id, lead);
+    if (!lead) return res.status(400).json({ success: false, message: 'El reporte contiene IDs inválidos.' });
+    rowsByLeadId.set(lead.lead_id, lead);
   }
   const leads = [...rowsByLeadId.values()];
   if (leads.length === 0) return res.status(400).json({ success: false, message: 'No se encontraron IDs de Fox válidos.' });
@@ -136,24 +131,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       from public.fox_user_mappings m
       left join public.sellers s on s.id = m.seller_id
     `);
-    const resourceResult = await db.query(`
-      select seller.id as seller_id, seller.team_id, staff.full_name, responsible.full_name as responsible_name
-      from public.staff_members staff
-      join public.sellers seller on seller.staff_member_id=staff.id
-      left join public.staff_members responsible on responsible.id=staff.responsible_staff_id
-      where staff.active=true and seller.active=true
-    `);
     const mappings = new Map<string, { sellerId: string | null; teamId: string | null }>();
     for (const row of mappingResult.rows) mappings.set(row.fox_user_key, { sellerId: row.seller_id, teamId: row.team_id });
     const unmappedNames = new Set<string>();
     const enriched = leads.map(lead => {
-      const candidate = confidentNameMatch(lead.fox_user_name, resourceResult.rows);
-      const automatic = candidate && matchesSupervisorContext(lead.fox_supervisor_name, candidate.responsible_name)
-        ? { sellerId: candidate.seller_id, teamId: candidate.team_id }
-        : undefined;
       const assignment = lead.fox_user_key
-        ? mappings.get(lead.fox_user_key) || automatic
-        : automatic ? { sellerId: automatic.sellerId, teamId: automatic.teamId } : undefined;
+        ? mappings.get(lead.fox_user_key)
+        : undefined;
       if (lead.fox_user_name && !assignment) unmappedNames.add(lead.fox_user_name);
       return { ...lead, seller_id: assignment?.sellerId ?? null, team_id: assignment?.teamId ?? null };
     });
@@ -205,7 +189,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(200).json({ success: true, runId, ...summary });
   } catch (error) {
     await db.query('rollback');
-    console.error('Fox lead import failed', error);
+    console.error('Fox lead import failed');
     return res.status(500).json({ success: false, message: 'No se pudo registrar el reporte de Fox. No se guardaron filas parciales.' });
   } finally {
     db.release();

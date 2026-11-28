@@ -29,3 +29,13 @@ document.getElementById('check').addEventListener('click', async () => {
     status.textContent = 'No se pudo inspeccionar Fox. Recargá la página del reporte y volvé a intentar.';
   }
 });
+document.getElementById('export').addEventListener('click', async () => {
+  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  const tabs = await chrome.tabs.query({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php*' });
+  if (!tabs[0]?.id) { status.textContent = 'Abrí el reporte de Fox e iniciá sesión.'; return; }
+  status.textContent = 'Actualizando el listado de Fox…';
+  try {
+    const result = await chrome.tabs.sendMessage(tabs[0].id, { type: 'export-current-report', start: start.value, end: end.value });
+    status.textContent = result?.message || 'No se pudo iniciar la exportación.';
+  } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
+});

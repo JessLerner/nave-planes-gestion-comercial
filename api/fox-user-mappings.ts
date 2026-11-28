@@ -30,7 +30,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (req.method === 'GET') {
       const [users, historicalMappings, resources, pendingSuggestions] = await Promise.all([
         db.query(`
-          with latest as (select max(snapshot_date) as snapshot_date from public.fox_lead_daily_snapshots)
+          with latest as (select coalesce((select snapshot_date from public.fox_import_runs where status='completed' and summary->>'via'='full_report' order by created_at desc,id desc limit 1),(select max(snapshot_date) from public.fox_lead_daily_snapshots)) as snapshot_date)
           select s.fox_user_key, max(s.fox_user_name) as fox_user_name,
             max(s.fox_supervisor_name) as fox_supervisor_name, count(*)::int as lead_count
           from public.fox_lead_daily_snapshots s cross join latest
@@ -38,7 +38,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           group by s.fox_user_key order by lead_count desc, fox_user_name
         `),
         db.query(`
-          with latest as (select max(snapshot_date) as snapshot_date from public.fox_lead_daily_snapshots)
+          with latest as (select coalesce((select snapshot_date from public.fox_import_runs where status='completed' and summary->>'via'='full_report' order by created_at desc,id desc limit 1),(select max(snapshot_date) from public.fox_lead_daily_snapshots)) as snapshot_date)
           select m.fox_user_key,
             coalesce(max(s.fox_user_name), m.fox_user_name) as fox_user_name,
             max(s.fox_supervisor_name) as fox_supervisor_name,

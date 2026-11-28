@@ -60,7 +60,7 @@ export const FoxMetricsPanel: React.FC = () => {
     {summary && <>
       <section className="rounded-lg border border-slate-800 bg-slate-900 px-4 py-3 text-xs text-slate-300">
         {sync?.status === 'success' && sync.lastSuccessfulRun
-          ? <>Último lote registrado: corte {formatDate(sync.lastSuccessfulRun.snapshot_date)} · {formatDateTime(sync.lastSuccessfulRun.created_at)}. La carga completa requiere verificar todos sus lotes.</>
+          ? <>Última importación completa: corte {formatDate(sync.lastSuccessfulRun.snapshot_date)} · {formatDateTime(sync.lastSuccessfulRun.created_at)}.</>
           : <>Sincronización: <strong className="text-amber-300">sin importación exitosa registrada</strong>.</>}
       </section>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5"><Kpi title="Cartera total" value={fmt(summary.total_leads)} detail={`Corte: ${summary.snapshot_date.slice(0, 10).split('-').reverse().join('/')}`} tone="text-white" /><Kpi title="Sin gestión" value={fmt(summary.sin_gestion)} detail={pct(summary.sin_gestion)} tone="text-amber-300" /><Kpi title="Con gestión" value={fmt(summary.con_gestion)} detail={pct(summary.con_gestion)} tone="text-sky-300" /><Kpi title="Abiertos" value={fmt(summary.abiertos)} detail={pct(summary.abiertos)} tone="text-violet-300" /><Kpi title="Cerrados" value={fmt(summary.cerrados)} detail={`Vendidos: ${fmt(summary.vendidos)}`} tone="text-emerald-300" /></div>

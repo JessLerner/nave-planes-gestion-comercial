@@ -39,7 +39,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const metricParams = requestedTeam !== 'all' ? [...scope.params, requestedTeam] : scope.params;
     const requestedTeamFilter = requestedTeam !== 'all' ? ` and s.team_id = $${metricParams.length}` : '';
     const normalizedStatus = "lower(translate(trim(coalesce(s.lead_status, '')), 'áéíóúü', 'aeiouu'))";
-    const latest = `select max(snapshot_date) as snapshot_date from public.fox_lead_daily_snapshots`;
+    const latest = `select coalesce((select snapshot_date from public.fox_import_runs where status = 'completed' and summary->>'via' = 'full_report' order by created_at desc, id desc limit 1), (select max(snapshot_date) from public.fox_lead_daily_snapshots)) as snapshot_date`;
     const base = `from public.fox_lead_daily_snapshots s cross join (${latest}) latest where s.snapshot_date = latest.snapshot_date and ${scope.sql}${requestedTeamFilter}`;
     const sellerBase = `from public.fox_lead_daily_snapshots s left join public.sellers v on v.id = s.seller_id cross join (${latest}) latest where s.snapshot_date = latest.snapshot_date and ${scope.sql}${requestedTeamFilter}`;
 
@@ -57,7 +57,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       pool.query(`
         select snapshot_date, created_at
         from public.fox_import_runs
-        where status = 'completed' and stored_rows > 0
+        where status = 'completed' and stored_rows > 0 and summary->>'via' = 'full_report'
         order by created_at desc
         limit 1
       `),

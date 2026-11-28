@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "NAVE.Plan Fox Connector",
+  "version": "0.1.0",
+  "description": "Preparación del conector de cartera Fox para NAVE.Plan.",
+  "permissions": ["storage"],
+  "action": { "default_popup": "popup.html" }
+}

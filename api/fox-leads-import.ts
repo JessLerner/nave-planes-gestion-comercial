@@ -119,10 +119,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if ((profile.rows[0]?.role !== 'admin' && profile.rows[0]?.role !== 'direccion')) return res.status(403).json({ success: false, message: 'Sólo Administración puede importar reportes de Fox.' });
 
     await db.query('begin');
+    // All full-report publications serialize, including replacements of the
+    // same day. The delete and inserts remain invisible until commit.
+    await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    await db.query('delete from public.fox_lead_daily_snapshots where snapshot_date = $1', [snapshotDate]);
     const run = await db.query(`
       insert into public.fox_import_runs (
-        snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by
-      ) values ($1, $2, $3, $4, $5, $6, $7) returning id
+        snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, created_at
+      ) values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) returning id
     `, [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
     const runId = run.rows[0].id as string;
 
@@ -183,13 +187,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
-    const summary = { stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
+    const summary = { via: 'full_report', stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     await db.query('commit');
     return res.status(200).json({ success: true, runId, ...summary });
   } catch (error) {
     await db.query('rollback');
     console.error('Fox lead import failed');
+    try {
+      await db.query(`insert into public.fox_import_runs
+        (snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, status, summary)
+        values ($1,$2,$3,$4,$5,$6,$7,'failed', '{"code":"IMPORT_FAILED"}'::jsonb)`,
+      [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
+    } catch {
+      console.error('Fox import failure could not be recorded');
+    }
     return res.status(500).json({ success: false, message: 'No se pudo registrar el reporte de Fox. No se guardaron filas parciales.' });
   } finally {
     db.release();

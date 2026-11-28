@@ -7,7 +7,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const refresh = list?.querySelector('button[onclick^="getListado"]');
   const exportXls = list?.querySelector('button[onclick^="exportarListadoXLS"]');
   if (message?.type === 'inspect-fox-report') {
-    sendResponse({ ready: Boolean(start && end && refresh && exportXls) });
+    sendResponse({ ready: Boolean(start && end && list && refresh && exportXls), missing: [!start && 'fecha inicial', !end && 'fecha final', !list && 'listado', !refresh && 'actualización', !exportXls && 'exportación'].filter(Boolean) });
     return;
   }
   if (message?.type !== 'export-current-report') return;
@@ -19,7 +19,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ message: 'Seleccioná primero en Fox el mismo período indicado en la extensión.' });
     return;
   }
-  if (list.querySelector('tbody tr')) {
+  const hasVisibleRows = () => [...list.querySelectorAll('tbody tr')].some(row => row.getClientRects().length > 0);
+  if (hasVisibleRows()) {
     sendResponse({ message: 'Recargá el reporte de Fox antes de exportar para evitar usar un listado anterior.' });
     return;
   }
@@ -29,7 +30,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (list.querySelector('tbody tr') && !list.innerText.includes('Todavía no cargaste el listado')) {
+      if (hasVisibleRows() && !list.innerText.includes('Todavía no cargaste el listado')) {
         exportXls.click();
         finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');
       }

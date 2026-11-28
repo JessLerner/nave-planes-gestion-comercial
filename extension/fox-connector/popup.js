@@ -4,12 +4,22 @@ const end = document.getElementById('end');
 const status = document.getElementById('status');
 async function findFoxReportTab() {
   const tabs = await chrome.tabs.query({});
-  return tabs.find(tab => {
+  const candidates = tabs.filter(tab => {
     try {
       const url = new URL(tab.url || '');
       return url.origin === 'https://foxcrm.net' && url.pathname === '/app/reporte_cartera_leads.php';
     } catch { return false; }
-  });
+  }).sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+  let missing = null;
+  for (const tab of candidates) {
+    if (tab.id == null) continue;
+    try {
+      const probe = await chrome.tabs.sendMessage(tab.id, { type: 'inspect-fox-report' });
+      if (probe?.ready) return { tab, found: true, missing: [] };
+      if (probe?.missing?.length) missing = probe.missing;
+    } catch { /* another open report tab may have been reloaded */ }
+  }
+  return { tab: null, found: candidates.length > 0, missing };
 }
 
 chrome.storage.local.get(['time', 'start', 'end']).then(settings => {
@@ -29,8 +39,8 @@ document.getElementById('open').addEventListener('click', () => {
   chrome.tabs.create({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php' });
 });
 document.getElementById('check').addEventListener('click', async () => {
-  const tab = await findFoxReportTab();
-  if (tab?.id == null) { status.textContent = 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
+  const { tab, found, missing } = await findFoxReportTab();
+  if (tab?.id == null) { status.textContent = missing?.length ? `No se detectaron controles: ${missing.join(', ')}.` : found ? 'Fox está abierto, pero la extensión no pudo conectarse. Recargá esa pestaña.' : 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   try {
     const result = await chrome.tabs.sendMessage(tab.id, { type: 'inspect-fox-report' });
     status.textContent = result?.ready ? 'Sesión y controles del reporte detectados. Sincronización aún no habilitada.' : 'No se detectaron los controles del reporte. Comprobá la sesión de Fox.';
@@ -40,8 +50,8 @@ document.getElementById('check').addEventListener('click', async () => {
 });
 document.getElementById('export').addEventListener('click', async () => {
   if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
-  const tab = await findFoxReportTab();
-  if (tab?.id == null) { status.textContent = 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
+  const { tab, found, missing } = await findFoxReportTab();
+  if (tab?.id == null) { status.textContent = missing?.length ? `No se detectaron controles: ${missing.join(', ')}.` : found ? 'Fox está abierto, pero la extensión no pudo conectarse. Recargá esa pestaña.' : 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   status.textContent = 'Actualizando el listado de Fox…';
   try {
     const result = await chrome.tabs.sendMessage(tab.id, { type: 'export-current-report', start: start.value, end: end.value });

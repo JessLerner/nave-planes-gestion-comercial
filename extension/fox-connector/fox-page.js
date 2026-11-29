@@ -29,7 +29,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (hasVisibleRows() && !list.innerText.includes('Todavía no cargaste el listado')) {
           observer.disconnect();
           if (message.type === 'capture-current-report') {
-            captureFoxExport().then(report => finish('Reporte capturado; todavía no se importó en NAVE.Plan.', { report, extractedAt:new Date().toISOString() })).catch(() => finish('No se pudo capturar el reporte Fox. Verificá la sesión e intentá nuevamente.'));
+            captureFoxExport().then(report => finish('Reporte capturado; todavía no se importó en NAVE.Plan.', { report, extractedAt:new Date().toISOString() })).catch(error => {
+              const known = ['Fox no expuso los parámetros de exportación.', 'Fox no devolvió el reporte; verificá la sesión.', 'El archivo Fox está vacío o supera el tamaño permitido.', 'Fox no devolvió un archivo de reporte válido.'];
+              finish(known.includes(error?.message) ? error.message : 'Falló la comunicación con Fox durante la captura.');
+            });
           } else {
             exportXls.click();
             finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');

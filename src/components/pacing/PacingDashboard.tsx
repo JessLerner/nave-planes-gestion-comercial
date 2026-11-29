@@ -10,6 +10,7 @@ type Sale = { team_id: string; seller_id: string | null; brand: string; count: n
 type Report = {
   teams: Team[];
   sellers: Seller[];
+  current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
   sales: Sale[];
   today: string;
   month: string;
@@ -177,6 +178,7 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
   const sellers = report.sellers.filter(seller => teamIds.has(seller.team_id) && (!sellerId || seller.id === sellerId));
+  const currentRoster = report.current_roster.filter(seller => teamIds.has(seller.team_id));
   const sales = report.sales.filter(sale => teamIds.has(sale.team_id) && (!sellerId || sale.seller_id === sellerId));
   const days = calculateWorkingDays(period.start, period.end, today);
   const elapsed = today < period.start ? 0 : days.elapsedWorkingDays;
@@ -271,6 +273,21 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
               </table>
             </div>
           </section>
+          {currentRoster.length > 0 && (
+            <section className={`${section} p-4`} aria-labelledby="commercial-current-roster">
+              <h3 id="commercial-current-roster" className="font-semibold">Vendedores activos hoy</h3>
+              {teams.map(team => {
+                const roster = currentRoster.filter(seller => seller.team_id === team.id);
+                if (!roster.length) return null;
+                return <div key={team.id} className="mt-3">
+                  <h4 className="text-sm font-medium text-slate-200">{team.name} · {roster.length}</h4>
+                  <ul className="mt-1 grid gap-1 text-sm text-slate-300 sm:grid-cols-2 lg:grid-cols-3">
+                    {roster.map(seller => <li key={seller.id}>{seller.name}</li>)}
+                  </ul>
+                </div>;
+              })}
+            </section>
+          )}
           <section className={section} aria-labelledby="commercial-sellers">
             <h3 id="commercial-sellers" className="p-4 font-semibold">{period.open ? "Vendedores activos" : "Vendedores con ventas atribuidas"}</h3>
             {period.open && sellers.length > 0 && (

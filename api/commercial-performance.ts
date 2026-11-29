@@ -49,7 +49,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const period = resolveCommercialPeriod(month, today, configured.rows, selection);
 
     const result = await pool.query(commercialPerformanceQuery, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
-      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open]);
+      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open, !period.open && period.target === null && month === today.slice(0, 7)]);
 
     return res.status(200).json({ ...result.rows[0], period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
   } catch {
@@ -134,6 +134,9 @@ export const commercialPerformanceQuery = `
           or exists (select 1 from sales where team_id = 'exception')
       )
       select coalesce((select jsonb_agg(t order by t.name, t.id) from report_teams t), '[]') as teams,
+             coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'team_id', s.team_id, 'name', s.name)
+               order by s.name, s.id) from current_sellers s
+               where $8::boolean and s.team_id <> 'exception'), '[]') as current_roster,
              coalesce((select jsonb_agg(s order by s.name, s.id, s.team_id) from report_sellers s), '[]') as sellers,
              coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
                'seller_id', s.id, 'brand', sales.brand, 'count', sales.count))

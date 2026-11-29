@@ -48,8 +48,8 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       ($1,$3,'Fiat','2026-10-31','pending_scoring')`, [teamA, sellerA, sellerB]);
 
     const query = commercialPerformanceQuery.replaceAll('public.', 'pg_temp.');
-    const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean) =>
-      (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open])).rows[0];
+    const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false) =>
+      (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open, currentRoster])).rows[0];
 
     const fromA = await read('gerente', managerA, [teamA], [supervisorA], true);
     assert.deepEqual(fromA.sales, []);
@@ -63,7 +63,12 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
 
     const supervision = await read('supervisor', supervisorA, [teamA], [supervisorA, exception], true);
     assert.deepEqual(supervision.sales, [{ team_id: teamA, seller_id: sellerB, brand: 'Fiat', count: 1 }]);
+    const withoutCalendar = await read('supervisor', supervisorB, [teamB], [supervisorB, transferred], false, true);
+    assert.deepEqual(withoutCalendar.sales, []);
+    assert.deepEqual(withoutCalendar.sellers, []);
+    assert.deepEqual(withoutCalendar.current_roster, [{ id: sellerA, team_id: teamB, name: 'Persona trasladada' }]);
     const closed = await read('admin', null, [teamA, teamB], [transferred, exception], false);
+    assert.deepEqual(closed.current_roster, []);
     assert.equal(closed.sales.length, 2);
     assert.ok(closed.sales.every((sale: { team_id: string; count: number }) => sale.team_id === teamA && sale.count === 1));
     assert.ok(closed.teams.every((team: { manager: string | null; supervisor: string | null }) =>

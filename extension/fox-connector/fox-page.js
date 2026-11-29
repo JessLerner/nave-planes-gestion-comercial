@@ -1,4 +1,4 @@
-// The connector never reads or sends customer records from the page.
+// Report bytes are handled only for an explicitly requested capture.
 let exporting = false;
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const start = document.querySelector('input[name="fecha_desde"]');
@@ -10,7 +10,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ ready: Boolean(start && end && list && refresh && exportXls), missing: [!start && 'fecha inicial', !end && 'fecha final', !list && 'listado', !refresh && 'actualización', !exportXls && 'exportación'].filter(Boolean) });
     return;
   }
-  if (message?.type !== 'export-current-report') return;
+  if (message?.type !== 'export-current-report' && message?.type !== 'capture-current-report') return;
   if (exporting) { sendResponse({ message: 'Ya hay una exportación en curso.' }); return; }
   const toFoxDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}` : '';
   if (!start || !end || !list || !refresh || !exportXls || !toFoxDate(message.start) || !toFoxDate(message.end)) {
@@ -20,15 +20,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const hasVisibleRows = () => [...list.querySelectorAll('tbody tr')].some(row => row.getClientRects().length > 0);
   exporting = true;
   let settled = false, timer, deadline, observer;
-  const finish = messageText => { if (settled) return; settled = true; exporting = false; clearTimeout(timer); clearTimeout(deadline); observer?.disconnect(); sendResponse({ message: messageText }); };
+  const finish = (messageText, result = {}) => { if (settled) return; settled = true; exporting = false; clearTimeout(timer); clearTimeout(deadline); observer?.disconnect(); sendResponse({ message: messageText, ...result }); };
   const runExport = () => {
     if (hasVisibleRows()) { finish('Recargá el reporte de Fox antes de exportar para evitar usar un listado anterior.'); return; }
     observer = new MutationObserver(() => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (hasVisibleRows() && !list.innerText.includes('Todavía no cargaste el listado')) {
-          exportXls.click();
-          finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');
+          observer.disconnect();
+          if (message.type === 'capture-current-report') {
+            captureFoxExport().then(report => finish('Reporte capturado; todavía no se importó en NAVE.Plan.', { report, extractedAt:new Date().toISOString() })).catch(() => finish('No se pudo capturar el reporte Fox. Verificá la sesión e intentá nuevamente.'));
+          } else {
+            exportXls.click();
+            finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');
+          }
         }
       }, 1200);
     });

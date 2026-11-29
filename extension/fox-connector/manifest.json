@@ -7,7 +7,7 @@
   "host_permissions": ["https://foxcrm.net/app/reporte_cartera_leads.php*"],
   "content_scripts": [
     { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-picker-main.js"], "world": "MAIN" },
-    { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-page.js"] }
+    { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-capture.js", "fox-page.js"] }
   ],
   "action": { "default_popup": "popup.html" }
 }

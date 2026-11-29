@@ -1,4 +1,5 @@
 const time = document.getElementById('time');
+const auto = document.getElementById('auto');
 const start = document.getElementById('start');
 const end = document.getElementById('end');
 const status = document.getElementById('status');
@@ -22,18 +23,21 @@ async function findFoxReportTab() {
   return { tab: null, found: candidates.length > 0, missing };
 }
 
-chrome.storage.local.get(['time', 'start', 'end']).then(settings => {
+chrome.storage.local.get(['time', 'auto', 'start', 'end', 'lastSuccess']).then(settings => {
   if (settings.time) time.value = settings.time;
+  auto.checked = settings.auto === true;
   if (settings.start) start.value = settings.start;
   if (settings.end) end.value = settings.end;
+  if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${new Date(settings.lastSuccess.at).toLocaleString('es-AR')} · ${settings.lastSuccess.stored} registros.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
   if (!time.value || !start.value || !end.value || start.value > end.value) {
     status.textContent = 'Indicá una hora y un período válido.';
     return;
   }
-  await chrome.storage.local.set({ time: time.value, start: start.value, end: end.value });
-  status.textContent = 'Configuración guardada. La sincronización aún no está habilitada.';
+  await chrome.storage.local.set({ time: time.value, auto:auto.checked, start: start.value, end: end.value });
+  await chrome.runtime.sendMessage({type:'navefox:reschedule'});
+  status.textContent = 'Configuración guardada.';
 });
 document.getElementById('open').addEventListener('click', () => {
   chrome.tabs.create({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php' });
@@ -43,7 +47,7 @@ document.getElementById('check').addEventListener('click', async () => {
   if (tab?.id == null) { status.textContent = missing?.length ? `No se detectaron controles: ${missing.join(', ')}.` : found ? 'Fox está abierto, pero la extensión no pudo conectarse. Recargá esa pestaña.' : 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   try {
     const result = await chrome.tabs.sendMessage(tab.id, { type: 'inspect-fox-report' });
-    status.textContent = result?.ready ? 'Sesión y controles del reporte detectados. Sincronización aún no habilitada.' : 'No se detectaron los controles del reporte. Comprobá la sesión de Fox.';
+    status.textContent = result?.ready ? 'Sesión y controles del reporte detectados.' : 'No se detectaron los controles del reporte. Comprobá la sesión de Fox.';
   } catch {
     status.textContent = 'No se pudo inspeccionar Fox. Recargá la página del reporte y volvé a intentar.';
   }
@@ -68,4 +72,18 @@ document.getElementById('capture').addEventListener('click', async () => {
     const result = await chrome.tabs.sendMessage(tab.id, { type:'capture-current-report', start:start.value, end:end.value });
     status.textContent = result?.report?.size ? `Captura verificada (${result.report.size} bytes). Todavía no se importó en NAVE.Plan.` : result?.message || 'No se pudo capturar el reporte.';
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
+});
+
+document.getElementById('sync').addEventListener('click', async () => {
+  const button = document.getElementById('sync');
+  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  button.disabled = true;
+  try {
+    await chrome.storage.local.set({start:start.value,end:end.value});
+    status.textContent = 'Sincronizando con Fox y NAVE.Plan…';
+    const result = await chrome.runtime.sendMessage({type:'navefox:sync-now'});
+    status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros.` : result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
+  } catch {
+    status.textContent = 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
+  } finally { button.disabled = false; }
 });

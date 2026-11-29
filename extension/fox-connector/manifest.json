@@ -3,11 +3,13 @@
   "name": "NAVE.Plan Fox Connector",
   "version": "0.1.0",
   "description": "Preparación del conector de cartera Fox para NAVE.Plan.",
-  "permissions": ["storage", "tabs"],
-  "host_permissions": ["https://foxcrm.net/app/reporte_cartera_leads.php*"],
+  "permissions": ["storage", "tabs", "alarms", "notifications"],
+  "host_permissions": ["https://foxcrm.net/app/reporte_cartera_leads.php*", "https://gestioncomercial.naveplan.workers.dev/*"],
   "content_scripts": [
     { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-picker-main.js"], "world": "MAIN" },
-    { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-capture.js", "fox-page.js"] }
+    { "matches": ["https://foxcrm.net/app/reporte_cartera_leads.php*"], "js": ["fox-capture.js", "fox-page.js"] },
+    { "matches": ["https://gestioncomercial.naveplan.workers.dev/*"], "js": ["nave-bridge.js"] }
   ],
+  "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html" }
 }

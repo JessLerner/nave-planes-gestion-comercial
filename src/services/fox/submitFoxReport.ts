@@ -1,6 +1,6 @@
 import type { FoxLeadReportPreview } from './parseFoxLeadReport';
 
-export type FoxImportResult = { success?: boolean; message?: string; stored?: number; unmappedRows?: number; runId?: string };
+export type FoxImportResult = { success?: boolean; message?: string; stored?: number; unmappedRows?: number; runId?: string; repeated?: boolean };
 
 /** Shared authenticated transport for the manual importer and connector. */
 export async function submitFoxReport(input: {
@@ -23,4 +23,13 @@ export async function submitFoxReport(input: {
   const result = await response.json() as FoxImportResult;
   if (!response.ok || !result.success) throw new Error(result.message || 'La importación fue rechazada.');
   return result;
+}
+
+/** Confirm that metrics now refer to the run acknowledged by the importer. */
+export async function confirmFoxReport(accessToken: string, runId: string): Promise<boolean> {
+  if (!accessToken || !runId) return false;
+  const response = await fetch('/api/fox-leads-metrics', {headers:{Authorization:`Bearer ${accessToken}`}});
+  if (!response.ok) return false;
+  const body = await response.json() as {success?:boolean; sync?:{lastSuccessfulRun?:{id?:string}}};
+  return body.success === true && body.sync?.lastSuccessfulRun?.id === runId;
 }

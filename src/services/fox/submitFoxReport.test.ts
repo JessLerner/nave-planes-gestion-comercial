@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { submitFoxReport } from './submitFoxReport';
+import { confirmFoxReport, submitFoxReport } from './submitFoxReport';
 import type { FoxLeadReportPreview } from './parseFoxLeadReport';
 
 test('transporte Fox exige sesión y envía al importador existente', async context => {
@@ -17,4 +17,11 @@ test('transporte Fox exige sesión y envía al importador existente', async cont
   await assert.rejects(submitFoxReport({...input,accessToken:''}), /sesión/);
   assert.equal(calls, 0);
   assert.equal((await submitFoxReport(input)).stored, 1);
+});
+
+test('la confirmación exige que métricas identifique la misma importación', async context => {
+  context.mock.method(globalThis, 'fetch', async () => Response.json({success:true,sync:{lastSuccessfulRun:{id:'run-confirmed'}}}));
+  assert.equal(await confirmFoxReport('synthetic', 'run-confirmed'), true);
+  assert.equal(await confirmFoxReport('synthetic', 'another-run'), false);
+  assert.equal(await confirmFoxReport('', 'run-confirmed'), false);
 });

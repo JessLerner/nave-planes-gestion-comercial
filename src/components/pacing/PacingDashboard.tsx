@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
 import { calculateWorkingDays } from '../../utils/businessLogic';
-import { argentinaDate } from '../../utils/commercialPeriod';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import { configuredCommercialTarget, commercialIndicators } from '../../utils/commercialIndicators';
 
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
@@ -30,27 +30,18 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const [showGoals, setShowGoals] = useState(false);
   const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
   const token = session?.access_token;
-  const [today, setToday] = useState(() => argentinaDate());
-  const [pickedMonth, setPickedMonth] = useState('');
-  const [selectedPeriod, setSelectedPeriod] = useState<{ month: string; id: string }>();
+  const { today, month, periodId, setMonth, setPeriodId, version } = useOperationalCalendar();
   const [managerId, setManagerId] = useState('');
   const [sellerId, setSellerId] = useState('');
   const [teamId, setTeamId] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
-  const month = pickedMonth || today.slice(0, 7);
-  const periodId = selectedPeriod?.month === month ? selectedPeriod.id : '';
-  const requestKey = `${month}/${periodId}/${today}/${refresh}`;
+  const requestKey = `${month}/${periodId}/${today}/${refresh}/${version}`;
 
   useEffect(() => {
-    const updateDate = () => setToday(argentinaDate());
     const reload = () => setRefresh(value => value + 1);
-    const timer = window.setInterval(updateDate, 60_000);
-    window.addEventListener('focus', updateDate);
     window.addEventListener('naveplan:roster-updated', reload);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', updateDate);
       window.removeEventListener('naveplan:roster-updated', reload);
     };
   }, []);
@@ -115,15 +106,14 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             Mes
             <input type="month" className={field} value={month} min="2000-01" max="2099-12"
               onChange={event => {
-                setPickedMonth(event.target.value);
-                setSelectedPeriod(undefined);
+                setMonth(event.target.value);
               }} />
           </label>
           {periods.length > 0 && (
             <label className="grid gap-1 text-sm text-slate-300">
               Período
               <select className={field} value={periodId} onChange={event => {
-                setSelectedPeriod({ month, id: event.target.value });
+                setPeriodId(event.target.value);
               }}>
                 <option value="">Automático</option>
                 <option value="calendar">Mes calendario</option>
@@ -167,9 +157,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           <button type="button" className={field} onClick={() => {
-            setToday(argentinaDate());
-            setPickedMonth('');
-            setSelectedPeriod(undefined);
+            setMonth('');
           }}>Mes actual</button>
           <button type="button" className={field} onClick={() => setRefresh(value => value + 1)}>Actualizar</button>
         </div>

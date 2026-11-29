@@ -64,6 +64,7 @@ const dependencyNotes = {
   '20261122_050_incorporation_correction_audit.sql': ['034/035/037: incorporation workflow'],
   '20261123_051_roster_review_decisions.sql': ['032/048: personnel projections and private schema'],
   '20261129180000_commercial_goal_revisions.sql': ['001/032/047/051: periods, commercial hierarchy, profile roles and private schema'],
+  '20261129190000_commercial_goal_stage_closures.sql': ['commercial_goal_revisions: revisions, period and immutable history'],
 };
 
 const sourceFiles = (await readdir(sourceDir))

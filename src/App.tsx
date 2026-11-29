@@ -16,6 +16,7 @@ import { HrAndAdvancesModule } from './components/hr/HrAndAdvancesModule';
 import { CarteraMoraModule } from './components/cartera/CarteraMoraModule';
 import { DatabaseConnectorsModule } from './components/database/DatabaseConnectorsModule';
 import { ExtractorHubModule } from './components/extractor/ExtractorHubModule';
+import { OperationalCalendarProvider } from './context/OperationalCalendarContext';
 import { CalendarConfigModal } from './components/calendar/CalendarConfigModal';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { LoginScreen } from './auth/LoginScreen';
@@ -108,7 +109,7 @@ function AuthenticatedApp() {
   }
   return (
     <AppProvider key={JSON.stringify([user.id,user.role,user.isPlatformOwner,user.capabilities,user.team_id,user.staff_member_id])} initialUser={user} accessToken={session.access_token}>
-      <MainLayout />
+      <OperationalCalendarProvider><MainLayout /></OperationalCalendarProvider>
     </AppProvider>
   );
 }

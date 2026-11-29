@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T18:27:11.030Z",
+  "generatedAt": "2026-11-29T18:48:32.749Z",
   "generator": "scripts/generate-local-supabase-migrations.mjs",
   "sourceOfTruth": "supabase/migrations",
   "purpose": "Bootstrap local only. Never use this derived tree with supabase link, db push, or remote environments.",
@@ -530,9 +530,19 @@
       "originalFile": "supabase/migrations/20261129180000_commercial_goal_revisions.sql",
       "localFile": ".local-supabase/supabase/migrations/20261129180000_commercial_goal_revisions.sql",
       "localVersion": "20261129180000",
-      "sha256": "2ecf1026cfdcf3288aa13c9c2b52cd31bd0a15bbc59620ee6467a4accb9cd5e7",
+      "sha256": "ef7649f3f8a2016cdecf7ecb74e1a7947951c1f989b9bed5e498cc514b853415",
       "dependencies": [
         "001/032/047/051: periods, commercial hierarchy, profile roles and private schema"
+      ]
+    },
+    {
+      "order": 54,
+      "originalFile": "supabase/migrations/20261129190000_commercial_goal_stage_closures.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261129190000_commercial_goal_stage_closures.sql",
+      "localVersion": "20261129190000",
+      "sha256": "dfc95b34cf42f4e0e4091dfaef216ee8b8633650f89695ab22c647d4e428dac0",
+      "dependencies": [
+        "commercial_goal_revisions: revisions, period and immutable history"
       ]
     }
   ]

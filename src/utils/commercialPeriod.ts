@@ -21,17 +21,23 @@ export function resolveCommercialPeriod(
 ) {
   const bounds = commercialMonthBounds(month);
   if (!bounds) throw new Error('Mes inválido.');
-  const currentMonth = month === today.slice(0, 7);
-  const active = configured.filter(period => period.start <= today && today <= period.end);
-  const official = selection
-    ? configured.find(period => period.id === selection)
-    : currentMonth
-      ? (active.length === 1 ? active[0] : undefined)
-      : (configured.length === 1 ? configured[0] : undefined);
+  const official = selectCommercialPeriod(month, today, configured, selection);
   return {
     start: official?.start ?? bounds.start,
     end: official?.end ?? bounds.end,
     target: official?.target ?? null,
     open: Boolean(official && official.start <= today && today <= official.end),
   };
+}
+
+export function selectCommercialPeriod<T extends { id?: string; start: string; end: string }>(
+  month: string, today: string, configured: T[], selection?: string,
+) {
+  const currentMonth = month === today.slice(0, 7);
+  const active = configured.filter(period => period.start <= today && today <= period.end);
+  return selection
+    ? configured.find(period => period.id === selection)
+    : currentMonth
+      ? (active.length === 1 ? active[0] : undefined)
+      : (configured.length === 1 ? configured[0] : undefined);
 }

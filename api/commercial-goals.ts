@@ -1,6 +1,8 @@
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { verifySupabaseAccessToken } from './session';
+import { readCommercialGoalStages } from './lib/commercial-goal-stages';
+import type { CommercialGoalsReport } from '../src/utils/commercialGoals';
 import { COMMERCIAL_GOAL_BRANDS, COMMERCIAL_GOAL_LABELS } from '../src/utils/commercialGoals';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
@@ -20,9 +22,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (req.method === 'GET') {
       const id = req.query?.period;
       if (id !== undefined && !uuid(id)) return res.status(400).json({ message: 'Período inválido.' });
-      const { authorized, ...report } = await readCommercialGoals(identity.id, id ?? null);
+      const { authorized, ...report } = await readCommercialGoals(identity.id, id ?? null) as CommercialGoalsReport & { authorized: boolean };
       if (!authorized) return res.status(403).json({ message: 'Sin acceso a objetivos comerciales.' });
       if (id && !report.periodId) return res.status(404).json({ message: 'Período inexistente.' });
+      const period = report.periods.find(item => item.id === report.periodId);
+      if (period) report.stages = await readCommercialGoalStages(identity.id, period, report.history.map(row => row.id));
       return res.status(200).json(report);
     }
 
@@ -56,11 +60,7 @@ export const commercialGoalReadQuery = `
     actor as (select role::text, staff_member_id from public.profiles where id = $1),
     periods as (
       select p.id, p.start_date::text as start, p.end_date::text as end,
-        (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
-        and not exists (
-          select 1 from naveplan_private.commercial_goal_revisions r
-          where r.period_id = p.id and r.period_end < (now() at time zone 'America/Argentina/Buenos_Aires')::date
-        ) as open
+        (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date as open
       from public.monthly_config p
     ),
     chosen as (
@@ -85,11 +85,14 @@ export const commercialGoalReadQuery = `
       coalesce((select jsonb_agg(p order by p.start desc, p.id) from periods p), '[]') as periods,
       coalesce((select jsonb_agg(jsonb_build_object(
         'kind', s.kind, 'recipient_id', s.recipient_id, 'recipient_name', s.recipient_name,
+        'team_id', case when exists (select 1 from scope t where t.kind='ideal_team' and t.recipient_id=s.team_id) then s.team_id end,
         'editable', s.editable and coalesce((select open from chosen),false)
       ) order by s.kind, s.recipient_name, s.recipient_id) from scope s), '[]') as targets,
       coalesce((select jsonb_agg(jsonb_build_object(
         'id', r.id::text, 'kind', r.kind, 'brand', r.brand, 'recipient_id', r.recipient_id,
         'recipient_name', r.recipient_name, 'previous_value', r.previous_value, 'value', r.value,
+        'team_id', case when exists (select 1 from scope t where t.kind='ideal_team' and t.recipient_id=r.team_id)
+          or exists(select 1 from actor a where a.role in ('admin','direccion')) then r.team_id end,
         'actor_name', author.full_name, 'changed_at', r.changed_at
       ) order by r.id desc)
         from revisions r

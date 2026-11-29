@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import {
-  COMMERCIAL_GOAL_BRANDS, COMMERCIAL_GOAL_LABELS,
-  type CommercialGoalKind, type CommercialGoalRevision, type CommercialGoalsReport, type CommercialGoalTarget,
+  COMMERCIAL_GOAL_BRANDS, COMMERCIAL_GOAL_LABELS, COMMERCIAL_STAGES, commercialStageProgress,
+  type CommercialGoalKind, type CommercialGoalRevision, type CommercialGoalsReport, type CommercialGoalTarget, type CommercialStage, type CommercialStageReport,
 } from '../../utils/commercialGoals';
 
 const input = 'rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
@@ -16,13 +17,16 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
 export function CommercialGoalsPanel() {
   const { session } = useAuth();
   const token = session?.access_token;
-  const [periodId, setPeriodId] = useState('');
+  const calendar = useOperationalCalendar();
+  const periodId = calendar.selected?.id ?? '';
+  const [teamId, setTeamId] = useState('');
+  const [sellerId, setSellerId] = useState('');
   const [brand, setBrand] = useState<string>(COMMERCIAL_GOAL_BRANDS[0]);
   const [kind, setKind] = useState<CommercialGoalKind>('official_brand');
   const [recipient, setRecipient] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<{ token: string; key: string; data?: CommercialGoalsReport; error?: string }>();
-  const requestKey = `${periodId}/${refresh}`;
+  const requestKey = `${periodId}/${refresh}/${calendar.version}/${calendar.today}`;
 
   useEffect(() => {
     if (!token) return;
@@ -45,8 +49,8 @@ export function CommercialGoalsPanel() {
   const previous = result?.token === token ? result : undefined;
   const current = previous?.key === requestKey ? previous : undefined;
   const data = current?.data;
-  const options = previous?.data?.periods ?? [];
-  const period = data?.periods.find(item => item.id === data.periodId);
+  const options = calendar.periods;
+  const period = data?.periods.find(item => item.id === periodId && item.id === data.periodId);
   const goals = (data?.history ?? []).filter(row => row.brand === brand && row.kind === kind);
   const targetOptions = new Map<string, CommercialGoalTarget>();
   for (const target of data?.targets ?? []) {
@@ -55,8 +59,16 @@ export function CommercialGoalsPanel() {
   for (const row of goals) {
     if (!targetOptions.has(row.recipient_id)) targetOptions.set(row.recipient_id, { ...row, editable: false });
   }
+  const selectorRows = [...(period?.open ? data?.targets ?? [] : []), ...(data?.history ?? []).map(row => ({ ...row, editable: false }))];
+  const teams = new Map(selectorRows.filter(row => row.kind === 'ideal_team').map(row => [row.recipient_id, row.recipient_name]));
+  const selectedTeam = teams.has(teamId) ? teamId : '';
+  const sellers = new Map(selectorRows.filter(row => row.kind === 'assigned_seller' &&
+    (!selectedTeam || row.team_id === selectedTeam)).map(row => [row.recipient_id, row.recipient_name]));
+  const selectedSeller = sellers.has(sellerId) ? sellerId : '';
   const currentRecipient = targetOptions.has(recipient) ? recipient : '';
-  const targets = [...targetOptions.values()].filter(item => !currentRecipient || item.recipient_id === currentRecipient);
+  const targets = [...targetOptions.values()].filter(item => (!currentRecipient || item.recipient_id === currentRecipient)
+    && (!selectedTeam || item.kind === 'official_brand' || item.team_id === selectedTeam)
+    && (!selectedSeller || item.kind === 'official_brand' || item.kind === 'ideal_team' || item.recipient_id === selectedSeller));
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
@@ -64,7 +76,11 @@ export function CommercialGoalsPanel() {
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <label className="grid gap-1 text-sm text-slate-300">Período
-            <select className={input} value={periodId} onChange={event => setPeriodId(event.target.value)}>
+            <select className={input} value={periodId} onChange={event => {
+              const chosen = options.find(item => item.id === event.target.value);
+              if (chosen) calendar.selectOfficial(chosen);
+              else calendar.setMonth('');
+            }}>
               <option value="">Período abierto</option>
               {options.map(item => <option key={item.id} value={item.id}>{formatDate(item.start)} al {formatDate(item.end)}</option>)}
             </select>
@@ -82,6 +98,22 @@ export function CommercialGoalsPanel() {
               {Object.entries(COMMERCIAL_GOAL_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
+          {teams.size > 0 && <label className="grid gap-1 text-sm text-slate-300">Equipo
+            <select className={input} value={selectedTeam} onChange={event => {
+              setTeamId(event.target.value); setSellerId(''); setRecipient('');
+            }}>
+              <option value="">Todos los visibles</option>
+              {[...teams].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>}
+          {sellers.size > 0 && <label className="grid gap-1 text-sm text-slate-300">Vendedor
+            <select className={input} value={selectedSeller} onChange={event => {
+              setSellerId(event.target.value); setRecipient('');
+            }}>
+              <option value="">Todos los visibles</option>
+              {[...sellers].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>}
           {targetOptions.size > 1 && <label className="grid gap-1 text-sm text-slate-300">Destinatario
             <select className={input} value={currentRecipient} onChange={event => setRecipient(event.target.value)}>
               <option value="">Todos los visibles</option>
@@ -99,14 +131,13 @@ export function CommercialGoalsPanel() {
         <p className="text-sm text-slate-300">
           {formatDate(period.start)} al {formatDate(period.end)} · {period.open ? 'Abierto' : 'Sólo lectura'}
         </p>
-        <p className="text-sm text-slate-300">La medición por Cantadas, Presentadas y Scoring OK está pendiente.</p>
         {targets.length === 0 && <p role="status">Sin objetivos visibles para esta selección.</p>}
         <div className="space-y-3">
           {targets.map(target => {
             const history = goals.filter(row => row.recipient_id === target.recipient_id);
             return <GoalRow key={`${period.id}/${brand}/${kind}/${target.recipient_id}/${history[0]?.id ?? ''}`}
               target={target} history={history} token={token!} periodId={period.id} brand={brand}
-              reload={() => setRefresh(value => value + 1)} />;
+              stages={data.stages} teamId={selectedTeam} sellerId={selectedSeller} reload={() => setRefresh(value => value + 1)} />;
           })}
         </div>
       </>}
@@ -114,9 +145,9 @@ export function CommercialGoalsPanel() {
   );
 }
 
-function GoalRow({ target, history, token, periodId, brand, reload }: {
+function GoalRow({ target, history, token, periodId, brand, stages, teamId, sellerId, reload }: {
   target: CommercialGoalTarget; history: CommercialGoalRevision[]; token: string;
-  periodId: string; brand: string; reload: () => void;
+  periodId: string; brand: string; stages?: CommercialStageReport; teamId: string; sellerId: string; reload: () => void;
 }) {
   const latest = history[0];
   const [value, setValue] = useState(latest?.value.toString() ?? '');
@@ -167,6 +198,19 @@ function GoalRow({ target, history, token, periodId, brand, reload }: {
           </button>
         </form>}
       </div>
+      {target.kind !== 'suggested_seller' && <dl className="grid gap-2 sm:grid-cols-3">
+        {(Object.entries(COMMERCIAL_STAGES) as [CommercialStage, string][]).map(([stage, label]) => {
+          const advance = commercialStageProgress(stage, stages, latest, target, brand, teamId, sellerId);
+          return <div key={stage} className="rounded bg-slate-950 p-3">
+            <dt className="text-sm font-medium">{label}</dt>
+            <dd className="text-sm text-slate-300">
+              {advance.count === null ? 'Sin dato' : advance.count}
+              {advance.percent !== null && ` · ${new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 }).format(advance.percent)} %`}
+              <span className="block text-xs text-slate-400">{advance.status}</span>
+            </dd>
+          </div>;
+        })}
+      </dl>}
       {message && <p role="alert" className="text-sm text-red-300">{message}</p>}
       {conflict && <button type="button" className="text-sm text-blue-300 underline" onClick={reload}>Actualizar el objetivo</button>}
       {history.length > 0 && <details>

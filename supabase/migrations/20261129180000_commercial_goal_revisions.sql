@@ -110,10 +110,7 @@ begin
   select * into period from public.monthly_config where id = p_period for update;
   if not found then raise exception 'Período inexistente.' using errcode = 'P0002'; end if;
   now_argentina := (clock_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date;
-  if now_argentina not between period.start_date and period.end_date or exists (
-    select 1 from naveplan_private.commercial_goal_revisions r
-    where r.period_id = p_period and r.period_end < now_argentina
-  ) then raise exception 'El período está cerrado o todavía no comenzó.' using errcode = '55000'; end if;
+  if now_argentina not between period.start_date and period.end_date then raise exception 'El período está cerrado o todavía no comenzó.' using errcode = '55000'; end if;
 
   select * into scope from naveplan_private.commercial_goal_scope(p_actor) s
     where s.kind = p_kind and s.recipient_id = p_recipient and s.editable;

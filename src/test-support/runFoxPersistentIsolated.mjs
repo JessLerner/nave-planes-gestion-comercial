@@ -24,11 +24,14 @@ try {
     child.on('error', reject); child.on('close', code => code === 0 ? resolve() : reject(new Error(`No se pudo preparar el esquema aislado: ${error.slice(0, 1500)}`)));
   });
   const env = { ...process.env, NAVE_TEST_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(), SUPABASE_URL:'http://127.0.0.1:54321', SUPABASE_ANON_KEY:'synthetic', NAVE_FOX_PERSISTENT_TEST:'1' };
+  const args = process.env.NAVE_FOX_WORKER_TEST === '1'
+    ? ['src/test-support/runFoxWorkerIsolated.mjs']
+    : ['--import','tsx','--test','--test-name-pattern=importaciones concurrentes confirman','src/test-support/foxImport.integration.test.ts'];
   const code = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import','tsx','--test','--test-name-pattern=importaciones concurrentes confirman','src/test-support/foxImport.integration.test.ts'], { env, stdio:'inherit' });
+    const child = spawn(process.execPath, args, { env, stdio:'inherit' });
     child.on('error', reject); child.on('close', resolve);
   });
-  if (code !== 0) throw new Error('La prueba de concurrencia no pasó.');
+  if (code !== 0) throw new Error('La prueba aislada no pasó.');
 } finally {
   if (created) await control.query(`drop database "${name}"`);
   await control.end();

@@ -123,3 +123,86 @@ test('Fox métricas: Administración, Gerencia y Supervisión respetan su alcanc
     assert.equal((await call('invalid')).code, 401);
   } finally { await db.query('rollback'); await db.end(); }
 });
+
+test('Fox Worker: solicitud HTTP autenticada llega al importador y métricas', { skip: !url || process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED !== '1' }, async context => {
+  const target = new URL(url!);
+  assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');
+  const db = new Client({ connectionString: url, ssl: false });
+  await db.connect(); await db.query('begin');
+  const query = (sql: string, values?: unknown[]) => db.query(({ begin:'savepoint fox_worker', commit:'release savepoint fox_worker', rollback:'rollback to savepoint fox_worker' } as Record<string, string>)[sql] ?? sql, values);
+  context.mock.method(Pool.prototype, 'connect', async () => ({ query, release() {} }) as never);
+  context.mock.method(Pool.prototype, 'query', query as never);
+  const admin = randomUUID();
+  context.mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => new Headers(init?.headers).get('authorization') === 'Bearer synthetic' ? Response.json({ id: admin }) : new Response('', { status: 401 }));
+  try {
+    assert.equal((await db.query('select count(*)::int as n from public.fox_import_runs')).rows[0].n, 0);
+    await db.query('insert into auth.users(id) values ($1)', [admin]);
+    await db.query("insert into public.profiles(id,full_name,role) values ($1,'Admin test','admin')", [admin]);
+    const worker = (await import('../../cloudflare/worker')).default;
+    const env = { DATABASE_URL: url!, SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_ANON_KEY: 'synthetic', ASSETS: { fetch: async () => new Response('', { status: 404 }) } };
+    const payload = { snapshotDate:'2026-11-28', periodStart:'2026-11-01', periodEnd:'2026-11-28', extractedAt:'2026-11-28T12:00:00Z', fileName:'synthetic.xls', fileHash:'a'.repeat(64), leads:[{ leadId:'A', status:'Sin gestión' }] };
+    const endpoint = 'https://example.invalid/api/fox-leads-import';
+    const request = (authorization: string) => new Request(endpoint, { method:'POST', headers:{ authorization, 'content-type':'application/json' }, body:JSON.stringify(payload) });
+    assert.equal((await worker.fetch(request(''), env)).status, 401);
+    const imported = await worker.fetch(request('Bearer synthetic'), env);
+    assert.equal(imported.status, 200); assert.equal((await imported.json() as { stored:number }).stored, 1);
+    const response = await worker.fetch(new Request('https://example.invalid/api/fox-leads-metrics', { headers:{ authorization:'Bearer synthetic' } }), env);
+    assert.equal(response.status, 200); assert.equal((await response.json() as { summary:{ total_leads:number } }).summary.total_leads, 1);
+  } finally { await db.query('rollback'); await db.end(); }
+});
+
+test('Fox: dos importaciones completas concurrentes usan el bloqueo del handler', { skip: !url || process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED !== '1' }, async context => {
+  const target = new URL(url!);
+  assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');
+  const clients = [new Client({ connectionString: url, ssl: false }), new Client({ connectionString: url, ssl: false })];
+  await Promise.all(clients.map(client => client.connect()));
+  await Promise.all(clients.map(client => client.query('begin')));
+  const ids = [randomUUID(), randomUUID()];
+  let acquired!: () => void, resume!: () => void;
+  const acquiredPromise = new Promise<void>(resolve => { acquired = resolve; });
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let next = 0;
+  context.mock.method(Pool.prototype, 'connect', async () => {
+    const index = next++;
+    const db = clients[index];
+    assert.ok(db);
+    const query = async (sql: string, values?: unknown[]) => {
+      const mapped = ({ begin:'savepoint fox_concurrent', commit:'release savepoint fox_concurrent', rollback:'rollback to savepoint fox_concurrent' } as Record<string, string>)[sql] ?? sql;
+      const result = await db.query(mapped, values);
+      if (index === 0 && sql.includes('pg_advisory_xact_lock')) { acquired(); await gate; }
+      return result;
+    };
+    return { query, release() {} } as never;
+  });
+  context.mock.method(globalThis, 'fetch', async (_input: string | URL | Request, init?: RequestInit) => {
+    const token = new Headers(init?.headers).get('authorization');
+    return Response.json({ id: token === 'Bearer first' ? ids[0] : ids[1] });
+  });
+  try {
+    for (let i=0; i<2; i++) {
+      const count = await clients[i].query('select count(*)::int as n from public.fox_import_runs');
+      assert.equal(count.rows[0].n, 0);
+      await clients[i].query('insert into auth.users(id) values($1)', [ids[i]]);
+      await clients[i].query("insert into public.profiles(id,full_name,role) values($1,'Concurrent test','admin')", [ids[i]]);
+    }
+    const { default: handler } = await import('../../api/fox-leads-import');
+    const call = async (token: string, leadId: string) => {
+      let code = 0; const res = { status(n: number) { code=n; return res; }, json(_v: unknown) { return res; } };
+      await handler({ method:'POST', headers:{ authorization:`Bearer ${token}` }, body:{ snapshotDate:'2026-11-28', periodStart:'2026-11-01', periodEnd:'2026-11-28', extractedAt: token === 'first' ? '2026-11-28T10:00:00Z' : '2026-11-28T11:00:00Z', fileName:'synthetic.xls', fileHash:'a'.repeat(64), leads:[{ leadId }] } }, res);
+      return code;
+    };
+    const first = call('first', 'A');
+    await acquiredPromise;
+    let secondFinished = false;
+    const second = call('second', 'B').then(code => { secondFinished = true; return code; });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(secondFinished, false, 'La segunda importación debe esperar el bloqueo.');
+    resume();
+    assert.equal(await first, 200);
+    await clients[0].query('rollback'); // releases the first outer test transaction and its lock
+    assert.equal(await second, 200);
+  } finally {
+    resume();
+    for (const client of clients) { await client.query('rollback').catch(() => undefined); await client.end(); }
+  }
+});

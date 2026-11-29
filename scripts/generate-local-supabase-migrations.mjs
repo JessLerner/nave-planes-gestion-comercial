@@ -67,17 +67,22 @@ const dependencyNotes = {
   '20261129190000_commercial_goal_stage_closures.sql': ['commercial_goal_revisions: revisions, period and immutable history'],
 };
 
+const candidateDependencyNotes = {
+  '20261114_045_app_control_sales_ingestion.sql': ['001/003: operational sales and synchronization runs'],
+  '20261124_051_atomic_app_control_sales.sql': ['045: source columns and row-level sync errors'],
+  '20261128_052_secure_price_list_factory_values.sql': ['price lists: authorized factory values'],
+  '20261128161215_fox_retire_partial_import_rpc.sql': ['028: legacy Fox partial import RPC'],
+};
 const sourceFiles = (await readdir(sourceDir))
   .filter(name => /^(\d{8}_\d{3}|\d{14})_.+\.sql$/.test(name))
   .sort((left, right) => left.localeCompare(right));
 
-if (sourceFiles.length !== Object.keys(dependencyNotes).length) {
-  throw new Error(`El manifiesto de dependencias cubre ${Object.keys(dependencyNotes).length} migraciones, pero se encontraron ${sourceFiles.length}.`);
+for (const name of Object.keys(dependencyNotes)) {
+  if (!sourceFiles.includes(name)) throw new Error(`Falta la migración base ${name}.`);
 }
 for (const name of sourceFiles) {
-  if (!(name in dependencyNotes)) throw new Error(`Falta la dependencia declarada para ${name}.`);
+  if (!(name in dependencyNotes) && !(name in candidateDependencyNotes)) throw new Error(`Falta la dependencia declarada para ${name}.`);
 }
-
 await rm(localRoot, { recursive: true, force: true });
 await mkdir(localMigrationDir, { recursive: true });
 
@@ -99,7 +104,7 @@ for (const originalName of sourceFiles) {
     localFile: `.local-supabase/supabase/migrations/${localName}`,
     localVersion,
     sha256: createHash('sha256').update(content).digest('hex'),
-    dependencies: dependencyNotes[originalName],
+    dependencies: dependencyNotes[originalName] ?? candidateDependencyNotes[originalName],
   });
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
+import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
@@ -175,6 +176,8 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
   const sellers = report.sellers.filter(seller => teamIds.has(seller.team_id) && (!sellerId || seller.id === sellerId));
+  const foxTeams = (sellerId ? sellers.map(seller => seller.team_id) : teams.map(team => team.id))
+    .filter(id => id !== 'exception');
   const currentRoster = report.current_roster.filter(seller => teamIds.has(seller.team_id));
   const sales = report.sales.filter(sale => teamIds.has(sale.team_id) && (!sellerId || sale.seller_id === sellerId));
   const days = calculateWorkingDays(period.start, period.end, today);
@@ -219,12 +222,13 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
         {formatDate(period.start)} al {formatDate(period.end)}
         {period.target === null ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
       </p>
-      <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-3">
         <p className={`${section} p-3`}>Parte Diario · Cobertura de Cantadas sin confirmar</p>
         <p className={`${section} p-3`}>Presentadas · Sin fuente de envíos fechados</p>
         <p className={`${section} p-3`}>Scoring · Observaciones fuera del conteo de ventas</p>
-        <button type="button" onClick={onOpenFox} className={`${section} p-3 text-left text-blue-300 hover:underline`}>Ver mediciones de Fox CRM</button>
       </section>
+      <FoxCommercialCutPanel teamIds={[...new Set(foxTeams)]}
+        sellerId={sellerId} onOpenFox={onOpenFox} />
       {teams.length === 0 ? <p role="status">No hay equipos comerciales en tu alcance.</p> : (
         <>
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -1,4 +1,5 @@
 import { databasePool } from './lib/database';
+import { createPriceListUpdateDraft } from './price-list-update';
 
 type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: unknown };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
@@ -41,7 +42,7 @@ export default async function handler(request: Request, response: Response) {
           db.query(`select id,brand,name,effective_date,version_number,status,source_currency,display_currency,exchange_rate,exchange_rate_source,exchange_rate_overridden,published_for_managers_at from public.price_list_versions order by effective_date desc,brand,version_number desc`),
           db.query(`select item.id,item.price_list_version_id,item.source_key,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,factory.cuota_1_value,item.upfront_stamp_value,item.base_surcharge,item.subscription_normal_1,item.subscription_normal_3,item.subscription_ultra,item.delivery_terms,item.sort_order from public.price_list_items item join public.price_list_factory_values factory on factory.price_list_item_id=item.id order by item.sort_order,item.model`),
           db.query(`select id,price_list_item_id,installment_from,installment_to,quota_value,stamp_value,total_value,source_label,sort_order from public.price_list_installment_segments order by installment_from`),
-          db.query(`select source.price_list_version_id,document.id,document.original_filename,document.document_type,document.effective_date from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
+          db.query(`select source.price_list_version_id,document.id as commercial_document_id,document.original_filename,document.document_type,document.effective_date from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
         ]);
         return response.status(200).json({ success: true, scope: 'manage', versions: versions.rows, items: items.rows, segments: segments.rows, sources: sources.rows });
       }
@@ -92,9 +93,9 @@ export default async function handler(request: Request, response: Response) {
     }
 
     if (request.method !== 'POST') return response.status(405).json({ success: false, message: 'Método no permitido.' });
-    const body = request.body as { action?: unknown; version_id?: unknown; surcharges?: unknown };
+    const body = request.body as { action?: unknown; version_id?: unknown; base_version_id?: unknown; surcharges?: unknown };
     const action = typeof body?.action === 'string' ? body.action : '';
-    const versionId = body?.version_id;
+    const versionId = action === 'create_update_draft' ? body?.base_version_id : body?.version_id;
     if (!['create_renault_draft', 'create_assisted_draft', 'get_bna_rate', 'create_mg_draft'].includes(action) && !isUuid(versionId)) return response.status(400).json({ success: false, message: 'Lista inválida.' });
 
     await db.query('begin');
@@ -108,6 +109,19 @@ export default async function handler(request: Request, response: Response) {
       if (!bna.ok || !Number.isFinite(value) || value <= 0) throw new Error('No se pudo obtener el dólar vendedor de Banco Nación. Ingresalo manualmente.');
       await db.query('commit');
       return response.status(200).json({ success: true, exchange_rate: value, exchange_rate_source: 'Banco Nación · dólar billete vendedor' });
+    }
+    if (action === 'create_update_draft') {
+      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para guardar una actualización de lista.');
+      const result = await createPriceListUpdateDraft(db, {
+        userId,
+        baseVersionId: body.base_version_id,
+        mode: (body as { mode?: unknown }).mode,
+        confirmFullReplacement: (body as { confirm_full_replacement?: unknown }).confirm_full_replacement,
+        decisions: (body as { decisions?: unknown }).decisions,
+        incoming: (body as { incoming?: unknown }).incoming,
+      });
+      await db.query('commit');
+      return response.status(200).json({ success: true, version_id: result.id });
     }
     if (action === 'create_renault_draft' || action === 'create_mg_draft' || action === 'create_assisted_draft') {
       if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para crear borradores.');

@@ -20,6 +20,7 @@ export type PriceListItemView = {
   id: string;
   price_list_version_id: string;
   model: string;
+  source_key?: string;
   plan_type: string;
   total_installments: number;
   basic_value: number;
@@ -44,8 +45,10 @@ export type PriceListSegmentView = {
   installment_from: number;
   installment_to: number;
   total_value: number;
+  source_label?: string | null;
   sort_order: number;
 };
+export type PriceListSource = { price_list_version_id: string; commercial_document_id: string; original_filename: string; document_type: string; effective_date: string | null };
 
 export type PriceListsResponse = {
   success: boolean;
@@ -55,6 +58,7 @@ export type PriceListsResponse = {
   confirmations?: PriceListConfirmation[];
   items?: PriceListItemView[];
   segments?: PriceListSegmentView[];
+  sources?: PriceListSource[];
 };
 
 async function request<T>(token: string, init?: RequestInit): Promise<T> {
@@ -78,3 +82,4 @@ export const createAssistedDraft = (token: string, draft: Record<string, unknown
 export const getBnaRate = (token: string) => request<{ success: boolean; exchange_rate: number; exchange_rate_source: string }>(token, { method: 'POST', body: JSON.stringify({ action: 'get_bna_rate' }) });
 export const archivePriceList = (token: string, versionId: string) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'archive', version_id: versionId }) });
 export const saveOfficialValues = (token: string, versionId: string, items: unknown[]) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'save_official_values', version_id: versionId, items }) });
+export const createPriceListUpdateDraft = (token: string, update: { base_version_id: string; mode: 'partial' | 'full'; confirm_full_replacement: boolean; decisions: unknown[]; incoming: unknown[] }) => request<{ success: boolean; version_id: string }>(token, { method: 'POST', body: JSON.stringify({ action: 'create_update_draft', ...update }) });

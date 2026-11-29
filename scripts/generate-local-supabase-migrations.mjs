@@ -57,6 +57,8 @@ const dependencyNotes = {
   '20261109_041_pending_access_invitation_audit.sql': ['040: access_account_audit and account-management roles'],
   '20261110_042_organizational_access_context_self.sql': ['032/040: Legajos authority, projections and explicit administrative capabilities'],
   '20261110_043_organizational_access_context_manager_scope.sql': ['042: common organizational-access contract and its restricted owner/ACL'],
+  '20261128_052_secure_price_list_factory_values.sql': ['033/036: price list versions, items, segments and confirmations'],
+  '20261129_053_price_list_partial_updates.sql': ['052: restricted factory values and per-structure subscriptions'],
 };
 
 const sourceFiles = (await readdir(sourceDir))

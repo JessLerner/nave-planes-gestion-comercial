@@ -1,9 +1,59 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { Client, Pool } from 'pg';
+import { Client, Pool, type PoolClient } from 'pg';
 
 const url = process.env.NAVE_TEST_DATABASE_URL;
+test('Fox: importaciones concurrentes confirman ambos cortes en base aislada', { skip: !url || process.env.NAVE_FOX_PERSISTENT_TEST !== '1' }, async context => {
+  const target = new URL(url!);
+  assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');
+  assert.match(target.pathname, /^\/nave_fox_test_[a-f0-9]{12}$/);
+  const admin = randomUUID();
+  const control = new Client({ connectionString: url, ssl: false });
+  await control.connect();
+  await control.query('insert into auth.users(id) values($1)', [admin]);
+  await control.query("insert into public.profiles(id,full_name,role) values($1,'Synthetic admin','admin')", [admin]);
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ id: admin }));
+  const originalConnect = Pool.prototype.connect;
+  let acquired!: () => void, resume!: () => void;
+  const locked = new Promise<void>(resolve => { acquired = resolve; });
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  let sequence = 0;
+  context.mock.method(Pool.prototype, 'connect', async function (this: Pool) {
+    const client = await (originalConnect as unknown as (this: Pool) => Promise<PoolClient>).call(this);
+    const index = sequence++;
+    const query = client.query.bind(client);
+    return { query: async (sql: string, values?: unknown[]) => {
+      const result = await query(sql, values);
+      if (index === 0 && sql.includes('pg_advisory_xact_lock')) { acquired(); await gate; }
+      return result;
+    }, release: client.release.bind(client) } as never;
+  } as never);
+  try {
+    const { default: handler } = await import('../../api/fox-leads-import');
+    const call = async (leadId: string, extractedAt: string, hash: string) => {
+      let code = 0; let payload: any;
+      const res = { status(n: number) { code = n; return res; }, json(v: unknown) { payload = v; return res; } };
+      await handler({ method:'POST', headers:{ authorization:'Bearer synthetic' }, body:{ snapshotDate:'2026-11-28', periodStart:'2026-11-01', periodEnd:'2026-11-28', extractedAt, fileName:'synthetic.xls', fileHash:hash.repeat(64), leads:[{ leadId, status:'Sin gestión' }] } }, res);
+      return { code, payload };
+    };
+    const first = call('FIRST', '2026-11-28T10:00:00Z', 'a');
+    await locked;
+    let finished = false;
+    const second = call('SECOND', '2026-11-28T11:00:00Z', 'b').then(value => { finished = true; return value; });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(finished, false);
+    resume();
+    const one = await first, two = await second;
+    assert.equal(one.code, 200); assert.equal(two.code, 200);
+    assert.notEqual(one.payload.runId, two.payload.runId);
+    assert.equal((await control.query("select count(*)::int n from public.fox_import_runs where status='completed' and summary->>'via'='full_report'")).rows[0].n, 2);
+    const rows = await control.query('select fox_lead_id, import_run_id from public.fox_lead_daily_snapshots');
+    assert.equal(rows.rowCount, 1);
+    assert.equal(rows.rows[0].fox_lead_id, 'SECOND');
+    assert.equal(rows.rows[0].import_run_id, two.payload.runId);
+  } finally { resume(); await control.end(); }
+});
 test('Fox métricas: excluyen filas ajenas al último corte completo de la misma fecha', { skip: !url || process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED !== '1' }, async context => {
   const target = new URL(url!);
   assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');

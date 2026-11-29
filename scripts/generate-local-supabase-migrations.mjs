@@ -57,10 +57,17 @@ const dependencyNotes = {
   '20261109_041_pending_access_invitation_audit.sql': ['040: access_account_audit and account-management roles'],
   '20261110_042_organizational_access_context_self.sql': ['032/040: Legajos authority, projections and explicit administrative capabilities'],
   '20261110_043_organizational_access_context_manager_scope.sql': ['042: common organizational-access contract and its restricted owner/ACL'],
+  '20261118_044_organizational_access_jwt_identity.sql': ['042: organizational access owner and JWT identity'],
+  '20261119_047_account_roles.sql': ['001/040: application roles'],
+  '20261119_048_platform_owner.sql': ['047: Administration General and Dirección roles'],
+  '20261119_049_business_role_policies.sql': ['047/048: account roles and platform owner'],
+  '20261122_050_incorporation_correction_audit.sql': ['034/035/037: incorporation workflow'],
+  '20261123_051_roster_review_decisions.sql': ['032/048: personnel projections and private schema'],
+  '20261129180000_commercial_goal_revisions.sql': ['001/032/047/051: periods, commercial hierarchy, profile roles and private schema'],
 };
 
 const sourceFiles = (await readdir(sourceDir))
-  .filter(name => /^\d{8}_\d{3}_.+\.sql$/.test(name))
+  .filter(name => /^(\d{8}_\d{3}|\d{14})_.+\.sql$/.test(name))
   .sort((left, right) => left.localeCompare(right));
 
 if (sourceFiles.length !== Object.keys(dependencyNotes).length) {
@@ -77,10 +84,10 @@ const manifest = [];
 let sequence = 0;
 for (const originalName of sourceFiles) {
   const [, date, ordinal, description] = originalName.match(/^(\d{8})_(\d{3})_(.+)$/) || [];
-  if (!date || !ordinal || !description) throw new Error(`Nombre de migración inválido: ${originalName}`);
+  const nativeVersion = originalName.match(/^(\d{14})_/);
   sequence += 1;
-  const localVersion = `${date}${String(sequence).padStart(6, '0')}`;
-  const localName = `${localVersion}_${ordinal}_${description}`;
+  const localVersion = nativeVersion?.[1] ?? `${date}${String(sequence).padStart(6, '0')}`;
+  const localName = nativeVersion ? originalName : `${localVersion}_${ordinal}_${description}`;
   const sourcePath = resolve(sourceDir, originalName);
   const targetPath = resolve(localMigrationDir, localName);
   const content = await readFile(sourcePath);

@@ -38,6 +38,7 @@ const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/staff-departure-notices': () => import('../api/staff-departure-notices'),
   '/api/staff-departure-documents': () => import('../api/staff-departure-documents'),
   '/api/staff-departure-decisions': () => import('../api/staff-departure-decisions'),
+  '/api/commercial-goals': () => import('../api/commercial-goals'),
   '/api/commercial-performance': () => import('../api/commercial-performance'),
   '/api/operational-data': () => import('../api/operational-data'),
   '/api/operations': () => import('../api/operations'),

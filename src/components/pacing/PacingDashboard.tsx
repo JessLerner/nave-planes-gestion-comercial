@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
+import { CommercialGoalsPanel } from './CommercialGoalsPanel';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import { argentinaDate } from '../../utils/commercialPeriod';
 import { configuredCommercialTarget, commercialIndicators } from '../../utils/commercialIndicators';
@@ -25,7 +26,9 @@ const formatDate = (date: string) => date.split('-').reverse().join('/');
 const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 
 export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
-  const { session } = useAuth();
+  const { session, user } = useAuth();
+  const [showGoals, setShowGoals] = useState(false);
+  const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
   const token = session?.access_token;
   const [today, setToday] = useState(() => argentinaDate());
   const [pickedMonth, setPickedMonth] = useState('');
@@ -97,6 +100,11 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
 
   return (
     <div className="space-y-5">
+      {canSeeGoals && <nav aria-label="Vista comercial" className="flex flex-wrap gap-2">
+        <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
+        <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
+      </nav>}
+      {showGoals && canSeeGoals ? <CommercialGoalsPanel /> : <>
       <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
@@ -169,6 +177,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
       {report && <Results report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      </>}
     </div>
   );
 }

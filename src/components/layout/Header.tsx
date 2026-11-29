@@ -110,7 +110,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Team filter dropdown (Visible for Gerente/Admin or displays locked team for supervisor) */}
-        {currentUser.role !== 'supervisor' ? (
+        {activeTab === 'pacing' ? null : currentUser.role !== 'supervisor' ? (
           <div className="hidden lg:flex items-center ml-4 pl-4 border-l border-slate-800">
             <span className="text-xs text-slate-400 mr-2 flex items-center gap-1">
               <Layers className="w-3.5 h-3.5" /> Equipo:
@@ -151,7 +151,7 @@ export const Header: React.FC<HeaderProps> = ({
         </a>
 
         {/* Configuration is intentionally restricted to the platform administrator. */}
-        {(currentUser.role === 'admin' || currentUser.role === 'direccion') && (
+        {activeTab !== 'pacing' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && (
           <button
             onClick={onOpenCalendarConfig}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800/80 hover:bg-slate-700 text-xs font-medium text-slate-300 border border-slate-700/80 transition-colors"

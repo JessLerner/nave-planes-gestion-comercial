@@ -33,3 +33,25 @@ test('un período cerrado conserva las fechas configuradas', () => {
     ...november, open: false,
   });
 });
+
+test('diciembre no abre un período vencido ni uno futuro', () => {
+  const november = { id: 'november', start: '2026-11-02', end: '2026-12-01', target: 5 };
+  const december = { id: 'december', start: '2026-12-02', end: '2026-12-31', target: 5 };
+  assert.equal(resolveCommercialPeriod('2026-12', '2026-12-01', [december]).target, null);
+  assert.deepEqual(resolveCommercialPeriod('2026-12', '2026-12-02', [november]), {
+    start: '2026-12-01', end: '2026-12-31', target: null, open: false,
+  });
+});
+
+test('selecciona fechas explícitas cuando dos calendarios comerciales se solapan', () => {
+  const first = { id: 'first', start: '2026-11-01', end: '2026-11-30', target: 6 };
+  const second = { id: 'second', start: '2026-11-24', end: '2026-12-06', target: 4 };
+  const today = '2026-11-28';
+  assert.deepEqual(resolveCommercialPeriod('2026-11', today, [second, first]), {
+    start: '2026-11-01', end: '2026-11-30', target: null, open: false,
+  });
+  assert.deepEqual(resolveCommercialPeriod('2026-11', today, [second, first], 'second'), {
+    start: second.start, end: second.end, target: second.target, open: true,
+  });
+  assert.equal(resolveCommercialPeriod('2026-11', today, [second, first], 'calendar').target, null);
+});

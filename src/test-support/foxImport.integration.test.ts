@@ -148,6 +148,30 @@ test('Fox Worker: solicitud HTTP autenticada llega al importador y métricas', {
     assert.equal(imported.status, 200); assert.equal((await imported.json() as { stored:number }).stored, 1);
     const response = await worker.fetch(new Request('https://example.invalid/api/fox-leads-metrics', { headers:{ authorization:'Bearer synthetic' } }), env);
     assert.equal(response.status, 200); assert.equal((await response.json() as { summary:{ total_leads:number } }).summary.total_leads, 1);
+    const http = await import('node:http');
+    const server = http.createServer(async (req, res) => {
+      try {
+        const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const request = new Request(`http://127.0.0.1${req.url}`, { method:req.method, headers: Object.fromEntries(Object.entries(req.headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')), ...(chunks.length ? { body:Buffer.concat(chunks) } : {}) });
+        const result = await worker.fetch(request, env);
+        res.writeHead(result.status, { 'content-type': 'application/json' }); res.end(await result.text());
+      } catch { res.writeHead(500); res.end(); }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address(); assert.ok(address && typeof address !== 'string');
+      const sent = await new Promise<number>((resolve, reject) => {
+        const req = http.request({ hostname:'127.0.0.1', port:address.port, path:'/api/fox-leads-import', method:'POST', headers:{ authorization:'Bearer synthetic', 'content-type':'application/json' } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode || 0)); });
+        req.on('error', reject); req.end(JSON.stringify({ ...payload, extractedAt:'2026-11-28T12:01:00Z' }));
+      });
+      assert.equal(sent, 200);
+      const result = await new Promise<{ status:number; body:string }>((resolve, reject) => {
+        const req = http.get({ hostname:'127.0.0.1', port:address.port, path:'/api/fox-leads-metrics', headers:{ authorization:'Bearer synthetic' } }, res => {
+          let body=''; res.setEncoding('utf8'); res.on('data', chunk => { body += chunk; }); res.on('end', () => resolve({ status:res.statusCode || 0, body }));
+        }); req.on('error', reject);
+      });
+      assert.equal(result.status, 200); assert.equal(JSON.parse(result.body).summary.total_leads, 1);
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
   } finally { await db.query('rollback'); await db.end(); }
 });
 

@@ -4,6 +4,31 @@ import test from 'node:test';
 import { Client, Pool } from 'pg';
 
 const url = process.env.NAVE_TEST_DATABASE_URL;
+test('Fox métricas: excluyen filas ajenas al último corte completo de la misma fecha', { skip: !url || process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED !== '1' }, async context => {
+  const target = new URL(url!);
+  assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');
+  const db = new Client({ connectionString: url, ssl: false });
+  await db.connect(); await db.query('begin');
+  context.mock.method(Pool.prototype, 'query', ((sql: string, values?: unknown[]) => db.query(sql, values)) as never);
+  const admin = randomUUID();
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ id: admin }));
+  try {
+    assert.equal((await db.query('select count(*)::int as n from public.fox_import_runs')).rows[0].n, 0);
+    await db.query('insert into auth.users(id) values ($1)', [admin]);
+    await db.query("insert into public.profiles(id,full_name,role) values ($1,'Synthetic admin','admin')", [admin]);
+    const run = (await db.query("insert into public.fox_import_runs(snapshot_date,period_start,period_end,source_file_name,source_file_sha256,received_rows,stored_rows,summary) values('2026-11-28','2026-11-01','2026-11-28','synthetic',repeat('a',64),1,1,'{\"via\":\"full_report\"}') returning id")).rows[0].id;
+    const other = (await db.query("insert into public.fox_import_runs(snapshot_date,period_start,period_end,source_file_name,source_file_sha256,received_rows,stored_rows,status,summary) values('2026-11-28','2026-11-01','2026-11-28','synthetic',repeat('b',64),1,1,'failed','{}') returning id")).rows[0].id;
+    await db.query("insert into public.fox_lead_daily_snapshots(snapshot_date,fox_lead_id,lead_status,import_run_id) values('2026-11-28','VALID','Sin gestión',$1),('2026-11-28','EXTRANEO','Cerrado',$2)", [run, other]);
+    const { default: handler } = await import('../../api/fox-leads-metrics');
+    let code = 0; let payload: any;
+    const res = { status(n: number) { code = n; return res; }, json(value: unknown) { payload = value; return res; } };
+    await handler({ method: 'GET', headers: { authorization: 'Bearer synthetic' }, query: {} }, res);
+    assert.equal(code, 200);
+    assert.equal(payload.summary.total_leads, 1);
+    assert.equal(payload.summary.sin_gestion, 1);
+    assert.equal(payload.summary.cerrados, 0);
+  } finally { await db.query('rollback'); await db.end(); }
+});
 test('Fox handler: importación completa, reintentos, fallo y permisos con rollback', { skip: !url || process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED !== '1' }, async context => {
   const target = new URL(url!);
   assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname) && target.port === '54322');

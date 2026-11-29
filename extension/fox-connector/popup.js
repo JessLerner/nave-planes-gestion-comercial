@@ -58,3 +58,14 @@ document.getElementById('export').addEventListener('click', async () => {
     status.textContent = result?.message || 'No se pudo iniciar la exportación.';
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
 });
+
+document.getElementById('capture').addEventListener('click', async () => {
+  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  const { tab } = await findFoxReportTab();
+  if (tab?.id == null) { status.textContent = 'Abrí y recargá el reporte Fox con tu sesión iniciada.'; return; }
+  status.textContent = 'Actualizando y capturando el reporte de Fox…';
+  try {
+    const result = await chrome.tabs.sendMessage(tab.id, { type:'capture-current-report', start:start.value, end:end.value });
+    status.textContent = result?.report?.size ? `Captura verificada (${result.report.size} bytes). Todavía no se importó en NAVE.Plan.` : result?.message || 'No se pudo capturar el reporte.';
+  } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
+});

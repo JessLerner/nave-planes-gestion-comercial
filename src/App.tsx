@@ -72,7 +72,7 @@ function MainLayout() {
         {/* Viewport content */}
         <main className="flex-1 overflow-y-auto p-6 bg-slate-950">
           <div className="max-w-7xl mx-auto pb-12">
-            {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard /></div>}
+            {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard onOpenFox={() => openTab('crm')} /></div>}
             {visitedTabs.has('crm') && <div className={activeTab === 'crm' ? '' : 'hidden'}><CrmLeadsModule /></div>}
             {visitedTabs.has('operations') && <div className={activeWorkspace === 'operations' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
             {visitedTabs.has('prices') && <div className={activeTab === 'prices' ? '' : 'hidden'}><PriceListModule /></div>}

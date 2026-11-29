@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
-import { calculatePacing, calculateTeamTarget, calculateWorkingDays } from '../../utils/businessLogic';
+import { calculateWorkingDays } from '../../utils/businessLogic';
 import { argentinaDate } from '../../utils/commercialPeriod';
+import { configuredCommercialTarget, commercialIndicators } from '../../utils/commercialIndicators';
 
-type Team = { id: string; name: string; supervisor: string | null; manager: string | null; target_override: number | null };
+type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 type Report = {
@@ -22,12 +23,14 @@ const cell = 'px-4 py-3 text-right tabular-nums';
 const formatDate = (date: string) => date.split('-').reverse().join('/');
 const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 
-export function PacingDashboard() {
+export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const { session } = useAuth();
   const token = session?.access_token;
   const [today, setToday] = useState(() => argentinaDate());
   const [pickedMonth, setPickedMonth] = useState('');
   const [selectedPeriod, setSelectedPeriod] = useState<{ month: string; id: string }>();
+  const [managerId, setManagerId] = useState('');
+  const [sellerId, setSellerId] = useState('');
   const [teamId, setTeamId] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
@@ -73,14 +76,30 @@ export function PacingDashboard() {
   const report = current && 'report' in current ? current.report : undefined;
   const periods = result && result.token === token && 'report' in result && result.report.month === month
     ? result.report.periods : [];
-  const selectedTeam = report?.teams.some(team => team.id === teamId) ? teamId : '';
+  const scopedReport = result && result.token === token && 'report' in result && result.report.month === month
+    ? result.report : undefined;
+  const managers = new Map<string, string>();
+  for (const team of scopedReport?.teams ?? []) {
+    if (team.manager_id && team.manager) managers.set(team.manager_id, team.manager);
+  }
+  const selectedManager = managers.has(managerId) ? managerId : '';
+  const teams = (scopedReport?.teams ?? []).filter(team => !selectedManager || team.manager_id === selectedManager);
+  const selectedTeam = teams.some(team => team.id === teamId) ? teamId : '';
+  const teamIds = new Set(teams.map(team => team.id));
+  const sellers = new Map<string, string>();
+  for (const seller of scopedReport?.sellers ?? []) {
+    if (teamIds.has(seller.team_id) && (!selectedTeam || seller.team_id === selectedTeam)) {
+      sellers.set(seller.id, seller.name);
+    }
+  }
+  const selectedSeller = sellers.has(sellerId) ? sellerId : '';
 
   return (
     <div className="space-y-5">
       <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
-          <p className="text-sm text-slate-400">Ventas registradas en Operaciones</p>
+          <p className="text-sm text-slate-400">Ventas registradas en Operaciones, excluidas las caídas</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-sm text-slate-300">
@@ -107,12 +126,34 @@ export function PacingDashboard() {
               </select>
             </label>
           )}
-          {report && report.teams.length > 1 && (
+          {managers.size > 1 && (
+            <label className="grid gap-1 text-sm text-slate-300">
+              Gerencia
+              <select className={field} value={selectedManager} onChange={event => {
+                setManagerId(event.target.value);
+                setTeamId('');
+                setSellerId('');
+              }}>
+                <option value="">Todas las visibles</option>
+                {[...managers].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+          )}
+          {teams.length > 1 && (
             <label className="grid gap-1 text-sm text-slate-300">
               Equipo
-              <select className={field} value={selectedTeam} onChange={event => setTeamId(event.target.value)}>
+              <select className={field} value={selectedTeam} onChange={event => { setTeamId(event.target.value); setSellerId(''); }}>
                 <option value="">Todos mis equipos</option>
-                {report.teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+                {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+              </select>
+            </label>
+          )}
+          {sellers.size > 0 && (
+            <label className="grid gap-1 text-sm text-slate-300">
+              Vendedor
+              <select className={field} value={selectedSeller} onChange={event => setSellerId(event.target.value)}>
+                <option value="">Todos los visibles</option>
+                {[...sellers].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
               </select>
             </label>
           )}
@@ -126,32 +167,32 @@ export function PacingDashboard() {
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
-      {report && <Results report={report} teamId={selectedTeam} />}
+      {report && <Results report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
     </div>
   );
 }
 
-function Results({ report, teamId }: { report: Report; teamId: string }) {
+function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
   const { period, today } = report;
-  const teams = report.teams.filter(team => !teamId || team.id === teamId);
-  const sellers = report.sellers.filter(seller => !teamId || seller.team_id === teamId);
-  const sales = report.sales.filter(sale => !teamId || sale.team_id === teamId);
+  const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
+  const teamIds = new Set(teams.map(team => team.id));
+  const sellers = report.sellers.filter(seller => teamIds.has(seller.team_id) && (!sellerId || seller.id === sellerId));
+  const sales = report.sales.filter(sale => teamIds.has(sale.team_id) && (!sellerId || sale.seller_id === sellerId));
   const days = calculateWorkingDays(period.start, period.end, today);
   const elapsed = today < period.start ? 0 : days.elapsedWorkingDays;
   const count = (entries: Sale[]) => entries.reduce((total, sale) => total + sale.count, 0);
+  const configuredTarget = (value: number | null | undefined) => configuredCommercialTarget(period.open, value);
   const teamRows = teams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
-    const target = team.id !== 'exception' && period.open && period.target !== null && (period.target > 0 || Number(team.target_override) > 0)
-      ? calculateTeamTarget(period.target, size, Number(team.target_override))
-      : null;
+    const target = sellerId ? null : configuredTarget(team.target_override);
     return { ...team, size, target, sales: count(sales.filter(sale => sale.team_id === team.id)) };
   });
-  const target = teamRows.length && teamRows.every(team => team.target !== null)
-    ? teamRows.reduce((total, team) => total + (team.target ?? 0), 0)
-    : null;
+  const target = sellerId
+    ? configuredTarget(sellers[0]?.individual_target)
+    : teams.length === 1 ? teamRows[0].target : null;
   const totalSales = count(sales);
-  const pace = target !== null && elapsed > 0
-    ? calculatePacing(totalSales, target, elapsed, days.totalWorkingDays)
+  const pace = period.open && elapsed > 0
+    ? commercialIndicators(totalSales, target, elapsed, days.totalWorkingDays)
     : null;
   const salesBySeller = new Map<string, number>();
   const sellerKey = (seller: Seller) => `${seller.team_id}/${seller.id}`;
@@ -169,7 +210,7 @@ function Results({ report, teamId }: { report: Report; teamId: string }) {
   const stats = [
     ['Ventas acumuladas', totalSales],
     ['Objetivo', target ?? 'Sin meta disponible'],
-    ['Cumplimiento', pace ? `${pace.targetAchievementPct}%` : '—'],
+    ['Cumplimiento', pace?.achievement != null ? `${pace.achievement}%` : '—'],
     ['Proyección al cierre', pace?.projectedSales ?? '—'],
   ];
 
@@ -179,6 +220,12 @@ function Results({ report, teamId }: { report: Report; teamId: string }) {
         {formatDate(period.start)} al {formatDate(period.end)}
         {period.target === null ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
       </p>
+      <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-2 xl:grid-cols-4">
+        <p className={`${section} p-3`}>Parte Diario · Cobertura de Cantadas sin confirmar</p>
+        <p className={`${section} p-3`}>Presentadas · Sin fuente de envíos fechados</p>
+        <p className={`${section} p-3`}>Scoring · Observaciones fuera del conteo de ventas</p>
+        <button type="button" onClick={onOpenFox} className={`${section} p-3 text-left text-blue-300 hover:underline`}>Ver mediciones de Fox CRM</button>
+      </section>
       {teams.length === 0 ? <p role="status">No hay equipos comerciales en tu alcance.</p> : (
         <>
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -189,10 +236,10 @@ function Results({ report, teamId }: { report: Report; teamId: string }) {
               </div>
             ))}
           </dl>
-          {totalSales === 0 && <p className="text-sm text-slate-300">Sin ventas registradas para este período y alcance.</p>}
+          {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. La cobertura de fuentes externas se informa por separado.</p>}
           {pace && <p className="text-sm text-slate-300">
             Ritmo actual: {pace.dailyPace} ventas por día hábil
-            {elapsed < days.totalWorkingDays && ` · Ritmo necesario: ${pace.requiredDailyPace}`}
+            {pace.requiredDailyPace !== null && ` · Ritmo necesario: ${pace.requiredDailyPace}`}
           </p>}
           {unassigned > 0 && <p className="text-sm text-slate-300">
             {unassigned} ventas están incluidas en el total por equipo y no tienen un vendedor visible en este alcance.
@@ -216,8 +263,8 @@ function Results({ report, teamId }: { report: Report; teamId: string }) {
                       </th>
                       <td className={cell}>{team.size}</td><td className={cell}>{team.sales}</td>
                       <td className={cell}>{team.target ?? '—'}</td>
-                      <td className={cell}>{team.target !== null && elapsed > 0
-                        ? calculatePacing(team.sales, team.target, elapsed, days.totalWorkingDays).projectedSales : '—'}</td>
+                      <td className={cell}>{period.open && elapsed > 0
+                        ? (commercialIndicators(team.sales, team.target, elapsed, days.totalWorkingDays)?.projectedSales ?? '—') : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -245,7 +292,7 @@ function Results({ report, teamId }: { report: Report; teamId: string }) {
                           <span className="block text-xs text-slate-400">{teams.find(team => team.id === seller.team_id)?.name}</span>
                         </th>
                         <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? 0}</td>
-                        <td className={cell}>{period.open && Number(seller.individual_target) > 0 ? seller.individual_target : '—'}</td>
+                        <td className={cell}>{configuredTarget(seller.individual_target) ?? '—'}</td>
                       </tr>
                     ))}
                   </tbody>

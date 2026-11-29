@@ -48,11 +48,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
     const period = resolveCommercialPeriod(month, today, configured.rows, selection);
 
-    const result = await pool.query(`
+    const result = await pool.query(commercialPerformanceQuery, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
+      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open]);
+
+    return res.status(200).json({ ...result.rows[0], period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
+  } catch {
+    return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
+  }
+}
+
+export const commercialPerformanceQuery = `
       with scoped_teams as (
         select t.id, t.name,
                case when $7::boolean then supervisor.full_name end as supervisor,
                case when $7::boolean then manager.full_name end as manager,
+               case when $7::boolean then manager.id end as manager_id,
                case when $7::boolean then t.target_override end as target_override
         from public.teams t
         join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id and supervisor.active
@@ -62,7 +72,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           and ($2::text <> 'gerente' or manager.id = $3::uuid)
           and ($2::text <> 'supervisor' or supervisor.id = $3::uuid)
         union
-        select t.id, t.name, null, null, null
+        select t.id, t.name, null, null, null, null
         from public.teams t
         where not $7::boolean and $2::text in ('admin', 'rrhh') and t.is_sales_team
           and exists (
@@ -117,9 +127,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         join visible_sellers s on s.id = sales.seller_id
         where not $7::boolean
       ), report_teams as (
-        select id::text as id, name, supervisor, manager, target_override from scoped_teams
+        select id::text as id, name, supervisor, manager, manager_id, target_override from scoped_teams
         union all
-        select 'exception', 'Vendedores asignados a mi gerencia', null, null, null
+        select 'exception', 'Vendedores asignados a mi gerencia', null, null, null, null
         where exists (select 1 from report_sellers where team_id = 'exception')
           or exists (select 1 from sales where team_id = 'exception')
       )
@@ -128,11 +138,4 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
              coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
                'seller_id', s.id, 'brand', sales.brand, 'count', sales.count))
                from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id), '[]') as sales
-    `, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
-      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open]);
-
-    return res.status(200).json({ ...result.rows[0], period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
-  } catch {
-    return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
-  }
-}
+    `;

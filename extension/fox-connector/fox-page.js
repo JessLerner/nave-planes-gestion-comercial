@@ -13,31 +13,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type !== 'export-current-report') return;
   if (exporting) { sendResponse({ message: 'Ya hay una exportación en curso.' }); return; }
   const toFoxDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}` : '';
-  // Do not change the date-picker behind Fox's back: its internal state must
-  // agree with the visible values before asking Fox for a report.
-  if (!start || !end || !list || !refresh || !exportXls || start.value !== toFoxDate(message.start) || end.value !== toFoxDate(message.end)) {
-    sendResponse({ message: 'Seleccioná primero en Fox el mismo período indicado en la extensión.' });
+  if (!start || !end || !list || !refresh || !exportXls || !toFoxDate(message.start) || !toFoxDate(message.end)) {
+    sendResponse({ message: 'No se encontró el reporte o el período no es válido.' });
     return;
   }
   const hasVisibleRows = () => [...list.querySelectorAll('tbody tr')].some(row => row.getClientRects().length > 0);
-  if (hasVisibleRows()) {
-    sendResponse({ message: 'Recargá el reporte de Fox antes de exportar para evitar usar un listado anterior.' });
-    return;
-  }
   exporting = true;
-  let settled = false, timer;
-  const finish = messageText => { if (settled) return; settled = true; exporting = false; clearTimeout(timer); observer.disconnect(); sendResponse({ message: messageText }); };
-  const observer = new MutationObserver(() => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (hasVisibleRows() && !list.innerText.includes('Todavía no cargaste el listado')) {
-        exportXls.click();
-        finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');
+  let settled = false, timer, deadline, observer;
+  const finish = messageText => { if (settled) return; settled = true; exporting = false; clearTimeout(timer); clearTimeout(deadline); observer?.disconnect(); sendResponse({ message: messageText }); };
+  const runExport = () => {
+    if (hasVisibleRows()) { finish('Recargá el reporte de Fox antes de exportar para evitar usar un listado anterior.'); return; }
+    observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (hasVisibleRows() && !list.innerText.includes('Todavía no cargaste el listado')) {
+          exportXls.click();
+          finish('Exportación solicitada a Fox. Confirmá la descarga; todavía no se importó en NAVE.Plan.');
+        }
+      }, 1200);
+    });
+    observer.observe(list, { childList: true, subtree: true, attributes: true });
+    deadline = setTimeout(() => finish('Fox no confirmó la carga del listado. No se solicitó la exportación.'), 60000);
+    refresh.click();
+  };
+  if (start.value !== toFoxDate(message.start) || end.value !== toFoxDate(message.end)) {
+    const requestId = crypto.randomUUID();
+    const onResult = event => {
+      if (event.detail?.requestId !== requestId) return;
+      document.removeEventListener('navefox:period-result', onResult);
+      clearTimeout(deadline);
+      if (!event.detail.ok || start.value !== toFoxDate(message.start) || end.value !== toFoxDate(message.end)) {
+        finish('Fox no aceptó el período automáticamente. Seleccionalo en Fox y volvé a intentar.');
+        return;
       }
-    }, 1200);
-  });
-  observer.observe(list, { childList: true, subtree: true, attributes: true });
-  setTimeout(() => finish('Fox no confirmó la carga del listado. No se solicitó la exportación.'), 60000);
-  refresh.click();
+      runExport();
+    };
+    document.addEventListener('navefox:period-result', onResult);
+    deadline = setTimeout(() => { document.removeEventListener('navefox:period-result', onResult); finish('No se pudo configurar el período en Fox.'); }, 3000);
+    document.dispatchEvent(new CustomEvent('navefox:set-period', { detail: { start: message.start, end: message.end, requestId } }));
+  } else runExport();
   return true;
 });

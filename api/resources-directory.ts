@@ -35,9 +35,9 @@ export default async function handler(req: Req, res: Res) {
         from public.staff_members supervisor
         join public.hr_roles supervisor_role on supervisor_role.id=supervisor.role_id
         left join public.teams team on team.supervisor_staff_id=supervisor.id and team.is_sales_team=true
-        left join lateral (select count(*) as active from public.staff_members member join public.hr_roles member_role on member_role.id=member.role_id where member.responsible_staff_id=supervisor.id and member.active and member_role.creates_seller_record) roster on true
+        left join lateral (select count(*) as active from public.staff_members member join public.hr_roles member_role on member_role.id=member.role_id where member.responsible_staff_id=supervisor.id and member.active and member.roster_incomplete_reason is null and member_role.creates_seller_record) roster on true
         left join lateral (select count(*) as terminated from public.staff_status_events event where event.supervisor_staff_id=supervisor.id and event.event_type='termination' and event.occurred_at >= date_trunc('month', current_date)) exits on true
-        where supervisor.active=true and supervisor_role.app_role_mapping='supervisor'::public.app_role ${scope}
+        where supervisor.active=true and supervisor.roster_incomplete_reason is null and supervisor_role.app_role_mapping='supervisor'::public.app_role ${scope}
         order by supervisor.full_name`, params);
       const rows = result.rows.map((row) => { const active = Number(row.active || 0); const terminated = Number(row.terminated || 0); return { ...row, active, terminated, retentionRate: active + terminated ? Math.round((active / (active + terminated)) * 100) : 100 }; });
       return res.status(200).json({ success: true, data: rows });
@@ -59,7 +59,11 @@ export default async function handler(req: Req, res: Res) {
       ? '(staff.id=$1 or staff.effective_manager_staff_id=$1)'
       : '(staff.id=$1 or staff.responsible_staff_id=$1)');
   }
-  if (status === 'active') where.push('staff.active=true'); else if (status === 'inactive') where.push('staff.active=false');
+  if (!globalAccess && status === 'incomplete') return res.status(403).json({success:false,message:'Sin permiso para revisar Legajos incompletos.'});
+  if (!globalAccess || status === 'active') where.push('staff.roster_incomplete_reason is null');
+  if (status === 'active') where.push('staff.active=true');
+  else if (status === 'inactive') where.push('staff.active=false');
+  else if (status === 'incomplete') where.push('staff.active=true and staff.roster_incomplete_reason is not null');
   if (administrativeStatus === 'coaching' || administrativeStatus === 'alta_definitiva') add('staff.administrative_status=?::public.administrative_status', administrativeStatus);
   if (administrativeStatus === 'pending_classification') where.push('staff.administrative_status is null');
   if (q) {
@@ -80,7 +84,7 @@ export default async function handler(req: Req, res: Res) {
   try {
     const count = await pool.query(`select count(*)::int as total from public.staff_members staff left join public.teams team on team.supervisor_staff_id=staff.responsible_staff_id ${clause}`, values);
     values.push(size, (page - 1) * size);
-    const rows = await pool.query(`select staff.id, staff.full_name, staff.dni, staff.legajo, staff.employment_type, staff.role_id, staff.responsible_staff_id, staff.effective_manager_staff_id, staff.effective_manager_source, staff.administrative_status, staff.is_coaching, staff.is_freelance, staff.active, area.name as area_name, role.name as role_name, responsible.full_name as responsible_name, manager.full_name as effective_manager_name, team.id as team_id, team.name as team_name from public.staff_members staff left join public.hr_areas area on area.id=staff.area_id left join public.hr_roles role on role.id=staff.role_id left join public.staff_members responsible on responsible.id=staff.responsible_staff_id left join public.staff_members manager on manager.id=staff.effective_manager_staff_id left join public.teams team on team.supervisor_staff_id=staff.responsible_staff_id ${clause} order by staff.full_name limit $${values.length-1} offset $${values.length}`, values);
+    const rows = await pool.query(`select staff.id, staff.full_name, staff.dni, staff.legajo, staff.employment_type, staff.role_id, staff.responsible_staff_id, staff.effective_manager_staff_id, staff.effective_manager_source, staff.administrative_status, staff.roster_incomplete_reason, staff.roster_sells_in_own_team, staff.is_coaching, staff.is_freelance, staff.active, area.name as area_name, role.name as role_name, responsible.full_name as responsible_name, manager.full_name as effective_manager_name, team.id as team_id, team.name as team_name from public.staff_members staff left join public.hr_areas area on area.id=staff.area_id left join public.hr_roles role on role.id=staff.role_id left join public.staff_members responsible on responsible.id=staff.responsible_staff_id left join public.staff_members manager on manager.id=staff.effective_manager_staff_id left join public.teams team on team.supervisor_staff_id=staff.responsible_staff_id ${clause} order by staff.full_name limit $${values.length-1} offset $${values.length}`, values);
     const responsibleScope = globalAccess ? '' : viewer.role === 'gerente'
       ? 'and (staff.id=$1 or staff.effective_manager_staff_id=$1)'
       : 'and staff.id=$1';
@@ -88,9 +92,9 @@ export default async function handler(req: Req, res: Res) {
     const [areas, teams, roles, responsibles, managers] = await Promise.all([
       pool.query(`select id,name from public.hr_areas where active=true order by sort_order,name`),
       pool.query(`select t.id,t.name from public.teams t join public.staff_members staff on staff.id=t.supervisor_staff_id join public.hr_roles role on role.id=staff.role_id where t.active=true and t.is_sales_team=true and staff.active=true and role.app_role_mapping='supervisor'::public.app_role ${responsibleScope} order by t.name`, responsibleParams),
-      pool.query(`select id,name,area_id,creates_seller_record from public.hr_roles where active=true order by sort_order,name`),
-      pool.query(`select staff.id,staff.full_name,role.app_role_mapping from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.active=true and role.app_role_mapping in ('supervisor'::public.app_role,'gerente'::public.app_role,'admin'::public.app_role) ${responsibleScope} order by staff.full_name`, responsibleParams),
-      pool.query(`select staff.id,staff.full_name from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.active=true and role.app_role_mapping in ('gerente'::public.app_role,'admin'::public.app_role) ${globalAccess ? '' : 'and staff.id=$1'} order by staff.full_name`, responsibleParams),
+      pool.query(`select id,name,area_id,creates_seller_record,app_role_mapping from public.hr_roles where active=true order by sort_order,name`),
+      pool.query(`select staff.id,staff.full_name,staff.area_id,role.app_role_mapping from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.active=true and staff.roster_incomplete_reason is null and not role.creates_seller_record ${responsibleScope} order by staff.full_name`, responsibleParams),
+      pool.query(`select staff.id,staff.full_name from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.active=true and staff.roster_incomplete_reason is null and role.app_role_mapping in ('gerente'::public.app_role,'admin'::public.app_role,'direccion'::public.app_role) ${globalAccess ? '' : 'and staff.id=$1'} order by staff.full_name`, responsibleParams),
     ]);
     return res.status(200).json({ success: true, data: { rows: rows.rows, total: count.rows[0]?.total || 0, page, size, areas: areas.rows, teams: teams.rows, roles: roles.rows, responsibles: responsibles.rows, managers: managers.rows } });
   } catch { return res.status(500).json({ success: false, message: 'No se pudo cargar la nómina.' }); }

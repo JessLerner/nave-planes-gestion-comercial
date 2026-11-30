@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { FileUp, LoaderCircle, LockKeyhole, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { parseFoxLeadReport, type FoxLeadReportPreview } from '../../services/fox/parseFoxLeadReport';
+import { submitFoxReport } from '../../services/fox/submitFoxReport';
 
 const isoToday = () => new Date().toISOString().slice(0, 10);
 const firstDayOfMonth = () => `${isoToday().slice(0, 8)}01`;
-type ImportResult = { success?: boolean; message?: string; stored?: number; unmappedRows?: number };
 
 export const FoxReportImportPanel: React.FC = () => {
   const { session } = useAuth();
@@ -40,13 +40,7 @@ export const FoxReportImportPanel: React.FC = () => {
     setMessage(null);
     try {
       setMessage('Registrando corte Fox completo…');
-      const response = await fetch('/api/fox-leads-import', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName: file.name, fileHash: preview.sha256, leads: preview.rows }),
-      });
-      const result = await response.json() as ImportResult;
-      if (!response.ok || !result.success) throw new Error(result.message || 'La importación fue rechazada.');
+      const result = await submitFoxReport({ accessToken: session.access_token, snapshotDate, periodStart, extractedAt, fileName: file.name, preview });
       setMessage(`Reporte registrado: ${result.stored || 0} IDs actualizados. ${result.unmappedRows || 0} filas aún no tienen vendedor asociado.`);
       setFile(null);
       setPreview(null);

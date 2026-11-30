@@ -20,6 +20,7 @@ import { CalendarConfigModal } from './components/calendar/CalendarConfigModal';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { LoginScreen } from './auth/LoginScreen';
 import { PasswordSetupScreen } from './auth/PasswordSetupScreen';
+import { FoxExtensionBridge } from './components/crm/FoxExtensionBridge';
 
 function MainLayout() {
   const { currentUser } = useApp();
@@ -114,5 +115,5 @@ function AuthenticatedApp() {
 }
 
 export default function App() {
-  return <AuthProvider><AuthenticatedApp /></AuthProvider>;
+  return <AuthProvider><FoxExtensionBridge /><AuthenticatedApp /></AuthProvider>;
 }

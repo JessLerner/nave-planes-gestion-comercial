@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>NAVE.Plan Fox</title>
 <style>body{font:14px system-ui;width:300px;padding:12px;color:#172033}label{display:block;margin:12px 0}input{display:block;margin-top:4px}button{margin:4px 4px 4px 0;padding:6px}p{line-height:1.4}</style></head>
-<body><h1>Fox Connector</h1><p>La descarga es experimental; el envío todavía no está habilitado.</p>
+<body><h1>Fox Connector</h1><p>Conector en prueba. NAVE.Plan debe estar abierto con una sesión autorizada.</p>
 <label>Hora de sincronización<input id="time" type="time" value="08:00"></label>
+<label><input id="auto" type="checkbox" disabled> Sincronización diaria pendiente de validación</label>
 <label>Desde<input id="start" type="date"></label><label>Hasta<input id="end" type="date"></label>
-<button id="save" type="button">Guardar configuración</button><button id="open" type="button">Abrir reporte Fox</button><button id="check" type="button">Verificar sesión Fox</button>
-<button id="export" type="button">Descargar reporte de Fox</button><button id="capture" type="button">Probar captura</button><button type="button" disabled>Sincronizar ahora</button><p id="status" role="status"></p><script src="popup.js"></script></body></html>
+<button id="save" type="button">Guardar configuración</button><button id="open" type="button">Abrir reporte Fox</button><button id="check" type="button">Verificar sesión Fox</button><button id="check-nave" type="button">Verificar conexión NAVE.Plan</button>
+<button id="export" type="button">Descargar reporte de Fox</button><button id="capture" type="button">Probar captura</button><button id="sync" type="button" disabled>Sincronizar ahora</button><button id="clear-pending" type="button">Ya verifiqué el último corte</button><p id="status" role="status"></p><script src="popup.js"></script></body></html>

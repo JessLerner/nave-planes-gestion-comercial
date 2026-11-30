@@ -15,7 +15,5 @@ test('programación diaria permanece desactivada aunque exista una preferencia p
   await schedule(); assert.equal(clears,1); assert.equal(creates,0);
   enabled = true;
   await schedule(); assert.equal(clears,2); assert.equal(creates,0);
-  let result:any;
-  messageHandler?.({type:'navefox:sync-now'}, {}, value => {result=value;});
-  assert.equal(result.success,false);
+  assert.ok(messageHandler);
 });

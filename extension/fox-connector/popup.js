@@ -23,12 +23,14 @@ async function findFoxReportTab() {
   return { tab: null, found: candidates.length > 0, missing };
 }
 
-chrome.storage.local.get(['time', 'auto', 'start', 'end', 'lastSuccess']).then(settings => {
+chrome.storage.local.get(['time', 'auto', 'start', 'end', 'lastSuccess','pendingImport','pendingScheduledDay']).then(settings => {
   if (settings.time) time.value = settings.time;
   auto.checked = settings.auto === true;
   if (settings.start) start.value = settings.start;
   if (settings.end) end.value = settings.end;
   if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${new Date(settings.lastSuccess.at).toLocaleString('es-AR')} · ${settings.lastSuccess.stored} registros.`;
+  if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
+  else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
   if (!time.value || !start.value || !end.value || start.value > end.value) {
@@ -95,7 +97,6 @@ document.getElementById('sync').addEventListener('click', async () => {
 });
 
 document.getElementById('clear-pending').addEventListener('click', async () => {
-  if (!confirm('Confirmá que revisaste en NAVE.Plan el último corte antes de permitir otro intento.')) return;
-  await chrome.runtime.sendMessage({type:'navefox:clear-verified-pending'});
-  status.textContent = 'Podés iniciar un nuevo intento.';
+  const result = await chrome.runtime.sendMessage({type:'navefox:verify-pending'});
+  status.textContent = result?.message || 'No se pudo comprobar el corte pendiente.';
 });

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-
 test('sincronización evita ejecuciones simultáneas y exige confirmación del corte', async () => {
   let update: ((id:number,change:{status:string})=>void) | undefined;
   let resume!: () => void;
@@ -19,7 +18,7 @@ test('sincronización evita ejecuciones simultáneas y exige confirmación del c
         return {success:true,runId:'synthetic-run',stored:1};
       }},
   };
-  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,sendNaveReport:async()=>({success:true,runId:'synthetic-run',stored:1})}) as () => Promise<any>;
+  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true}),sendNaveReport:async()=>({success:true,runId:'synthetic-run',stored:1})}) as () => Promise<any>;
   const first = sync();
   assert.equal((await sync()).success,false);
   resume();
@@ -27,7 +26,6 @@ test('sincronización evita ejecuciones simultáneas y exige confirmación del c
   assert.equal(stored[1].lastSuccess.stored,1);
   assert.equal(update,undefined);
 });
-
 test('un resultado incierto bloquea otro envío hasta revisión', async () => {
   let pending: unknown, deliveries = 0;
   let update: ((id:number,change:{status:string})=>void) | undefined;
@@ -41,13 +39,12 @@ test('un resultado incierto bloquea otro envío hasta revisión', async () => {
         deliveries++; throw new Error('conexión perdida');
       }},
   };
-  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,sendNaveReport:async()=>{deliveries++;throw new Error('conexi�n perdida');}}) as () => Promise<any>;
+  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true}),sendNaveReport:async()=>{deliveries++;throw new Error('conexión perdida');}}) as () => Promise<any>;
   assert.equal((await sync()).success,false);
   assert.ok(pending);
   assert.match((await sync()).message,/sin confirmar/);
   assert.equal(deliveries,1);
 });
-
 test('sesión de Administración vencida impide capturar o enviar', async () => {
   let deliveries = 0;
   const chrome = {
@@ -63,7 +60,6 @@ test('sesión de Administración vencida impide capturar o enviar', async () => 
   assert.equal((await sync()).success,false);
   assert.equal(deliveries,0);
 });
-
 test('sesión Fox vencida no envía al importador', async () => {
   let captures = 0, deliveries = 0;
   const chrome = {
@@ -76,7 +72,7 @@ test('sesión Fox vencida no envía al importador', async () => {
         throw new Error('no debe enviar');
       }},
   };
-  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,sendNaveReport:async()=>{deliveries++;}}) as () => Promise<any>;
+  const sync = runInNewContext(`${readFileSync('extension/fox-connector/sync-core.js','utf8')}; syncFoxNow`, {chrome,URL,Date,setTimeout,clearTimeout,hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true}),sendNaveReport:async()=>{deliveries++;}}) as () => Promise<any>;
   assert.equal((await sync()).success,false);
   assert.equal(captures,0); assert.equal(deliveries,0);
 });

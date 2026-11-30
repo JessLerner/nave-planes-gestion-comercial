@@ -3,6 +3,10 @@ const auto = document.getElementById('auto');
 const start = document.getElementById('start');
 const end = document.getElementById('end');
 const status = document.getElementById('status');
+const periodMode = document.getElementById('period-mode');
+function selectedPeriod() { return foxPeriod({periodMode:periodMode.value,start:start.value,end:end.value}); }
+function showPeriodMode() { const custom=periodMode.value==='custom'; start.disabled=!custom; end.disabled=!custom; if (!custom) { const p=selectedPeriod(); start.value=p.start; end.value=p.end; } }
+periodMode.addEventListener('change',showPeriodMode);
 async function findFoxReportTab() {
   const tabs = await chrome.tabs.query({});
   const candidates = tabs.filter(tab => {
@@ -23,21 +27,23 @@ async function findFoxReportTab() {
   return { tab: null, found: candidates.length > 0, missing };
 }
 
-chrome.storage.local.get(['time', 'auto', 'start', 'end', 'lastSuccess','pendingImport','pendingScheduledDay']).then(settings => {
+chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuccess','pendingImport','pendingScheduledDay']).then(settings => {
   if (settings.time) time.value = settings.time;
   auto.checked = settings.auto === true;
   if (settings.start) start.value = settings.start;
   if (settings.end) end.value = settings.end;
+  periodMode.value = settings.periodMode || 'current-month'; showPeriodMode();
   if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${new Date(settings.lastSuccess.at).toLocaleString('es-AR')} · ${settings.lastSuccess.stored} registros.`;
   if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
   else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
-  if (!time.value || !start.value || !end.value || start.value > end.value) {
+  const period=selectedPeriod();
+  if (!time.value || !period.start || !period.end || period.start > period.end) {
     status.textContent = 'Indicá una hora y un período válido.';
     return;
   }
-  await chrome.storage.local.set({ time: time.value, auto:auto.checked, start: start.value, end: end.value });
+  await chrome.storage.local.set({ time: time.value, auto:auto.checked, periodMode:periodMode.value, start: start.value, end: end.value });
   await chrome.runtime.sendMessage({type:'navefox:reschedule'});
   status.textContent = 'Configuración guardada.';
 });
@@ -61,23 +67,25 @@ document.getElementById('check-nave').addEventListener('click', async () => {
   } catch { status.textContent = 'No se pudo verificar NAVE.Plan.'; }
 });
 document.getElementById('export').addEventListener('click', async () => {
-  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  const period=selectedPeriod();
+  if (!period.start || !period.end || period.start > period.end) { status.textContent = 'Indicá un período válido.'; return; }
   const { tab, found, missing } = await findFoxReportTab();
   if (tab?.id == null) { status.textContent = missing?.length ? `No se detectaron controles: ${missing.join(', ')}.` : found ? 'Fox está abierto, pero la extensión no pudo conectarse. Recargá esa pestaña.' : 'No se encontró la pestaña del reporte Fox en este perfil de Chrome.'; return; }
   status.textContent = 'Actualizando el listado de Fox…';
   try {
-    const result = await chrome.tabs.sendMessage(tab.id, { type: 'export-current-report', start: start.value, end: end.value });
+    const result = await chrome.tabs.sendMessage(tab.id, { type: 'export-current-report', start: period.start, end: period.end });
     status.textContent = result?.message || 'No se pudo iniciar la exportación.';
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
 });
 
 document.getElementById('capture').addEventListener('click', async () => {
-  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  const period=selectedPeriod();
+  if (!period.start || !period.end || period.start > period.end) { status.textContent = 'Indicá un período válido.'; return; }
   const { tab } = await findFoxReportTab();
   if (tab?.id == null) { status.textContent = 'Abrí y recargá el reporte Fox con tu sesión iniciada.'; return; }
   status.textContent = 'Actualizando y capturando el reporte de Fox…';
   try {
-    const result = await chrome.tabs.sendMessage(tab.id, { type:'capture-current-report', start:start.value, end:end.value });
+    const result = await chrome.tabs.sendMessage(tab.id, { type:'capture-current-report', start:period.start, end:period.end });
     status.textContent = result?.report?.size ? `Captura verificada (${result.report.size} bytes). Todavía no se importó en NAVE.Plan.` : result?.message || 'No se pudo capturar el reporte.';
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
 });

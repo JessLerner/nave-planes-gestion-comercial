@@ -46,7 +46,7 @@ export const LegajosDirectory: React.FC = () => {
   const reviewSource = useRef<{ rows: ReturnType<typeof parseRosterWorkbook>['reviewRows']; selection: Selection; fileHash: string; file: File } | null>(null);
   const [comparison, setComparison] = useState<Preview>();
   const canLoadInitial = user?.role === 'admin' || user?.role === 'direccion';
-  const canImport = canLoadInitial || user?.role === 'rrhh';
+  const canImport = !user?.isPlatformOwner && (canLoadInitial || user?.role === 'rrhh');
   const [scope, setScope] = useState('');
   const [coverage, setCoverage] = useState<Selection['coverage'] | ''>('');
   const clearComparison = () => {

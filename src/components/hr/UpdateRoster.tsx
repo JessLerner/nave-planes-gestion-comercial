@@ -103,7 +103,7 @@ export function UpdateRoster({ accessToken, onApplied }: { accessToken: string; 
     onSubmit={event => { event.preventDefault(); void confirm(); }}>
     <h4 id="roster-batch-title" className="font-semibold text-white">Actualizar nómina</h4>
     <p id="roster-batch-scope">El archivo debe contener la nómina activa completa de NAVE.Plan. La nómina Convencional queda excluida.</p>
-    <label>Archivo Excel <input name="roster-workbook" type="file" accept=".xlsx,.xls" disabled={busy}
+    <label>Archivo Excel de nómina completa <input name="roster-workbook" type="file" accept=".xlsx,.xls" disabled={busy}
       aria-describedby="roster-batch-scope" onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';

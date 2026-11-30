@@ -138,7 +138,7 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     }
     const supervisor = row.supervisor ? resolveReference(row.supervisor, candidates) : undefined;
     const manager = row.manager ? resolveReference(row.manager, candidates) : undefined;
-    if (row.manager && !isManager(manager?.role)) reasons.add('Gerente o Dirección sin coincidencia válida: ' + row.manager);
+    if (row.manager && !isManager(manager?.role)) reasons.add('GERENTE A CARGO «' + row.manager + '»: ' + (manager ? 'la persona encontrada figura como ' + (manager.role?.name ?? 'cargo sin configurar') + ', se requiere Gerencia o Dirección.' : 'el nombre y el código no identifican a una única persona en el archivo.'));
     if (member?.manual && member.manager !== manager?.key && isManager(manager?.role) && manager?.key !== key) {
       reasons.add('La gerencia informada contradice una asignación manual vigente.');
     }
@@ -152,12 +152,12 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     }
     if (role?.seller) {
       if (supervisor?.role?.mapping === 'supervisor' && supervisor.key !== key) entry.parent = supervisor.key;
-      else reasons.add(row.supervisor ? 'El responsable no es un supervisor válido: ' + row.supervisor : 'Falta el supervisor del vendedor.');
+      else reasons.add(row.supervisor ? 'SUPERVISOR - RESPONSABLE «' + row.supervisor + '»: ' + (supervisor ? 'la persona figura como ' + (supervisor.role?.name ?? 'cargo sin configurar') + ' y se requiere un supervisor distinto del vendedor.' : 'el nombre y el código no identifican a una única persona en el archivo.') : 'Falta el supervisor del vendedor.');
     } else if (supervisor && supervisor.key !== key && supervisor.role && !supervisor.role.seller &&
       (isManager(supervisor.role) || supervisor.role.mapping === 'supervisor' || supervisor.role.areaId === role?.areaId)) {
       entry.parent = supervisor.key;
     } else if (row.supervisor && supervisor?.key !== key) {
-      reasons.add('Responsable sin coincidencia válida para el sector: ' + row.supervisor);
+      reasons.add('SUPERVISOR - RESPONSABLE «' + row.supervisor + '»: ' + (supervisor ? 'el cargo ' + (supervisor.role?.name ?? 'sin configurar') + ' no corresponde a un responsable permitido para el sector.' : 'el nombre y el código no identifican a una única persona en el archivo.'));
     } else if (entry.manager) {
       entry.parent = entry.manager;
     }

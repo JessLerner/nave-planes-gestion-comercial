@@ -60,6 +60,7 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
     }));
     const payload = JSON.stringify(changes);
     await db.query("select set_config('nave.roster_rebuild_deferred', 'true', true)");
+    await db.query("select set_config('nave.allow_manual_manager_reset', 'true', true)");
     // Create every identity before resolving foreign keys, including new parents.
     await db.query(`insert into public.staff_members
       (id,full_name,dni,legajo,employment_type,active,role_id,area_id,is_coaching,is_freelance,source_label)
@@ -103,14 +104,14 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       previous: entry.member ? {
         incomplete: entry.member.incomplete,
         active: entry.member.active, role_id: entry.member.role, supervisor_staff_id: entry.member.parent,
-        manager_staff_id: entry.member.manager, team_id: entry.member.team,
+        manager_staff_id: entry.member.manager, manager_source: entry.member.manual ? 'manual' : 'inherited', team_id: entry.member.team,
       } : null,
     }));
     await db.query(`insert into public.roster_change_log(entity_type,entity_id,action,before_value,after_value,changed_by)
       select 'staff_member', s.id, r.action,
         case when r.previous is null then null else r.previous || jsonb_build_object('event',r.event) end,
         jsonb_build_object('event',r.event,'active',s.active,'role_id',s.role_id,
-          'incomplete',s.roster_incomplete_reason,'supervisor_staff_id',s.responsible_staff_id,'manager_staff_id',s.effective_manager_staff_id,
+          'incomplete',s.roster_incomplete_reason,'supervisor_staff_id',s.responsible_staff_id,'manager_staff_id',s.effective_manager_staff_id,'manager_source',s.effective_manager_source,
           'team_id',(select seller.team_id from public.sellers seller where seller.staff_member_id=s.id order by seller.id limit 1)),$2
       from jsonb_to_recordset($1::jsonb) r(id uuid,action text,event text,previous jsonb)
       join public.staff_members s on s.id=r.id`, [JSON.stringify(audit), actor]);

@@ -14,7 +14,10 @@ export type BatchSummary = {
 };
 const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase()
   .replace(/[^A-Z0-9]+/g, ' ').trim();
-const identity = (value?: string | null) => (value ?? '').replace(/[.\s]/g, '');
+const identity = (value?: string | null) => {
+  const original = (value ?? '').trim();
+  return /^[\d.\s]+$/.test(original) ? original.replace(/[.\s]/g, '') : original;
+};
 const legajoKey = (company?: string | null, legajo?: string | null) =>
   legajo && normalize(legajo) !== 'COACHING' ? normalize(company ?? '') + ':' + legajo.trim().toUpperCase() : '';
 const sellerWithReports = 'Figura como responsable en el archivo, pero su cargo es Vendedor.';
@@ -81,7 +84,9 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     const dni = identity(row.dni);
     const matches = members.filter(member => identity(member.dni) === dni);
     const member = matches[0];
-    if (!/^\d{7,8}$/.test(dni)) issue('DNI inválido.', row.line);
+    if (!dni || (!member && !/^\d{7,8}$/.test(dni))) {
+      issue('Identificación «' + row.dni + '»: no coincide con un Legajo existente y no tiene formato de DNI argentino. Se requiere definir el tipo y país emisor para incorporarla.', row.line);
+    }
     else if (rows.filter(other => identity(other.dni) === dni).length > 1) issue('DNI duplicado en el archivo.', row.line);
     else if (matches.length > 1) issue('DNI ambiguo en Legajos.', row.line);
     if (!row.name.trim()) issue('Falta el nombre.', row.line);
@@ -95,22 +100,15 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
       normalize(role.name) === category || normalize(role.alias ?? '') === category ||
       (category === 'ADMINISTRACION GENERAL' && normalize(role.name) === 'ADMINISTRADOR GENERAL')
     )).map(role => [role.id, role]));
-    let role = found.size === 1 ? [...found.values()][0] : undefined;
-    if (!role?.areaId) {
-      reasons.add('Categoría vacía, sin equivalencia o ambigua en el catálogo de cargos.');
-      role = member ? roleById.get(member.role) : undefined;
-    }
-    if (member?.linked && role && member.role !== role.id && roleById.get(member.role)?.mapping !== role.mapping) {
-      reasons.add('El cambio de cargo afecta una cuenta vinculada. Revisá el cargo y el acceso de esa cuenta.');
-      role = roleById.get(member.role);
-    }
+    const role = found.size === 1 ? [...found.values()][0] : undefined;
+    if (!role?.areaId) reasons.add('Categoría vacía, sin equivalencia o ambigua en el catálogo de cargos.');
     const coaching = row.coaching || normalize(row.nomina) === 'COACHING' || normalize(row.legajo) === 'COACHING';
     const freelance = /FREE ?LANCE/.test(normalize(row.nomina));
     const legajo = (normalize(row.legajo) === 'COACHING' ? '' : row.legajo.trim()) ||
-      (coaching || freelance ? null : member?.legajo ?? null);
+      null;
     if (!legajo && !coaching && !freelance) reasons.add('Falta el número de legajo.');
     return [{ row, dni, member, key: member?.id ?? 'new:' + dni, role, legajo, coaching, freelance, reasons,
-      parent: null as string | null, manager: null as string | null, manual: Boolean(member?.manual),
+      parent: null as string | null, manager: null as string | null, manual: false,
       ownTeamSales: false, incomplete: null as string | null }];
   });
   const absent = members.filter(m => m.active && !present.has(identity(m.dni)) && normalize(m.nomina ?? '') !== 'CONVENCIONAL');
@@ -118,19 +116,15 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
   const protectedMembers = absent.filter(m => m.protected);
   summary.protected = protectedMembers.length;
   summary.departures = departures.length;
-  if (departures.some(m => !/^\d{7,8}$/.test(identity(m.dni)))) {
+  if (departures.some(m => !identity(m.dni))) {
     issue('Hay Legajos activos sin DNI válido. Corregí sus identidades antes de evaluar ausencias.');
   }
   const byKey = new Map(entries.map(entry => [entry.key, entry]));
-  const protectedById = new Map(protectedMembers.map(m => [m.id, m]));
-  const candidates: Candidate[] = [
-    ...entries.map(entry => ({ key: entry.key, name: entry.row.name, dni: entry.dni, legajo: entry.legajo, role: entry.role })),
-    ...protectedMembers.filter(m => !m.incomplete).map(m => ({
-      key: m.id, name: m.name, dni: identity(m.dni), legajo: m.legajo, role: roleById.get(m.role),
-    })),
-  ];
+  const candidates: Candidate[] = entries.map(entry => ({
+    key: entry.key, name: entry.row.name, dni: entry.dni, legajo: entry.legajo, role: entry.role,
+  }));
   for (const entry of entries) {
-    const { row, role, key, legajo, member, reasons } = entry;
+    const { row, role, key, legajo, reasons } = entry;
     const number = legajoKey(row.nomina, legajo);
     if (number && (entries.some(other => other !== entry && legajoKey(other.row.nomina, other.legajo) === number) ||
       members.some(other => other.id !== key && legajoKey(other.nomina, other.legajo) === number))) {
@@ -139,13 +133,7 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     const supervisor = row.supervisor ? resolveReference(row.supervisor, candidates) : undefined;
     const manager = row.manager ? resolveReference(row.manager, candidates) : undefined;
     if (row.manager && !isManager(manager?.role)) reasons.add('GERENTE A CARGO «' + row.manager + '»: ' + (manager ? 'la persona encontrada figura como ' + (manager.role?.name ?? 'cargo sin configurar') + ', se requiere Gerencia o Dirección.' : 'el nombre y el código no identifican a una única persona en el archivo.'));
-    if (member?.manual && member.manager !== manager?.key && isManager(manager?.role) && manager?.key !== key) {
-      reasons.add('La gerencia informada contradice una asignación manual vigente.');
-    }
-    if (member?.manual && member.manager && !candidates.some(p => p.key === member.manager && isManager(p.role))) {
-      reasons.add('La asignación manual apunta a un gerente fuera de la estructura activa.');
-    }
-    entry.manager = entry.manual ? member?.manager ?? null : isManager(manager?.role) && manager?.key !== key ? manager!.key : null;
+    entry.manager = isManager(manager?.role) && manager?.key !== key ? manager!.key : null;
     entry.ownTeamSales = role?.mapping === 'supervisor' && supervisor?.key === key;
     if (supervisor?.role?.seller && (supervisor.key !== key || role?.seller)) {
       byKey.get(supervisor.key)?.reasons.add(sellerWithReports);
@@ -162,12 +150,6 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
       entry.parent = entry.manager;
     }
   }
-  const departing = new Set(departures.map(member => member.id));
-  for (const member of protectedMembers) {
-    if ((member.parent && departing.has(member.parent)) || (member.manager && departing.has(member.manager))) {
-      issue('Una cuenta protegida ausente depende de un responsable que quedaría inactivo. Incluí su asignación vigente.');
-    }
-  }
   for (const entry of entries) {
     const visited = new Set([entry.key]);
     let inherited: string | null = null;
@@ -176,16 +158,13 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
       if (visited.has(current)) { entry.reasons.add('Ciclo en la jerarquía de responsables.'); break; }
       visited.add(current);
       const ancestor = byKey.get(current);
-      const protectedAncestor = protectedById.get(current);
-      const role = ancestor?.role ?? roleById.get(protectedAncestor?.role ?? '');
-      const manual = ancestor?.manual ? ancestor.manager : protectedAncestor?.manual ? protectedAncestor.manager : null;
-      inherited ??= manual ?? (isManager(role) ? current : null);
-      current = ancestor ? ancestor.parent : protectedAncestor?.parent ?? null;
+      if (isManager(ancestor?.role)) inherited ??= current;
+      current = ancestor?.parent ?? null;
     }
-    if (!entry.manual) {
-      if (entry.manager && entry.manager !== inherited && (!entry.role?.seller || entry.parent)) entry.reasons.add('La gerencia informada no coincide con la jerarquía del responsable.');
-      entry.manager = inherited;
+    if (entry.manager && entry.manager !== inherited && (!entry.role?.seller || entry.parent)) {
+      entry.reasons.add('GERENTE A CARGO «' + entry.row.manager + '»: la gerencia declarada difiere de la que resulta del responsable en esta planilla.');
     }
+    entry.manager = inherited;
     if ((entry.role?.seller || entry.role?.mapping === 'supervisor') && !entry.manager && (!entry.role?.seller || entry.parent)) {
       entry.reasons.add('Falta una Gerencia o Dirección válida para la asignación comercial.');
     }

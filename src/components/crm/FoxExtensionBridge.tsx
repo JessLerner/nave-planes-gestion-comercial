@@ -2,11 +2,15 @@ import { useEffect } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { importConnectorReport } from '../../services/fox/connectorImport';
 
+// Same-origin postMessage does not authenticate the sending extension. Keep
+// the bridge inert until an authenticated connector channel is implemented.
+const trustedConnectorValidated = false;
+
 /** Receives the connector's in-memory file only in an authenticated app tab. */
 export function FoxExtensionBridge() {
   const { session, user } = useAuth();
   useEffect(() => {
-    if (!session || !user || !['admin', 'direccion'].includes(user.role)) return;
+    if (!trustedConnectorValidated || !session || !user || !['admin', 'direccion'].includes(user.role)) return;
     let busy = false;
     const reply = (id: string, result: Record<string, unknown>) => window.postMessage({ type:'navefox:import-result', id, ...result }, window.location.origin);
     const listener = (event: MessageEvent) => {

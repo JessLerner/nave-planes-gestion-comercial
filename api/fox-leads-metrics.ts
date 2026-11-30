@@ -56,7 +56,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         ${base}
       `, metricParams),
       pool.query(`
-        select id, snapshot_date, period_start, period_end, created_at, summary->>'extractedAt' as extracted_at
+        select snapshot_date, period_start, period_end, created_at, summary->>'extractedAt' as extracted_at
         from public.fox_import_runs
         where status = 'completed' and stored_rows > 0 and summary->>'via' = 'full_report'
         order by created_at desc, id desc

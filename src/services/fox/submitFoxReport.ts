@@ -25,11 +25,17 @@ export async function submitFoxReport(input: {
   return result;
 }
 
-/** Confirm that metrics now refer to the run acknowledged by the importer. */
-export async function confirmFoxReport(accessToken: string, runId: string): Promise<boolean> {
-  if (!accessToken || !runId) return false;
+/** Verify the visible cut using the existing metrics contract. */
+export async function confirmFoxReport(accessToken: string, expected: { periodStart:string; periodEnd:string; extractedAt:string; stored:number }): Promise<boolean> {
+  if (!accessToken || !Number.isInteger(expected.stored) || expected.stored <= 0) return false;
   const response = await fetch('/api/fox-leads-metrics', {headers:{Authorization:`Bearer ${accessToken}`}});
   if (!response.ok) return false;
-  const body = await response.json() as {success?:boolean; sync?:{lastSuccessfulRun?:{id?:string}}};
-  return body.success === true && body.sync?.lastSuccessfulRun?.id === runId;
+  const body = await response.json() as {success?:boolean; ready?:boolean; summary?:{total_leads?:number}; sync?:{status?:string;lastSuccessfulRun?:{snapshot_date?:string;period_start?:string;period_end?:string;extracted_at?:string}}};
+  const cut = body.sync?.lastSuccessfulRun;
+  return body.success === true && body.ready === true && body.sync?.status === 'success'
+    && body.summary?.total_leads === expected.stored
+    && cut?.snapshot_date?.slice(0,10) === expected.periodEnd
+    && cut?.period_start?.slice(0,10) === expected.periodStart
+    && cut?.period_end?.slice(0,10) === expected.periodEnd
+    && !!cut?.extracted_at && Date.parse(cut.extracted_at) === Date.parse(expected.extractedAt);
 }

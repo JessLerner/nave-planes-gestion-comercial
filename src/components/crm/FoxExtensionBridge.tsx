@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
-import { parseFoxLeadReport } from '../../services/fox/parseFoxLeadReport';
-import { confirmFoxReport, submitFoxReport } from '../../services/fox/submitFoxReport';
+import { importConnectorReport } from '../../services/fox/connectorImport';
 
 /** Receives the connector's in-memory file only in an authenticated app tab. */
 export function FoxExtensionBridge() {
@@ -22,12 +21,7 @@ export function FoxExtensionBridge() {
       busy = true;
       void (async () => {
         try {
-          const binary = atob(data.base64);
-          const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
-          const file = new File([bytes], 'reporte-fox.xls');
-          const preview = await parseFoxLeadReport(file);
-          const result = await submitFoxReport({accessToken:session.access_token, snapshotDate:data.periodEnd, periodStart:data.periodStart, extractedAt:data.extractedAt, fileName:file.name, preview});
-          if (!result.runId || !(await confirmFoxReport(session.access_token, result.runId))) throw new Error('Importación sin confirmación del corte vigente.');
+          const result = await importConnectorReport({accessToken:session.access_token,base64:data.base64,periodStart:data.periodStart,periodEnd:data.periodEnd,extractedAt:data.extractedAt});
           reply(data.id, { success:true, stored:result.stored, runId:result.runId, repeated:result.repeated });
         } catch {
           reply(data.id, { success:false, message:'No se confirmó la importación. Verificá el último corte antes de reintentar.' });

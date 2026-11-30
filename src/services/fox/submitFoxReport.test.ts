@@ -19,9 +19,11 @@ test('transporte Fox exige sesión y envía al importador existente', async cont
   assert.equal((await submitFoxReport(input)).stored, 1);
 });
 
-test('la confirmación exige que métricas identifique la misma importación', async context => {
-  context.mock.method(globalThis, 'fetch', async () => Response.json({success:true,sync:{lastSuccessfulRun:{id:'run-confirmed'}}}));
-  assert.equal(await confirmFoxReport('synthetic', 'run-confirmed'), true);
-  assert.equal(await confirmFoxReport('synthetic', 'another-run'), false);
-  assert.equal(await confirmFoxReport('', 'run-confirmed'), false);
+test('la confirmación exige período, extracción y cantidad del corte vigente', async context => {
+  context.mock.method(globalThis, 'fetch', async () => Response.json({success:true,ready:true,summary:{total_leads:1},sync:{status:'success',lastSuccessfulRun:{snapshot_date:'2026-11-30',period_start:'2026-11-01',period_end:'2026-11-30',extracted_at:'2026-11-29T20:56:00Z'}}}));
+  const expected = {periodStart:'2026-11-01',periodEnd:'2026-11-30',extractedAt:'2026-11-29T20:56:00Z',stored:1};
+  assert.equal(await confirmFoxReport('synthetic', expected), true);
+  assert.equal(await confirmFoxReport('synthetic', {...expected,stored:2}), false);
+  assert.equal(await confirmFoxReport('synthetic', {...expected,extractedAt:'2026-11-29T20:55:00Z'}), false);
+  assert.equal(await confirmFoxReport('', expected), false);
 });

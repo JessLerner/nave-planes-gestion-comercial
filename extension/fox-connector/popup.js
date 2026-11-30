@@ -85,5 +85,11 @@ document.getElementById('sync').addEventListener('click', async () => {
     status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros.` : result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
   } catch {
     status.textContent = 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
-  } finally { button.disabled = false; }
+  } finally { button.disabled = true; }
+});
+
+document.getElementById('clear-pending').addEventListener('click', async () => {
+  if (!confirm('Confirmá que revisaste en NAVE.Plan el último corte antes de permitir otro intento.')) return;
+  await chrome.runtime.sendMessage({type:'navefox:clear-verified-pending'});
+  status.textContent = 'Podés iniciar un nuevo intento.';
 });

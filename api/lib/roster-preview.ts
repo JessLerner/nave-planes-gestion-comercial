@@ -62,10 +62,10 @@ export function compareRoster(rows: SheetRow[], staff: Member[], roles: Role[], 
     if (rows.filter(other => identity(other.dni) === dni).length > 1) reasons.push('DNI duplicado en el archivo.');
     if (matches.length > 1) reasons.push('DNI ambiguo en Legajos.');
     if (!row.name) reasons.push('Falta el nombre.');
-    if (row.legajo) {
-      const owners = staff.filter(other => key(other.legajo) === key(row.legajo));
+    if (row.legajo && key(row.legajo) !== 'COACHING') {
+      const owners = staff.filter(other => key(other.nomina) === key(row.nomina) && key(other.legajo) === key(row.legajo));
       owners.forEach(owner => present.add(owner.id));
-      if (owners.some(owner => owner.id !== person?.id) || rows.some(other => other !== row && key(other.legajo) === key(row.legajo))) reasons.push('El número de legajo identifica otra fila o persona.');
+      if (owners.some(owner => owner.id !== person?.id) || rows.some(other => other !== row && key(other.nomina) === key(row.nomina) && key(other.legajo) === key(row.legajo))) reasons.push('El número de legajo identifica otra fila o persona.');
     }
     if (!person && staff.some(other => key(other.name) === key(row.name))) reasons.push('Nombre existente con otra identidad. Revisar DNI.');
     if (person && !person.active) reasons.push('Legajo inactivo. Revisar su estado por separado.');
@@ -82,7 +82,7 @@ export function compareRoster(rows: SheetRow[], staff: Member[], roles: Role[], 
       if (candidates.size !== 1) reasons.push('Cargo inexistente o ambiguo.');
       else { role = [...candidates.values()][0]; diff('Cargo', oldRole?.name, role.name); diff('Sector',person?.area,role.area); }
     } else if (!person) reasons.push('Falta cargo para el alta.');
-    if (!person && !row.legajo && !/COACHING/.test(key(row.category)) && !/FREE\s*LANCE/.test(key(row.nomina))) reasons.push('Falta legajo para el alta.');
+    if (!person && !row.legajo && key(row.nomina) !== 'COACHING' && !/COACHING/.test(key(row.category)) && !/FREE\s*LANCE/.test(key(row.nomina))) reasons.push('Falta legajo para el alta.');
     const reference = (name: string, mapping: string, field: string) => {
       if (!name) return;
       const options = staff.filter(p => p.active && key(p.name) === key(name) && (!mapping || roleById.get(p.role)?.mapping === mapping));

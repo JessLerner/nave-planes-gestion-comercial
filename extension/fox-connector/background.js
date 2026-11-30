@@ -1,4 +1,4 @@
-importScripts('sync-core.js');
+importScripts('secure-channel.js', 'sync-core.js');
 
 const alarmName = 'navefox-daily';
 // Keep scheduled runs disabled until the full connector is validated.

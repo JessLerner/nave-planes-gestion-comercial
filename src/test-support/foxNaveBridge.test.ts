@@ -3,21 +3,19 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-test('puente responde sólo al identificador de la importación solicitada', async () => {
-  const listeners = new Set<(event: any) => void>();
-  const origin = 'https://gestioncomercial.naveplan.workers.dev';
-  let handler: any;
-  const win = {
-    addEventListener: (_: string, fn: (event: any) => void) => listeners.add(fn),
-    removeEventListener: (_: string, fn: (event: any) => void) => listeners.delete(fn),
-    postMessage: (data: any) => {
-      for (const fn of listeners) fn({source:win,origin,data:{type:'navefox:import-result',id:'wrong',success:true,runId:'wrong'}});
-      queueMicrotask(() => { for (const fn of listeners) fn({source:win,origin,data:{type:'navefox:import-result',id:data.id,success:true,runId:'correct',stored:1}}); });
-    },
-  };
-  runInNewContext(readFileSync('extension/fox-connector/nave-bridge.js','utf8'), {chrome:{runtime:{onMessage:{addListener:(fn: unknown) => {handler=fn;}}}}, window:win, location:{origin}, crypto:{randomUUID:()=>'11111111-1111-4111-8111-111111111111'}, setTimeout, clearTimeout});
-  const result = await new Promise<any>(resolve => handler({type:'navefox:deliver-report',base64:'c3ludGhldGlj'}, {}, resolve));
-  assert.equal(result.runId,'correct');
-  assert.equal(result.stored,1);
-  assert.equal(listeners.size,0);
+test('canal externo restringe origen y marco, y correlaciona la respuesta de la corrida', async () => {
+  let connect!: (port:any)=>void;
+  const context = {chrome:{runtime:{onConnectExternal:{addListener:(fn:any)=>{connect=fn;}}}},URL,crypto:{randomUUID:()=> '11111111-1111-4111-8111-111111111111'},setTimeout,clearTimeout};
+  const api = runInNewContext(`${readFileSync('extension/fox-connector/secure-channel.js','utf8')}; ({hasNaveConnection,sendNaveReport})`,context);
+  let closed = false;
+  connect({name:'navefox-v1',sender:{url:'https://evil.example/',frameId:0,tab:{id:1}},disconnect:()=>{closed=true;}});
+  assert.equal(closed,true); assert.equal(api.hasNaveConnection(),false);
+  let receive!: (message:any)=>void;
+  const port = {name:'navefox-v1',sender:{url:'https://gestioncomercial.naveplan.workers.dev/',frameId:0,tab:{id:2}},onMessage:{addListener:(fn:any)=>{receive=fn;}},onDisconnect:{addListener:()=>{}},postMessage:(message:any)=>{
+    receive({type:'navefox:import-result',id:'otro',success:true,runId:'incorrecto'});
+    receive({type:'navefox:import-result',id:message.id,success:true,runId:'corrida-confirmada',stored:1});
+  }};
+  connect(port); assert.equal(api.hasNaveConnection(),true);
+  const result = await api.sendNaveReport({base64:'c3ludGhldGlj'});
+  assert.equal(result.runId,'corrida-confirmada');
 });

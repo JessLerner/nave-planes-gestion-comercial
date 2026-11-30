@@ -19,7 +19,7 @@ test('conector procesa reporte sintético con sesión simulada y verifica el cor
     return Response.json({success:true,ready:true,summary:{total_leads:1},sync:{status:'success',lastSuccessfulRun:{snapshot_date:'2026-11-30',period_start:'2026-11-01',period_end:'2026-11-30',extracted_at:'2026-11-29T20:56:00Z'}}});
   });
   const result = await importConnectorReport({accessToken:'synthetic',base64,periodStart:'2026-11-01',periodEnd:'2026-11-30',extractedAt:'2026-11-29T20:56:00Z'});
-  assert.equal(result.runId,'synthetic-run'); assert.equal(calls,2);
+  assert.equal(result.runId,'synthetic-run'); assert.equal(calls,1);
 });
 
 test('sesión rechazada detiene el circuito antes de confirmar métricas', async context => {

@@ -52,6 +52,12 @@ document.getElementById('check').addEventListener('click', async () => {
     status.textContent = 'No se pudo inspeccionar Fox. Recargá la página del reporte y volvé a intentar.';
   }
 });
+document.getElementById('check-nave').addEventListener('click', async () => {
+  try {
+    const result = await chrome.runtime.sendMessage({type:'navefox:check-nave'});
+    status.textContent = result?.ready ? 'Conexión con NAVE.Plan detectada. No se importaron datos.' : 'Abrí NAVE.Plan con sesión de Administración y recargá la página.';
+  } catch { status.textContent = 'No se pudo verificar NAVE.Plan.'; }
+});
 document.getElementById('export').addEventListener('click', async () => {
   if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
   const { tab, found, missing } = await findFoxReportTab();

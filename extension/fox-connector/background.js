@@ -36,6 +36,7 @@ chrome.runtime.onInstalled.addListener(() => { void schedule(); });
 chrome.runtime.onStartup.addListener(() => { void recover(); });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === alarmName) void runScheduled().finally(schedule); });
 chrome.runtime.onMessage.addListener((message,_sender,respond) => {
+  if (message?.type === 'navefox:check-nave') { respond({ready:hasNaveConnection()}); return; }
   if (message?.type === 'navefox:sync-now') {
     if (!productionImportAuthorized) { respond({success:false,message:'Envío productivo desactivado: falta autorización y validación completa.'}); return; }
     syncFoxNow().then(respond); return true;

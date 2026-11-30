@@ -154,18 +154,22 @@ export default async function handler(request: Request, response: Response) {
       if (!archived.rowCount) throw new Error('La lista ya fue retirada o no existe.');
     } else if (action === 'save_official_values') {
       if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para editar listas de precios.');
+      const editable = await db.query(`select id from public.price_list_versions where id=$1 and status='draft' for update`, [versionId]);
+      if (!editable.rowCount) throw new Error('Sólo se pueden editar borradores.');
       const updates = (body as { items?: unknown }).items;
       if (!Array.isArray(updates) || updates.length === 0 || updates.length > 300) throw new Error('Los valores de la lista no tienen un formato válido.');
       for (const entry of updates as Array<{ item_id?: unknown; basic_value?: unknown; pure_installment?: unknown; cuota_1_value?: unknown; upfront_stamp_value?: unknown; normal_1?: unknown; normal_3?: unknown; ultra?: unknown; delivery_terms?: unknown; segments?: Array<{ id?: unknown; quota_value?: unknown }> }>) {
         const values = [entry.basic_value, entry.pure_installment, entry.cuota_1_value, entry.upfront_stamp_value].map(numberValue);
         const subscriptions = [entry.normal_1, entry.normal_3, entry.ultra].map(numberValue);
         if (!isUuid(entry.item_id) || values.some(value => value === null || value < 0) || subscriptions.some(value => value === null || value < 0) || !Array.isArray(entry.segments)) throw new Error('Hay un modelo con valores comerciales inválidos.');
+        await db.query(`update public.price_list_item_lineage l set change_kind='changed' from public.price_list_items i join public.price_list_factory_values f on f.price_list_item_id=i.id where l.price_list_item_id=i.id and l.change_kind='kept' and i.id=$1 and i.price_list_version_id=$2 and (i.basic_value is distinct from $3::numeric or i.pure_installment is distinct from $4::numeric or f.cuota_1_value is distinct from $5::numeric or i.upfront_stamp_value is distinct from $6::numeric or i.subscription_normal_1 is distinct from $7::numeric or i.subscription_normal_3 is distinct from $8::numeric or i.subscription_ultra is distinct from $9::numeric or i.delivery_terms is distinct from $10::text)`, [entry.item_id, versionId, values[0], values[1], values[2], values[3], subscriptions[0], subscriptions[1], subscriptions[2], typeof entry.delivery_terms === 'string' ? entry.delivery_terms || null : null]);
         const saved = await db.query(`update public.price_list_items set basic_value=$1,pure_installment=$2,upfront_stamp_value=$3,subscription_normal_1=$4,subscription_normal_3=$5,subscription_ultra=$6,delivery_terms=$7 where id=$8 and price_list_version_id=$9 returning id`, [values[0], values[1], values[3], subscriptions[0], subscriptions[1], subscriptions[2], typeof entry.delivery_terms === 'string' ? entry.delivery_terms || null : null, entry.item_id, versionId]);
         if (!saved.rowCount) throw new Error('Uno de los modelos no pertenece a esta lista.');
         await db.query(`update public.price_list_factory_values set cuota_1_value=$1,updated_at=now() where price_list_item_id=$2`, [values[2], entry.item_id]);
         for (const segment of entry.segments) {
           const quota = numberValue(segment.quota_value);
           if (!isUuid(segment.id) || quota === null || quota < 0) throw new Error('Hay una cuota inválida.');
+          await db.query(`update public.price_list_item_lineage l set change_kind='changed' from public.price_list_installment_segments s where l.price_list_item_id=$1 and l.change_kind='kept' and s.id=$2 and s.price_list_item_id=$1 and s.quota_value is distinct from $3::numeric`, [entry.item_id, segment.id, quota]);
           const updated = await db.query(`update public.price_list_installment_segments set quota_value=$1 where id=$2 and price_list_item_id=$3`, [quota, segment.id, entry.item_id]);
           if (!updated.rowCount) throw new Error('Uno de los tramos no pertenece al modelo.');
         }
@@ -189,6 +193,9 @@ export default async function handler(request: Request, response: Response) {
         for (const entry of subscriptions as Array<{ item_id?: unknown; normal_1?: unknown; normal_3?: unknown; ultra?: unknown }>) {
           const values = [entry.normal_1, entry.normal_3, entry.ultra].map(numberValue);
           if (!isUuid(entry.item_id) || values.some(value => value === null || value < 0)) throw new Error('Hay una suscripción inválida.');
+          await db.query(`insert into public.price_list_item_confirmation_status(confirmation_id,price_list_item_id,status,confirmed_at,confirmed_by) select c.id,s.price_list_item_id,c.status,c.confirmed_at,c.confirmed_by from public.price_list_structure_confirmations c join public.price_list_item_subscriptions s on s.confirmation_id=c.id where c.id=$1 and c.status='confirmed' on conflict do nothing`, [confirmation.rows[0].id]);
+          const changed = await db.query(`update public.price_list_item_confirmation_status st set status='pending',confirmed_at=null,confirmed_by=null,carried_from_confirmation_id=null from public.price_list_item_subscriptions s where st.confirmation_id=$1 and st.price_list_item_id=$2 and s.confirmation_id=st.confirmation_id and s.price_list_item_id=st.price_list_item_id and (s.normal_1 is distinct from $3::numeric or s.normal_3 is distinct from $4::numeric or s.ultra is distinct from $5::numeric) returning st.price_list_item_id`, [confirmation.rows[0].id,entry.item_id,...values]);
+          if (changed.rowCount) await db.query(`update public.price_list_structure_confirmations set status='pending',confirmed_at=null,confirmed_by=null where id=$1`, [confirmation.rows[0].id]);
           const saved = await db.query(`update public.price_list_item_subscriptions set normal_1=$1,normal_3=$2,ultra=$3,updated_at=now(),updated_by=$4 where confirmation_id=$5 and price_list_item_id=$6 returning id`, [values[0], values[1], values[2], userId, confirmation.rows[0].id, entry.item_id]);
           if (!saved.rowCount) throw new Error('Uno de los planes no pertenece a tu estructura.');
         }

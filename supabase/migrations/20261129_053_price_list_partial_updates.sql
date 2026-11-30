@@ -44,10 +44,10 @@ begin
   select c.id,i.id,i.subscription_normal_1,i.subscription_normal_3,i.subscription_ultra,auth.uid() from public.price_list_structure_confirmations c join public.price_list_items i on i.price_list_version_id=c.price_list_version_id where c.price_list_version_id=target_version on conflict do nothing;
   update public.price_list_item_subscriptions current set normal_1=prior.normal_1,normal_3=prior.normal_3,ultra=prior.ultra,updated_at=now(),updated_by=prior.updated_by
    from public.price_list_structure_confirmations confirmation
-   join public.price_list_item_lineage lineage on lineage.price_list_item_id=current.price_list_item_id and lineage.change_kind='kept'
+   join public.price_list_item_lineage lineage on lineage.change_kind='kept'
    join public.price_list_structure_confirmations prior_confirmation on prior_confirmation.manager_staff_id=confirmation.manager_staff_id and prior_confirmation.status='confirmed'
    join public.price_list_item_subscriptions prior on prior.confirmation_id=prior_confirmation.id and prior.price_list_item_id=lineage.base_price_list_item_id
-  where current.confirmation_id=confirmation.id and confirmation.price_list_version_id=target_version;
+  where current.confirmation_id=confirmation.id and lineage.price_list_item_id=current.price_list_item_id and confirmation.price_list_version_id=target_version;
   insert into public.price_list_item_confirmation_status(confirmation_id,price_list_item_id,status,carried_from_confirmation_id,confirmed_at,confirmed_by)
   select c.id,i.id,case when lineage.change_kind='kept' and prior_confirmation.id is not null then 'confirmed'::public.price_list_confirmation_status else 'pending'::public.price_list_confirmation_status end,prior_confirmation.id,case when prior_confirmation.id is not null and lineage.change_kind='kept' then prior_confirmation.confirmed_at end,case when prior_confirmation.id is not null and lineage.change_kind='kept' then prior_confirmation.confirmed_by end
     from public.price_list_structure_confirmations c join public.price_list_items i on i.price_list_version_id=c.price_list_version_id
@@ -62,6 +62,7 @@ declare target_confirmation uuid;
 begin
   select c.id into target_confirmation from public.price_list_structure_confirmations c join public.profiles p on p.id=auth.uid() where c.price_list_version_id=target_version and c.manager_staff_id=p.staff_member_id and p.role='gerente' and c.status='pending';
   if target_confirmation is null then raise exception 'No hay una confirmación pendiente para tu estructura.'; end if;
+  if not exists (select 1 from public.price_list_items where price_list_version_id=target_version) or exists (select 1 from public.price_list_items i where i.price_list_version_id=target_version and not exists (select 1 from public.price_list_item_subscriptions s where s.confirmation_id=target_confirmation and s.price_list_item_id=i.id)) then raise exception 'Cada plan debe tener sus tres suscripciones comerciales antes de confirmar.'; end if;
   if exists (select 1 from public.price_list_item_subscriptions where confirmation_id=target_confirmation and (normal_1 is null or normal_3 is null or ultra is null)) then raise exception 'Cada plan debe tener sus tres suscripciones comerciales antes de confirmar.'; end if;
   update public.price_list_item_confirmation_status set status='confirmed',confirmed_at=now(),confirmed_by=auth.uid() where confirmation_id=target_confirmation and status='pending';
   update public.price_list_structure_confirmations set status='confirmed',confirmed_at=now(),confirmed_by=auth.uid() where id=target_confirmation;

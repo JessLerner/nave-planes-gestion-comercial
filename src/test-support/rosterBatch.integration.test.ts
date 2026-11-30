@@ -55,12 +55,14 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     }
     await db.query(`insert into staff_members(id,full_name,dni,legajo,employment_type,active,role_id,area_id,is_coaching,is_freelance)
       values($1,'VENDEDOR HISTÓRICO','19000004','4','PDA',true,$4,$5,false,false),
-      ($2,'VENDEDOR AUSENTE','19000008','8','PDA',true,$4,$5,false,false),
+      ($2,'GERENCIA ANTERIOR','19000008','8','PDA',true,'00000000-0000-4000-8000-000000000001',$5,false,false),
       ($3,'CUENTA PROTEGIDA','19000009','9','PDA',true,$6,$5,false,false)`,
       [uid(20), uid(21), uid(22), uid(3), uid(10), uid(2)]);
     const migration = (file: string) => readFile(new URL('../../supabase/migrations/' + file, import.meta.url), 'utf8');
     await db.query(await migration('20261031_032_legajos_atomic_roster_sync.sql'));
+    await db.query(await migration('20261031_025_preserve_manual_manager_override.sql'));
     await db.query(await migration('20261130_053_preserve_profiles_during_roster_batch.sql'));
+    await db.query("update staff_members set effective_manager_staff_id=$2,effective_manager_source='manual' where id=$1", [uid(20), uid(21)]);
     await db.query('insert into synthetic_sales select id from sellers where staff_member_id=$1', [uid(20)]);
     const sale = (await db.query('select seller_id from synthetic_sales')).rows[0].seller_id;
     await db.query('update staff_members set active=false where id=$1', [uid(20)]);
@@ -105,6 +107,9 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     const transfer = (await db.query('select before_value,after_value from roster_change_log where entity_id=$1', [uid(20)])).rows[0];
     assert.equal(transfer.before_value.event, 'seller_transfer');
     assert.equal(transfer.before_value.active, false);
+    assert.equal(transfer.before_value.manager_source, 'manual');
+    assert.equal(transfer.before_value.manager_staff_id, uid(21));
+    assert.equal(transfer.after_value.manager_source, 'inherited');
     assert.equal(transfer.after_value.active, true);
     assert.ok(transfer.after_value.team_id);
     const supervisor = (await db.query(`select staff.id, staff.responsible_staff_id, manager.full_name as manager, team.id as team_id, seller.team_id as seller_team

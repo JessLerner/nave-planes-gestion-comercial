@@ -33,6 +33,16 @@ export function parseRosterWorkbook(contents: ArrayBuffer, batch = false) {
         return cell?.t === 'e' || (cell?.f && cell.v === undefined);
       });
     });
+    const documentColumn = header.indexOf('NUMERO DE DNI');
+    const impreciseDocuments = source.flatMap(row => {
+      const value = row['NUMERO DE DNI'];
+      return typeof value === 'number' && (!Number.isSafeInteger(value) || Math.abs(value) >= 1e15)
+        ? [XLSX.utils.encode_cell({ r: Number(row.__rowNum__), c: documentColumn })] : [];
+    });
+    if (impreciseDocuments.length) {
+      throw new Error('La identificación en ' + impreciseDocuments.join(', ') +
+        ' no puede leerse con precisión como número de Excel. Usá el valor original en formato texto.');
+    }
     if (invalidCells.length) {
       throw new Error('Celdas sin un valor legible: ' + invalidCells.join(', ') + '. Exportá el archivo como valores.');
     }

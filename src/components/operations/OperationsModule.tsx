@@ -1,3 +1,4 @@
+import { SellerSourceReview } from './SellerSourceReview';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -45,6 +46,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     addOperation,
   } = useApp();
 
+  const [showSellerReview, setShowSellerReview] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBrand, setFilterBrand] = useState<string>('all');
   const [filterScoring, setFilterScoring] = useState<string>('all');
@@ -245,6 +247,16 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           </p>
         </div>
       ) : <>
+      {view === 'cantadas' && currentUser.role === 'admin' && (
+        <div className="space-y-3">
+          <button type="button" aria-expanded={showSellerReview} onClick={() => setShowSellerReview(open => !open)}
+            className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-100 hover:bg-slate-800">
+            Revisar equivalencias de Parte Diario
+          </button>
+          {showSellerReview && <SellerSourceReview />}
+        </div>
+      )}
+
       {/* 2. Search & Filter Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="relative flex-1 max-w-sm">

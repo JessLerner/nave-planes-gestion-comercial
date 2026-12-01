@@ -74,10 +74,9 @@ export async function parseFoxLeadReport(file: File): Promise<FoxLeadReportPrevi
   const firstSheet = workbook.SheetNames[0];
   if (!firstSheet) throw new Error('El archivo no contiene una hoja de datos.');
   const sourceRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet], { defval: null, raw: false });
-  const knownIds = new Set<string>();
+  const rowsByLeadId = new Map<string, FoxLeadImportRow>();
   let invalidRows = 0;
   let duplicateIds = 0;
-  const rows: FoxLeadImportRow[] = [];
 
   for (const source of sourceRows) {
     const leadId = cleanText(pick(source, 'ID'));
@@ -85,13 +84,15 @@ export async function parseFoxLeadReport(file: File): Promise<FoxLeadReportPrevi
       invalidRows += 1;
       continue;
     }
-    if (knownIds.has(leadId)) duplicateIds += 1;
-    knownIds.add(leadId);
+    if (rowsByLeadId.has(leadId)) duplicateIds += 1;
     const foxUserName = cleanText(pick(source, 'Usuario Gestion'));
     const branch = cleanText(pick(source, 'Sucursal'));
     const foxSupervisorName = supervisorFromFoxBranch(branch);
     const soldValue = cleanText(pick(source, 'Vendido'));
-    rows.push({
+    // Fox exports can repeat an ID when a lead changed during the selected
+    // period. Keeping the final exported row makes the payload acceptable to
+    // the atomic upsert and never creates a second operational lead.
+    rowsByLeadId.set(leadId, {
       leadId,
       entryDate: parseFoxDate(pick(source, 'Fecha de Ingreso')),
       managedAt: parseFoxDate(pick(source, 'Fecha de Gestion')),
@@ -110,5 +111,5 @@ export async function parseFoxLeadReport(file: File): Promise<FoxLeadReportPrevi
     });
   }
 
-  return { rows, totalRows: sourceRows.length, invalidRows, duplicateIds, sha256: await sha256(buffer) };
+  return { rows: [...rowsByLeadId.values()], totalRows: sourceRows.length, invalidRows, duplicateIds, sha256: await sha256(buffer) };
 }

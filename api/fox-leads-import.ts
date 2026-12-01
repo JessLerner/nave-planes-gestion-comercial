@@ -1,6 +1,6 @@
-import { confidentNameMatch, matchesSupervisorContext } from './lib/name-match';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
+import { compareFoxImport } from '../src/services/fox/importFreshness';
 
 type ImportedLead = {
   leadId?: unknown;
@@ -43,12 +43,6 @@ const timestamp = (value: unknown) => {
 const normalizeUser = (value: string | null) => value
   ? value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ').toLowerCase()
   : null;
-
-const nameSignature = (value: string | null) => normalizeUser(value)
-  ?.split(' ')
-  .filter(Boolean)
-  .sort((left, right) => left.localeCompare(right, 'es-AR'))
-  .join(' ') || null;
 
 async function verifySupabaseAccessToken(req: ApiRequest) {
   const header = req.headers?.authorization;
@@ -102,15 +96,23 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const periodEnd = date(body?.periodEnd);
   const fileName = text(body?.fileName, 240);
   const fileHash = text(body?.fileHash, 64);
+  const extractedAt = timestamp(body?.extractedAt);
   const sourceRows = Array.isArray(body?.leads) ? body?.leads : null;
-  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !sourceRows || sourceRows.length === 0 || sourceRows.length > MAX_ROWS) {
+  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !extractedAt || Date.parse(extractedAt) > Date.now() + 60_000 || !sourceRows || sourceRows.length === 0 || sourceRows.length > MAX_ROWS) {
     return res.status(400).json({ success: false, message: 'El reporte no tiene un formato o tamaño válido.' });
   }
   if (periodStart > periodEnd || snapshotDate < periodStart || snapshotDate > periodEnd || !/^[a-f0-9]{64}$/i.test(fileHash)) {
     return res.status(400).json({ success: false, message: 'Las fechas o la firma del reporte no son válidas.' });
   }
 
-  const leads = (sourceRows as ImportedLead[]).map(cleanLead).filter((row): row is NonNullable<ReturnType<typeof cleanLead>> => row !== null);
+  const rowsByLeadId = new Map<string, NonNullable<ReturnType<typeof cleanLead>>>();
+  for (const sourceRow of sourceRows as ImportedLead[]) {
+    if (!sourceRow || typeof sourceRow !== 'object') return res.status(400).json({ success: false, message: 'El reporte contiene filas inválidas.' });
+    const lead = cleanLead(sourceRow);
+    if (!lead) return res.status(400).json({ success: false, message: 'El reporte contiene IDs inválidos.' });
+    rowsByLeadId.set(lead.lead_id, lead);
+  }
+  const leads = [...rowsByLeadId.values()];
   if (leads.length === 0) return res.status(400).json({ success: false, message: 'No se encontraron IDs de Fox válidos.' });
 
   const db = await pool.connect();
@@ -119,10 +121,27 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if ((profile.rows[0]?.role !== 'admin' && profile.rows[0]?.role !== 'direccion')) return res.status(403).json({ success: false, message: 'Sólo Administración puede importar reportes de Fox.' });
 
     await db.query('begin');
+    // All full-report publications serialize, including replacements of the
+    // same day. The delete and inserts remain invisible until commit.
+    await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    const last = await db.query<{ id: string; extracted_at: string | null; source_file_sha256: string; stored_rows: number; unmapped_rows: number; period_start: string; period_end: string; snapshot_date: string }>(`select id, summary->>'extractedAt' as extracted_at, source_file_sha256, stored_rows, unmapped_rows, period_start::text, period_end::text, snapshot_date::text from public.fox_import_runs where status='completed' and summary->>'via'='full_report' order by created_at desc,id desc limit 1`);
+    const previous = last.rows[0];
+    const freshness = previous?.extracted_at ? compareFoxImport(
+      { extractedAt, hash: fileHash, periodStart, periodEnd, snapshotDate },
+      { extractedAt: previous.extracted_at, hash: previous.source_file_sha256, periodStart: previous.period_start, periodEnd: previous.period_end, snapshotDate: previous.snapshot_date },
+    ) : 'newer';
+    if (freshness !== 'newer') {
+      await db.query('rollback');
+      if (freshness === 'repeat' && previous) {
+        return res.status(200).json({ success: true, runId: previous.id, stored: previous.stored_rows, unmappedRows: previous.unmapped_rows, repeated: true });
+      }
+      return res.status(409).json({ success: false, message: 'El reporte no es más reciente que el último corte importado.' });
+    }
+    await db.query('delete from public.fox_lead_daily_snapshots where snapshot_date = $1', [snapshotDate]);
     const run = await db.query(`
       insert into public.fox_import_runs (
-        snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by
-      ) values ($1, $2, $3, $4, $5, $6, $7) returning id
+        snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, created_at
+      ) values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) returning id
     `, [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
     const runId = run.rows[0].id as string;
 
@@ -131,24 +150,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       from public.fox_user_mappings m
       left join public.sellers s on s.id = m.seller_id
     `);
-    const resourceResult = await db.query(`
-      select seller.id as seller_id, seller.team_id, staff.full_name, responsible.full_name as responsible_name
-      from public.staff_members staff
-      join public.sellers seller on seller.staff_member_id=staff.id
-      left join public.staff_members responsible on responsible.id=staff.responsible_staff_id
-      where staff.active=true and seller.active=true
-    `);
     const mappings = new Map<string, { sellerId: string | null; teamId: string | null }>();
     for (const row of mappingResult.rows) mappings.set(row.fox_user_key, { sellerId: row.seller_id, teamId: row.team_id });
     const unmappedNames = new Set<string>();
     const enriched = leads.map(lead => {
-      const candidate = confidentNameMatch(lead.fox_user_name, resourceResult.rows);
-      const automatic = candidate && matchesSupervisorContext(lead.fox_supervisor_name, candidate.responsible_name)
-        ? { sellerId: candidate.seller_id, teamId: candidate.team_id }
-        : undefined;
       const assignment = lead.fox_user_key
-        ? mappings.get(lead.fox_user_key) || automatic
-        : automatic ? { sellerId: automatic.sellerId, teamId: automatic.teamId } : undefined;
+        ? mappings.get(lead.fox_user_key)
+        : undefined;
       if (lead.fox_user_name && !assignment) unmappedNames.add(lead.fox_user_name);
       return { ...lead, seller_id: assignment?.sellerId ?? null, team_id: assignment?.teamId ?? null };
     });
@@ -194,13 +202,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
-    const summary = { stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
+    const summary = { via: 'full_report', extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     await db.query('commit');
     return res.status(200).json({ success: true, runId, ...summary });
   } catch (error) {
     await db.query('rollback');
-    console.error('Fox lead import failed', error);
+    console.error('Fox lead import failed');
+    try {
+      await db.query(`insert into public.fox_import_runs
+        (snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, status, summary)
+        values ($1,$2,$3,$4,$5,$6,$7,'failed', '{"code":"IMPORT_FAILED"}'::jsonb)`,
+      [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
+    } catch {
+      console.error('Fox import failure could not be recorded');
+    }
     return res.status(500).json({ success: false, message: 'No se pudo registrar el reporte de Fox. No se guardaron filas parciales.' });
   } finally {
     db.release();

@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "NAVE.Plan Fox Connector",
+  "version": "0.1.0",
+  "description": "Preparación del conector de cartera Fox para NAVE.Plan.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://foxcrm.net/app/reporte_cartera_leads.php*",
+    "https://gestioncomercial.naveplan.workers.dev/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://foxcrm.net/app/reporte_cartera_leads.php*"
+      ],
+      "js": [
+        "fox-picker-main.js"
+      ],
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://foxcrm.net/app/reporte_cartera_leads.php*"
+      ],
+      "js": [
+        "fox-capture.js",
+        "fox-page.js"
+      ]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7v+p1Qm9VAhIkczkOV0N9syw9GOST1cURD6j1iEOvxujfZWPK3Kb7T0EIrg7Ql0QrjDtp+XEWsY6J3prg7BBK41R7Tjsb8MDr8x5shuNKDn9bKp8aOWEOczL0APoaE52aWsQAWtW9jlosIPh68RejRk9bL1R6iFQQxh5np1LR+Rx01c+KBqgmnYi4ty8KFbLD5CUm0EsZM8TA2GIf+YKXDnt3EyT/nNsL5z4K79niqiecMyInrVaZ3OOcNoDiQKddmHyc3kvgrXJ/jUrrVTxdqw9Xruc3J/S/CefRGMmyvSISWnWWkzId4tTR/WyZ8VVx/4dX0om35024z5vV6OvFwIDAQAB",
+  "externally_connectable": {
+    "matches": [
+      "https://gestioncomercial.naveplan.workers.dev/*"
+    ]
+  }
+}

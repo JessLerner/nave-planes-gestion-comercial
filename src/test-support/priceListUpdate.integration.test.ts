@@ -46,7 +46,40 @@ test('integración aislada: actualización parcial conserva planes, historial y 
     assert.equal((await db.query('select status from public.price_list_versions where id=$1', [version])).rows[0].status, 'published_to_managers');
     await db.query(`update public.price_list_items set subscription_normal_1=1,subscription_normal_3=2,subscription_ultra=3 where price_list_version_id=$1 and subscription_normal_1 is null`, [created.id]);
     await db.query(`select set_config('request.jwt.claim.sub',$1,true)`, [user]);
+    const changedItem = (await db.query<{ id: string }>(
+      'select id from public.price_list_items where price_list_version_id=$1 and source_key=$2',
+      [created.id, 'new-0'],
+    )).rows[0].id;
+    const publicationState = async () => (await db.query(
+      `select v.id,v.status,v.published_for_managers_at,
+              (select count(*)::int from public.price_list_structure_confirmations c where c.price_list_version_id=v.id) as confirmations
+         from public.price_list_versions v where v.id=any($1::uuid[]) order by v.id`,
+      [[version, created.id]],
+    )).rows;
+    const beforePublication = await publicationState();
+    for (const incompleteRange of [null, { end: 83, amount: 24 }, { end: 84, amount: 0 }]) {
+      await db.query('savepoint incomplete_tramos');
+      await db.query('delete from public.price_list_installment_segments where price_list_item_id=$1', [changedItem]);
+      if (incompleteRange) {
+        await db.query(
+          'insert into public.price_list_installment_segments(price_list_item_id,installment_from,installment_to,quota_value) values($1,1,$2,$3)',
+          [changedItem, incompleteRange.end, incompleteRange.amount],
+        );
+      }
+      await db.query('savepoint rejected_publication');
+      await assert.rejects(
+        () => db.query('select public.publish_price_list_to_managers($1)', [created.id]),
+        /faltan tramos revisados o importes mayores a cero para Modelo 0/,
+      );
+      await db.query('rollback to savepoint rejected_publication');
+      assert.deepEqual(await publicationState(), beforePublication);
+      await db.query('rollback to savepoint incomplete_tramos');
+      await db.query('release savepoint incomplete_tramos');
+    }
     await db.query('select public.publish_price_list_to_managers($1)', [created.id]);
+    const published = await publicationState();
+    assert.equal(published.find(row => row.id === created.id)?.status, 'published_to_managers');
+    assert.deepEqual(published.find(row => row.id === version), beforePublication.find(row => row.id === version));
     const approvals = await db.query(`select c.manager_staff_id,s.status,count(*)::int n from public.price_list_item_confirmation_status s join public.price_list_structure_confirmations c on c.id=s.confirmation_id where c.price_list_version_id=$1 group by c.manager_staff_id,s.status`, [created.id]);
     for (const manager of managers) { assert.equal(approvals.rows.find(row => row.manager_staff_id===manager && row.status==='confirmed')?.n, 6); assert.equal(approvals.rows.find(row => row.manager_staff_id===manager && row.status==='pending')?.n, 2); }
     const values = await db.query(`select c.manager_staff_id,s.normal_1 from public.price_list_item_subscriptions s join public.price_list_structure_confirmations c on c.id=s.confirmation_id join public.price_list_item_lineage l on l.price_list_item_id=s.price_list_item_id where c.price_list_version_id=$1 and l.base_price_list_item_id=$2 order by c.manager_staff_id`, [created.id, items[2]]);

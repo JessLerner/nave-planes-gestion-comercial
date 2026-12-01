@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T19:59:50.178Z",
+  "generatedAt": "2026-12-01T01:56:40.845Z",
   "generator": "scripts/generate-local-supabase-migrations.mjs",
   "sourceOfTruth": "supabase/migrations",
   "purpose": "Bootstrap local only. Never use this derived tree with supabase link, db push, or remote environments.",
@@ -427,22 +427,132 @@
     },
     {
       "order": 43,
+      "originalFile": "supabase/migrations/20261106_040_access_account_management.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261106000043_040_access_account_management.sql",
+      "localVersion": "20261106000043",
+      "sha256": "afe626de1d5b775c325e90b7c36c9378c58f093eb900c564f0e8bb9d34dc190d",
+      "dependencies": [
+        "001 plus observed Legajos/profile base and current_app_role(); adds the administrative account role and explicit capability grants"
+      ]
+    },
+    {
+      "order": 44,
+      "originalFile": "supabase/migrations/20261109_041_pending_access_invitation_audit.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261109000044_041_pending_access_invitation_audit.sql",
+      "localVersion": "20261109000044",
+      "sha256": "29d71cf0ec1c59874c377635e322fc36b10ca2ffb7d852f49b13b706a7ebd6f0",
+      "dependencies": [
+        "040: access_account_audit and account-management roles"
+      ]
+    },
+    {
+      "order": 45,
+      "originalFile": "supabase/migrations/20261110_042_organizational_access_context_self.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261110000045_042_organizational_access_context_self.sql",
+      "localVersion": "20261110000045",
+      "sha256": "0707d87b9ba840ebd08b5cf4486e4429a47afc41f830f604a67915a32f895581",
+      "dependencies": [
+        "032/040: Legajos authority, projections and explicit administrative capabilities"
+      ]
+    },
+    {
+      "order": 46,
+      "originalFile": "supabase/migrations/20261110_043_organizational_access_context_manager_scope.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261110000046_043_organizational_access_context_manager_scope.sql",
+      "localVersion": "20261110000046",
+      "sha256": "5adab6d9c94eefea220c6c39c751d61210e3108fa350703c1c4f709b2e2886a9",
+      "dependencies": [
+        "042: common organizational-access contract and its restricted owner/ACL"
+      ]
+    },
+    {
+      "order": 47,
+      "originalFile": "supabase/migrations/20261118_044_organizational_access_jwt_identity.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261118000047_044_organizational_access_jwt_identity.sql",
+      "localVersion": "20261118000047",
+      "sha256": "86b98d07ad2d27fccdc9a69e17e971468063523f7432eb510a6396c691adbbc5",
+      "dependencies": [
+        "042/043: organizational access context"
+      ]
+    },
+    {
+      "order": 48,
+      "originalFile": "supabase/migrations/20261119_047_account_roles.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000048_047_account_roles.sql",
+      "localVersion": "20261119000048",
+      "sha256": "14116e3d87d998d616fdcdede4632c80079da1fb8088f9f1dd9f8abafb42ff25",
+      "dependencies": [
+        "040/044: account management and JWT identity"
+      ]
+    },
+    {
+      "order": 49,
+      "originalFile": "supabase/migrations/20261119_048_platform_owner.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000049_048_platform_owner.sql",
+      "localVersion": "20261119000049",
+      "sha256": "50be0d0ca7d6d94f570348c57e2c7fe2145b221fdc2f4668895d966457480b0b",
+      "dependencies": [
+        "047: account roles"
+      ]
+    },
+    {
+      "order": 50,
+      "originalFile": "supabase/migrations/20261119_049_business_role_policies.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000050_049_business_role_policies.sql",
+      "localVersion": "20261119000050",
+      "sha256": "6a5b0fa3493d626ebdaa8691b0fc26a2626b5439554191bf9467c159597bf8b9",
+      "dependencies": [
+        "047/048: account roles and platform owner"
+      ]
+    },
+    {
+      "order": 51,
+      "originalFile": "supabase/migrations/20261122_050_incorporation_correction_audit.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261122000051_050_incorporation_correction_audit.sql",
+      "localVersion": "20261122000051",
+      "sha256": "c6bbe706bb86a02cb142ca3d5f4a33a74d5b45cab2616bc36388bdd34e395c97",
+      "dependencies": [
+        "037/038: incorporation drafts and access"
+      ]
+    },
+    {
+      "order": 52,
+      "originalFile": "supabase/migrations/20261123_051_roster_review_decisions.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261123000052_051_roster_review_decisions.sql",
+      "localVersion": "20261123000052",
+      "sha256": "e97d336e49e7efaefa4a3764029e71162cae40488a170ee7706f64272be60044",
+      "dependencies": [
+        "032/049: roster projection and business role policies"
+      ]
+    },
+    {
+      "order": 53,
       "originalFile": "supabase/migrations/20261128_052_secure_price_list_factory_values.sql",
-      "localFile": ".local-supabase/supabase/migrations/20261128000043_052_secure_price_list_factory_values.sql",
-      "localVersion": "20261128000043",
+      "localFile": ".local-supabase/supabase/migrations/20261128000053_052_secure_price_list_factory_values.sql",
+      "localVersion": "20261128000053",
       "sha256": "5b7b872da90884b26ae1c556ed5e00adcb8bccbc31926b9aac4af0a32d1a1ba6",
       "dependencies": [
         "033/036: price list versions, items, segments and confirmations"
       ]
     },
     {
-      "order": 44,
+      "order": 54,
       "originalFile": "supabase/migrations/20261129_053_price_list_partial_updates.sql",
-      "localFile": ".local-supabase/supabase/migrations/20261129000044_053_price_list_partial_updates.sql",
-      "localVersion": "20261129000044",
-      "sha256": "e5606743fc654d6647d47b1886018f3fd73ed28cb30a23c7f5fa4fabd21bea20",
+      "localFile": ".local-supabase/supabase/migrations/20261129000054_053_price_list_partial_updates.sql",
+      "localVersion": "20261129000054",
+      "sha256": "695ecc4230021518f082003c808294bd58a733ca224112e52005c8044cb7e14e",
       "dependencies": [
-        "052: restricted factory values and per-structure subscriptions"
+        "036: complete commercial segments; 052: restricted factory values and per-structure subscriptions"
+      ]
+    },
+    {
+      "order": 55,
+      "originalFile": "supabase/migrations/20261130_053_preserve_profiles_during_roster_batch.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261130000055_053_preserve_profiles_during_roster_batch.sql",
+      "localVersion": "20261130000055",
+      "sha256": "096bea1bbce6f636cdd58ccc56cae4bd9c8d6d34d4b2b45c287acf96d19fa553",
+      "dependencies": [
+        "032: atomic Legajos projection"
       ]
     }
   ]

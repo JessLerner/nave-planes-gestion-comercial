@@ -57,8 +57,15 @@ const dependencyNotes = {
   '20261109_041_pending_access_invitation_audit.sql': ['040: access_account_audit and account-management roles'],
   '20261110_042_organizational_access_context_self.sql': ['032/040: Legajos authority, projections and explicit administrative capabilities'],
   '20261110_043_organizational_access_context_manager_scope.sql': ['042: common organizational-access contract and its restricted owner/ACL'],
+  '20261118_044_organizational_access_jwt_identity.sql': ['042/043: organizational access context'],
+  '20261119_047_account_roles.sql': ['040/044: account management and JWT identity'],
+  '20261119_048_platform_owner.sql': ['047: account roles'],
+  '20261119_049_business_role_policies.sql': ['047/048: account roles and platform owner'],
+  '20261122_050_incorporation_correction_audit.sql': ['037/038: incorporation drafts and access'],
+  '20261123_051_roster_review_decisions.sql': ['032/049: roster projection and business role policies'],
   '20261128_052_secure_price_list_factory_values.sql': ['033/036: price list versions, items, segments and confirmations'],
-  '20261129_053_price_list_partial_updates.sql': ['052: restricted factory values and per-structure subscriptions'],
+  '20261129_053_price_list_partial_updates.sql': ['036: complete commercial segments; 052: restricted factory values and per-structure subscriptions'],
+  '20261130_053_preserve_profiles_during_roster_batch.sql': ['032: atomic Legajos projection'],
 };
 
 const sourceFiles = (await readdir(sourceDir))

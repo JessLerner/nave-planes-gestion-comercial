@@ -92,16 +92,18 @@ Los comandos de Supabase local y su secuencia documentada están en `docs/LOCAL_
 - El Panel es la fuente operativa de tareas y seguimiento.
 - El repositorio no debe acumular informes repetidos ni transcripciones de conversaciones como documentación vigente.
 - No se realizan auditorías generales salvo necesidad técnica concreta y autorizada.
+- Cuando haya ajustes visuales junto con una función operativa pendiente, priorizar la función autorizada. La visibilidad de una opción no concede permisos: la autorización del backend y RLS sigue siendo obligatoria.
 
 ## Coordinación entre agentes, sesiones y fuentes de verdad
 
 - El Panel de seguimiento es la fuente central de tareas, estados, decisiones, bloqueos y evidencias; `AGENTS.md` contiene las instrucciones operativas; Git conserva la trazabilidad del código.
+- El único archivo de instrucciones versionado es el AGENTS.md de la raíz. Los worktrees deben tomar su contenido de main. Toda modificación de reglas se propone en una revisión del archivo raíz.
 - Al comenzar o retomar una tarea, todo agente debe consultar estas tres fuentes, identificar la rama, HEAD, worktree y cambios ajenos, y reconstruir el contexto desde ellas sin depender de conversaciones previas.
 - Al cambiar de agente, sesión o cuenta se aplica el mismo procedimiento. Al finalizar una fase verificable, el agente actualiza la tarea existente del Panel con la evidencia real, manteniendo separadas las señales de código, pruebas, validación externa y publicación.
 
-## Panel de seguimiento de NAVE.Plan — fuente única
+## PaginaSeguimientoNave
 
-- El Panel operativo oficial es **PaginaSeguimientoNave**: https://nave-plan-seguimiento.dotingsloth1.chatgpt.site/. Usar `project_instructions`, `list_tasks`, `get_task` y `update_task`.
+- El seguimiento operativo de NAVE.Plan se realiza exclusivamente mediante el plugin [PaginaSeguimientoNave](plugin://dev-6b087f2b5e58819187d06adefb6d0ee5@created-by-me-remote). Usar `project_instructions`, `list_tasks`, `get_task` y `update_task`.
 - Antes de comenzar y antes de modificar, consultar el Panel; al comenzar o retomar, consultar `project_instructions` y `list_tasks`, leer la tarea con `get_task` y registrar rama, HEAD, worktree y cambios ajenos relevantes. Al cambiar de cuenta, sesión o entorno, reconstruir el contexto desde `AGENTS.md`, Git y el Panel.
 - Usar `create_task` sólo cuando no exista una tarea correspondiente y se haya justificado su creación.
 - Antes de actualizar, releer con `get_task` y enviar a `update_task` el cambio mínimo con `expectedRevision` obtenido de esa lectura vigente. Ante un conflicto, releer, conciliar y reintentar sin sobrescribir cambios ajenos; confirmar con `get_task`.

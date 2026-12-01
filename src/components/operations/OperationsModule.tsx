@@ -70,6 +70,13 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           : []
   );
 
+  const eligibleSaleTeams = new Set(teams
+    .filter(team => team.is_sales_team && accessibleTeamIds.has(team.id) &&
+      (currentUser.role !== 'supervisor' || team.supervisor_staff_id === currentUser.staff_member_id))
+    .map(team => team.id));
+  const eligibleSaleSellers = sellers.filter(seller =>
+    seller.active && seller.staff_member_id && eligibleSaleTeams.has(seller.team_id));
+
   const scoringRowTeamId = (supervisorName?: string) => {
     const normalizedSupervisor = normalize(supervisorName);
     return teams.find(team => normalize(team.supervisor_name) === normalizedSupervisor)?.id;
@@ -122,7 +129,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     used_car_km: 75000,
     used_car_appraisal: 11500000,
     used_car_plate: 'AA 332 KK',
-    seller_id: sellers[0]?.id || 'seller-1',
+    seller_id: '',
     lead_source: 'Run One' as LeadSource,
   });
 
@@ -173,15 +180,15 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
 
   const handleCreateOperation = async (e: React.FormEvent) => {
     e.preventDefault();
-    const seller = sellers.find(s => s.id === newOpForm.seller_id);
-    const teamId = seller?.team_id || 'team-1';
+    const seller = eligibleSaleSellers.find(s => s.id === newOpForm.seller_id);
+    if (!seller) return;
 
     const opPayload: Omit<SalesOperation, 'id' | 'status' | 'scoring_status'> = {
       date: new Date().toISOString().slice(0, 10),
       client_name: newOpForm.client_name,
       client_dni: newOpForm.client_dni,
       client_phone: newOpForm.client_phone,
-      subscription_number: newOpForm.subscription_number || `SUB-${newOpForm.brand.slice(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      subscription_number: newOpForm.subscription_number.trim(),
       brand: newOpForm.brand,
       model: newOpForm.model,
       plan_type: newOpForm.plan_type,
@@ -200,8 +207,8 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             license_plate: newOpForm.used_car_plate,
           }
         : undefined,
-      seller_id: newOpForm.seller_id,
-      team_id: teamId,
+      seller_id: seller.id,
+      team_id: seller.team_id,
       lead_source: newOpForm.lead_source,
     };
 
@@ -722,19 +729,35 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">Vendedor a Cargo</label>
+                  <label htmlFor="new-sale-seller" className="block text-slate-300 font-medium mb-1">Vendedor a cargo (obligatorio)</label>
                   <select
-                    value={newOpForm.seller_id}
+                    id="new-sale-seller"
+                    name="seller_id"
+                    required
+                    value={eligibleSaleSellers.some(seller => seller.id === newOpForm.seller_id) ? newOpForm.seller_id : ''}
                     onChange={e => setNewOpForm({ ...newOpForm, seller_id: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200"
                   >
-                    {sellers.filter(s => s.active).map(s => (
+                    <option value="" disabled>
+                      {eligibleSaleSellers.length ? 'Seleccioná un vendedor' : 'No hay vendedores autorizados'}
+                    </option>
+                    {eligibleSaleSellers.map(s => (
                       <option key={s.id} value={s.id}>
                         {s.name}
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label htmlFor="new-sale-subscription" className="block text-slate-300 font-medium mb-1">
+                  Número de suscripción (obligatorio)
+                </label>
+                <input id="new-sale-subscription" name="subscription_number" required maxLength={160}
+                  value={newOpForm.subscription_number}
+                  onChange={event => setNewOpForm({ ...newOpForm, subscription_number: event.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200" />
               </div>
 
               <div className="grid grid-cols-3 gap-3">

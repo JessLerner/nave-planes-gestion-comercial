@@ -53,12 +53,12 @@ export const DEFAULT_USERS: User[] = [
  */
 export const DEFAULT_MONTHLY_CONFIG: MonthlyConfig = {
   id: 'conf-active',
-  year: 2026,
-  month: 10,
-  month_name: 'Octubre 2026',
-  start_date: '2026-10-01',
-  end_date: '2026-10-31',
-  working_days: 27,
+  year: 0,
+  month: 0,
+  month_name: 'Sin período oficial',
+  start_date: '',
+  end_date: '',
+  working_days: 0,
   min_sales_for_advance: 2,
   max_advance_amount: 350000,
   advance_deadline_day: 15,

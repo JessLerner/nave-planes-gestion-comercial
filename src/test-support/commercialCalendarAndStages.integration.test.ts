@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { Client } from 'pg';
+import type { ApiRequest, ApiResponse } from '../../api/lib/http';
+import { argentinaDate } from '../utils/commercialPeriod';
+
+const connectionString = process.env.NAVE_TEST_DATABASE_URL;
+const migration = (name: string) => readFile(new URL('../../supabase/migrations/'+name, import.meta.url), 'utf8');
+const id = (n: number) => '00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+const daysFrom = (n: number) => new Date(Date.parse(argentinaDate()+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+
+test('calendario guarda fechas con permisos y las etapas congelan exclusivamente evidencia certificada', {
+  skip: !connectionString && 'Requiere PostgreSQL local aislado.',
+}, async () => {
+  if (!connectionString) return;
+  const url = new URL(connectionString);
+  assert.ok(['127.0.0.1','localhost'].includes(url.hostname) && url.port === '54322');
+  const db = new Client({connectionString});
+  await db.connect();
+  const [admin,supervisor,supervisorStaff,vendorStaff,team,seller,closed,active,run,rejected,first,second] =
+    Array.from({length:12},(_,index)=>id(index+1));
+  try {
+    await db.query(`
+      create role anon; create role authenticated; create role service_role;
+      create table monthly_config (id uuid primary key default gen_random_uuid(), start_date date, end_date date,
+        min_sales_for_advance integer, max_advance_amount numeric, advance_deadline date, default_team_target_per_seller integer);
+      create table profiles (id uuid primary key, role text, staff_member_id uuid, team_id uuid, full_name text);
+      create table hr_roles (id int primary key, app_role_mapping text);
+      create table staff_members (id uuid primary key, role_id int, active boolean, responsible_staff_id uuid, effective_manager_staff_id uuid);
+      create table teams (id uuid primary key, name text, supervisor_staff_id uuid, active boolean, is_sales_team boolean);
+      create table sellers (id uuid primary key, team_id uuid, full_name text, staff_member_id uuid, active boolean);
+      create table sales_operations (id uuid primary key, external_id text, source_sync_run_id uuid, source_updated_at timestamptz,
+        seller_id uuid, team_id uuid, brand text, status text, operation_date date);
+      create table source_sync_runs (id uuid primary key, source_key text, source_sheet text, imported_by text, run_status text, completed_at timestamptz);
+      create table source_sync_errors (run_id uuid, source_key text);
+      create table app_control_sale_receipts (run_id uuid, operation_id uuid, external_id text);
+      insert into hr_roles values(1,'supervisor'),(2,null);
+    `);
+    await db.query(await migration('20261129180000_commercial_goal_revisions.sql'));
+    await db.query(await migration('20261129190000_commercial_goal_stage_closures.sql'));
+    await db.query(`insert into monthly_config values
+      ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
+      [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
+    await db.query(`insert into profiles values ($1,'admin',null,null,'Admin'),($2,'supervisor',$3,$4,'Supervisión')`,
+      [admin,supervisor,supervisorStaff,team]);
+    await db.query('insert into staff_members values ($1,1,true,null,null),($2,2,true,$1,null)',[supervisorStaff,vendorStaff]);
+    await db.query("insert into teams values ($1,'Equipo',$2,true,true)",[team,supervisorStaff]);
+    await db.query("insert into sellers values ($1,$2,'Vendedor',$3,true)",[seller,team,vendorStaff]);
+
+    const env = { POSTGRES_URL: process.env.POSTGRES_URL, SUPABASE_URL: process.env.SUPABASE_URL,
+      SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY, CLOUDFLARE_HYPERDRIVE: process.env.CLOUDFLARE_HYPERDRIVE };
+    process.env.POSTGRES_URL = connectionString;
+    process.env.SUPABASE_URL = 'https://auth.fixture.invalid';
+    process.env.SUPABASE_ANON_KEY = 'fixture';
+    process.env.CLOUDFLARE_HYPERDRIVE = 'true';
+    try {
+      const { default: calendar } = await import('../../api/commercial-calendar');
+      const { liveCantadasQuery } = await import('../../api/lib/commercial-goal-stages');
+      const oldFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        assert.equal(input,'https://auth.fixture.invalid/auth/v1/user');
+        const token = new Headers(init?.headers).get('Authorization');
+        return token === 'Bearer admin' ? Response.json({id:admin})
+          : token === 'Bearer supervision' ? Response.json({id:supervisor}) : new Response(null,{status:401});
+      };
+      async function request(input: ApiRequest) {
+        let status = 200;
+        let payload: any;
+        const res: ApiResponse = { status(code) { status=code; return this; }, json(body) { payload=body; return this; } };
+        await calendar(input,res);
+        return {status,payload};
+      }
+      try {
+        const edit = {id:active,start:daysFrom(-3),end:daysFrom(6),previousStart:daysFrom(-2),previousEnd:daysFrom(5)};
+        const post = (token: string, body: unknown) => request({method:'POST',headers:{authorization:'Bearer '+token},body});
+        assert.equal((await post('supervision',edit)).status,403);
+        assert.equal((await post('admin',{id:closed,start:daysFrom(-15),end:daysFrom(7),previousStart:daysFrom(-15),previousEnd:daysFrom(-8)})).status,409);
+        assert.equal((await post('admin',edit)).status,200);
+        assert.equal((await post('admin',edit)).status,409);
+        assert.equal((await post('admin',{templateId:active,start:daysFrom(6),end:daysFrom(10),advanceDeadline:daysFrom(9)})).status,409);
+        const created = await post('admin',{templateId:active,start:daysFrom(7),end:daysFrom(14),advanceDeadline:daysFrom(12)});
+        assert.equal(created.status,200);
+        const after = await request({method:'GET',headers:{authorization:'Bearer supervision'}});
+        assert.ok(after.payload.periods.some((period: {id:string}) => period.id===created.payload.period.id));
+        const copied = (await db.query('select min_sales_for_advance,max_advance_amount,default_team_target_per_seller,advance_deadline::text from monthly_config where id=$1',
+          [created.payload.period.id])).rows[0];
+        assert.deepEqual(copied,{min_sales_for_advance:3,max_advance_amount:'450000',default_team_target_per_seller:5,advance_deadline:daysFrom(12)});
+      } finally { globalThis.fetch = oldFetch; }
+
+      const { rows: [{ oldRevision }] } = await db.query(`insert into naveplan_private.commercial_goal_revisions
+        (period_id,period_end,kind,brand,recipient_id,recipient_name,value,actor_id)
+        values ($1,$2,'official_brand','Fiat',$3,'Marca',5,$4) returning id as "oldRevision"`,
+        [active,daysFrom(-1),id(0),admin]);
+      const extension = await db.query("select naveplan_private.write_commercial_goal($1,$2,'official_brand','Fiat',$3,6,$4) as id",
+        [admin,active,id(0),oldRevision]);
+      assert.notEqual(extension.rows[0].id,oldRevision);
+      await assert.rejects(() => db.query("select naveplan_private.capture_commercial_goal_stage($1,'cantadas',1,'fixture')",
+        [extension.rows[0].id]),{code:'55000'});
+
+      const key = (n: number) => 'app_control_operaciones:id_ventas:'+id(n);
+      await db.query(`insert into source_sync_runs values
+        ($1,'app_control_operaciones:id_ventas','ID Ventas','sync-app-control-sales','completed',now()-interval '1 hour'),
+        ($2,'app_control_operaciones:id_ventas','ID Ventas','sync-app-control-sales','completed_with_errors',now())`,[run,rejected]);
+      await db.query(`insert into sales_operations values
+        ($1,$2,$3,now(),$4,$5,'Fiat','pending_scoring',$6),
+        ($7,$8,$3,now(),$4,$5,'Fiat','pending_scoring',$6),
+        (gen_random_uuid(),'manual',$3,now(),$4,$5,'Fiat','pending_scoring',$6)`,
+        [first,key(21),run,seller,team,daysFrom(0),second,key(22)]);
+      await db.query('insert into app_control_sale_receipts values ($1,$2,$3),($1,$4,$5)',[run,first,key(21),second,key(22)]);
+      await db.query('insert into source_sync_errors values ($1,$2)',[rejected,key(22)]);
+      const counts=(await db.query(liveCantadasQuery,[supervisor,daysFrom(-3),daysFrom(0)])).rows;
+      assert.deepEqual(counts,[{brand:'Fiat',team_id:team,seller_id:seller,count:1}]);
+
+      const { rows: [{ revision }] } = await db.query(`insert into naveplan_private.commercial_goal_revisions
+        (period_id,period_end,kind,brand,recipient_id,recipient_name,value,actor_id)
+        values ($1,$2,'official_brand','Fiat',$3,'Marca',5,$4) returning id as revision`,
+        [closed,daysFrom(-8),id(0),admin]);
+      const capture=(count:number)=>db.query("select naveplan_private.capture_commercial_goal_stage($1,'cantadas',$2,'fixture-certificado')",[revision,count]);
+      await capture(0);
+      await capture(0);
+      await assert.rejects(()=>capture(1),{code:'55000'});
+      await assert.rejects(()=>db.query('update naveplan_private.commercial_goal_stage_closures set result=8'),{code:'55000'});
+      assert.deepEqual((await db.query('select result from naveplan_private.commercial_goal_stage_closures')).rows,[{result:0}]);
+    } finally {
+      for (const [key,value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key]; else process.env[key]=value;
+      }
+    }
+  } finally { await db.end(); }
+});

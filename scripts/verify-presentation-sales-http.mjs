@@ -192,12 +192,35 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await create(owner,roster[1].seller_id,roster[0].team_id,'SX-NUEVA')).status,403);
   const unlinked = await db.query("insert into public.sellers(full_name,team_id,hire_date) values('Sin Legajo',$1,current_date) returning id",[roster[0].team_id]);
   assert.equal((await create(owner,unlinked.rows[0].id,roster[0].team_id,'SX-NUEVA')).status,403);
+  await db.query('update public.staff_members set active = false where id = (select staff_member_id from public.sellers where id = $1)',[roster[0].seller_id]);
+  assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'SX-NUEVA')).status,403);
+  await db.query('update public.staff_members set active = true where id = (select staff_member_id from public.sellers where id = $1)',[roster[0].seller_id]);
+  const noProfile = await login('sin-perfil');
+  assert.equal((await create(noProfile,roster[0].seller_id,roster[0].team_id,'SX-NUEVA')).status,403);
+  assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'')).status,400);
   const manualResponse = await create(owner,roster[0].seller_id,roster[0].team_id,'SX-NUEVA');
   assert.equal(manualResponse.status,201);
   const { operation } = await manualResponse.json();
   assert.equal(operation.seller_id,roster[0].seller_id);
   assert.equal(operation.team_id,roster[0].team_id);
   assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'SX-123')).status,400);
+  assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'  sx-nueva  ')).status,400);
+  assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'5');
+  const admin = await login('administracion');
+  await db.query("insert into public.profiles(id,full_name,role) values($1,'Administración sintética','admin')",[admin.user.id]);
+  const auditOperation = session => fetch(new URL('/api/operations',api), {
+    method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+session.access_token},
+    body:JSON.stringify({action:'audit',operation_id:operation.id,status:'approved',notes:'Auditoría sintética'})
+  });
+  assert.equal((await auditOperation(owner)).status,403);
+  const auditResponse = await auditOperation(admin);
+  assert.equal(auditResponse.status,200);
+  const auditableOperation = (await auditResponse.json()).operation;
+  assert.equal(auditableOperation.scoring_status,'approved');
+  assert.equal(auditableOperation.status,'apto_fabrica');
+  assert.deepEqual((await db.query('select status,source_row from public.scoring_records where operation_id=$1',[operation.id])).rows,[
+    {status:'approved',source_row:{source:'nave-planes-web',audited_by:admin.user.id}}
+  ]);
   assert.equal((await list(owner))[0].id,own.id);
   console.log('OK: Edge HTTP → PostgREST → PostgreSQL → Worker HTTP, dos sesiones GoTrue, reintentos y detalle.');
 } finally {

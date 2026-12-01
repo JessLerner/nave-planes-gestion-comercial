@@ -100,13 +100,12 @@ export default async function handler(request: Request, response: Response) {
                audited_at = now(),
                status = case when $2 = 'approved' then 'apto_fabrica'::public.operation_status else 'pending_scoring'::public.operation_status end
          where id = $1
-         for share of s, staff, t, actor
-        returning id, operation_date, subscription_number, brand, model, plan_type, cuota_1_value, total_collected,
+         returning id, operation_date, subscription_number, brand, model, plan_type, cuota_1_value, total_collected,
            factory_account, used_car_flag, used_car_details, seller_id, team_id, lead_source, status, scoring_status, scoring_notes, audited_at
       `, [operationId, status, notes]);
       if (!updated.rowCount) throw new Error('No existe la operación indicada.');
       await database.query(`insert into public.scoring_records (operation_id, subscription_number, status, call_notes, rejection_reasons, audited_at, source_row)
-        select id, subscription_number, $2::public.scoring_status, $3, $4::jsonb, now(), jsonb_build_object('source', 'nave-planes-web', 'audited_by', $5)
+        select id, subscription_number, $2::public.scoring_status, $3, $4::jsonb, now(), jsonb_build_object('source', 'nave-planes-web', 'audited_by', $5::text)
         from public.sales_operations where id = $1`, [operationId, status, notes, JSON.stringify(reasons), userId]);
       await database.query('commit');
       return response.status(200).json({ success: true, operation: updated.rows[0] });

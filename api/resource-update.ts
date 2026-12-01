@@ -35,16 +35,17 @@ export default async function handler(request: Request, response: Response) {
       return response.status(200).json({ success: true });
     }
     if (viewer.role === 'gerente' && !viewer.staff_member_id) return response.status(403).json({ success: false, message: 'Tu cuenta de gerente no está vinculada a un recurso.' });
-    const roleId = text(request.body?.role_id); const responsibleId = text(request.body?.responsible_staff_id) || null;
+    const roleId = text(request.body?.role_id); let responsibleId = text(request.body?.responsible_staff_id) || null;
     const managerId = text(request.body?.manager_staff_id) || null;
     const active = Boolean(request.body?.active);
     const deactivationType = text(request.body?.deactivation_type) || null;
     const deactivationReason = text(request.body?.deactivation_reason) || null;
     const transferReason = text(request.body?.transfer_reason).slice(0, 2_000) || null;
     const dni = text(request.body?.dni).replace(/\D/g, '');
-    const legajo = text(request.body?.legajo);
+    const legajoInput = text(request.body?.legajo);
+    const legajo = legajoInput.toUpperCase() === 'COACHING' ? '' : legajoInput;
     const employmentType = text(request.body?.employment_type);
-    const specialWithoutLegajo = /COACHING|FREE\s*LANCE|FREELANCE/i.test(employmentType);
+    const specialWithoutLegajo = /COACHING|FREE\s*LANCE|FREELANCE/i.test(employmentType) || legajoInput.toUpperCase() === 'COACHING';
     if (dni.length < 7 || dni.length > 8) return response.status(400).json({ success: false, message: 'El DNI es obligatorio y debe contener entre 7 y 8 dígitos.' });
     if (!legajo && !specialWithoutLegajo) return response.status(400).json({ success: false, message: 'El legajo es obligatorio salvo para Coaching o Freelance.' });
     await database.query('begin');
@@ -58,16 +59,26 @@ export default async function handler(request: Request, response: Response) {
         return response.status(403).json({ success: false, message: 'Sólo podés editar recursos de tu estructura.' });
       }
     }
-    const existing = await database.query<{ active: boolean; responsible_staff_id: string | null; effective_manager_staff_id: string | null }>('select active,responsible_staff_id,effective_manager_staff_id from public.staff_members where id=$1 for update', [id]);
+    const existing = await database.query<{ active: boolean; responsible_staff_id: string | null; effective_manager_staff_id: string | null; roster_incomplete_reason: string | null; roster_sells_in_own_team: boolean; role_id: string | null }>('select active,responsible_staff_id,effective_manager_staff_id,roster_incomplete_reason,roster_sells_in_own_team,role_id from public.staff_members where id=$1 for update', [id]);
     if (!existing.rows[0]) { await database.query('rollback'); return response.status(404).json({ success: false, message: 'No existe el recurso.' }); }
+    const incomplete = existing.rows[0].roster_incomplete_reason;
+    if (incomplete && viewer.role === 'gerente') throw new Error('Administración o RRHH debe completar este Legajo.');
     const isNewDeactivation = existing.rows[0].active && !active;
     if (isNewDeactivation && !['termination', 'administrative_correction'].includes(deactivationType || '')) { await database.query('rollback'); return response.status(400).json({ success: false, message: 'Indicá si la baja es real o una corrección administrativa.' }); }
-    const role = await database.query<{ area_id: string; creates_seller_record: boolean; app_role_mapping: 'admin' | 'gerente' | 'supervisor' | 'rrhh' | null }>('select area_id,creates_seller_record,app_role_mapping from public.hr_roles where id=$1 and active=true', [roleId]);
+    const role = await database.query<{ area_id: string; creates_seller_record: boolean; app_role_mapping: string | null }>('select area_id,creates_seller_record,app_role_mapping from public.hr_roles where id=$1 and active=true', [roleId]);
     if (!role.rows[0]) { await database.query('rollback'); return response.status(400).json({ success: false, message: 'Cargo inválido.' }); }
     const linkedProfile = await database.query<{ id: string }>('select id from public.profiles where staff_member_id=$1 limit 1', [id]);
     if (linkedProfile.rowCount && (!active || !role.rows[0].app_role_mapping)) {
       await database.query('rollback');
       return response.status(400).json({ success: false, message: 'Este recurso tiene una cuenta de acceso. Primero revocá o reasigná su acceso antes de dejarlo inactivo o asignarle un cargo sin permisos.' });
+    }
+    const supervisor = role.rows[0].app_role_mapping === 'supervisor';
+    const ownTeamSales = supervisor && (responsibleId === id ||
+      (typeof request.body?.roster_sells_in_own_team === 'boolean'
+        ? request.body.roster_sells_in_own_team : existing.rows[0].roster_sells_in_own_team));
+    if (responsibleId === id && supervisor) responsibleId = null;
+    if (incomplete && linkedProfile.rowCount && existing.rows[0].role_id !== roleId) {
+      throw new Error('Revisá el acceso de la cuenta vinculada antes de cambiar su cargo.');
     }
     if (responsibleId === id) { await database.query('rollback'); return response.status(400).json({ success: false, message: 'Una persona no puede ser su propio responsable.' }); }
     if (managerId === id) { await database.query('rollback'); return response.status(400).json({ success: false, message: 'Una persona no puede ser su propio gerente.' }); }
@@ -79,8 +90,10 @@ export default async function handler(request: Request, response: Response) {
       ) select 1 from hierarchy where id = $2
     `, [id, responsibleId]) : { rowCount: 0 };
     if (descendant.rowCount) throw new Error('No se puede asignar como responsable a una persona de su propia estructura.');
-    const parent = responsibleId ? await database.query<{ id: string; app_role_mapping: 'admin' | 'gerente' | 'supervisor' | null; effective_manager_staff_id: string | null }>(`select staff.id, hr_role.app_role_mapping, staff.effective_manager_staff_id from public.staff_members staff join public.hr_roles hr_role on hr_role.id=staff.role_id where staff.id=$1 and staff.active=true and hr_role.app_role_mapping in ('supervisor'::public.app_role,'gerente'::public.app_role,'admin'::public.app_role)`, [responsibleId]) : { rows: [] };
+    const parent = responsibleId ? await database.query<{ id: string; app_role_mapping: string | null; area_id: string; effective_manager_staff_id: string | null }>(`select staff.id, hr_role.app_role_mapping, staff.area_id, staff.effective_manager_staff_id from public.staff_members staff join public.hr_roles hr_role on hr_role.id=staff.role_id where staff.id=$1 and staff.active=true and staff.roster_incomplete_reason is null and not hr_role.creates_seller_record`, [responsibleId]) : { rows: [] };
     if (responsibleId && !parent.rows[0]) throw new Error('El responsable seleccionado no está activo.');
+    if (parent.rows[0] && !['admin','direccion','gerente','supervisor'].includes(parent.rows[0].app_role_mapping ?? '') &&
+      parent.rows[0].area_id !== role.rows[0].area_id) throw new Error('El responsable administrativo debe pertenecer al mismo sector.');
     if (role.rows[0].creates_seller_record && active && !responsibleId) throw new Error('Un vendedor activo debe tener un supervisor asignado.');
     if (role.rows[0].creates_seller_record && responsibleId && parent.rows[0]?.app_role_mapping !== 'supervisor') throw new Error('El responsable de un vendedor debe ser un supervisor activo.');
     if (viewer.role === 'gerente' && responsibleId) {
@@ -96,9 +109,18 @@ export default async function handler(request: Request, response: Response) {
       ? (parent.rows[0].effective_manager_staff_id || (['gerente', 'admin','direccion'].includes(parent.rows[0].app_role_mapping || '') ? parent.rows[0].id : null))
       : null;
     const canChooseManager = !role.rows[0].creates_seller_record;
-    const selectedManager = managerId && canChooseManager ? await database.query<{ id: string }>(`select staff.id from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.id=$1 and staff.active=true and role.app_role_mapping in ('gerente'::public.app_role,'admin'::public.app_role)`, [managerId]) : { rows: [] };
+    const selectedManager = managerId && canChooseManager ? await database.query<{ id: string }>(`select staff.id from public.staff_members staff join public.hr_roles role on role.id=staff.role_id where staff.id=$1 and staff.active=true and staff.roster_incomplete_reason is null and role.app_role_mapping in ('gerente'::public.app_role,'admin'::public.app_role,'direccion'::public.app_role)`, [managerId]) : { rows: [] };
     if (managerId && canChooseManager && !selectedManager.rows[0]) throw new Error('El gerente seleccionado no está activo o no tiene un cargo de gerencia habilitado.');
     const effectiveManager = canChooseManager && managerId ? managerId : inheritedManager;
+    if (incomplete && active && (supervisor || role.rows[0].creates_seller_record) && !effectiveManager) {
+      throw new Error('Para completar un Legajo comercial asigná una Gerencia o Dirección válida.');
+    }
+    if (incomplete) await database.query("select set_config('nave.roster_preserve_profiles', 'true', true)");
+    if (legajo) {
+      const duplicate = await database.query(`select 1 from public.staff_members where id<>$1
+        and upper(trim(legajo))=upper($2) and upper(trim(coalesce(employment_type,'')))=upper($3) limit 1`, [id, legajo, employmentType]);
+      if (duplicate.rowCount) throw new Error('Ese número de legajo ya está asignado dentro de la misma empresa.');
+    }
     const managerSource = canChooseManager && managerId ? 'manual' : 'inherited';
     if (managerSource === 'inherited') await database.query(`select set_config('nave.allow_manual_manager_reset', 'true', true)`);
     const updated = await database.query(
@@ -106,6 +128,7 @@ export default async function handler(request: Request, response: Response) {
        role_id=$6,area_id=$7,responsible_staff_id=$8,active=$9,
        effective_manager_staff_id=$10::uuid,
        effective_manager_source=$11::public.manager_assignment_source,
+       roster_incomplete_reason=null,roster_sells_in_own_team=$14,
        deactivated_at=case when $9=false then coalesce(deactivated_at,now()) else deactivated_at end,
        deactivation_type=case when $9=false then coalesce($12,deactivation_type) else deactivation_type end,
        deactivation_reason=case when $9=false then coalesce($13,deactivation_reason) else deactivation_reason end,
@@ -113,7 +136,7 @@ export default async function handler(request: Request, response: Response) {
        returning id,full_name`,
       [id, text(request.body?.full_name).toUpperCase(), dni, legajo || null,
         employmentType || null, roleId, role.rows[0].area_id, responsibleId,
-        active, effectiveManager, managerSource, deactivationType, deactivationReason],
+        active, effectiveManager, managerSource, deactivationType, deactivationReason, ownTeamSales],
     );
     if (!updated.rows[0]) throw new Error('No existe el recurso.');
     const isSellerTransfer = role.rows[0].creates_seller_record && active && existing.rows[0].responsible_staff_id !== responsibleId;

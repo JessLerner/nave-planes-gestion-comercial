@@ -1,3 +1,4 @@
+import { reviewRosterBatch } from './lib/roster-batch';
 import { confirmRoster, ReviewError } from './lib/confirm-roster';
 import { databasePool } from './lib/database';
 import { InvalidRosterTeam, readRosterPreview } from './lib/read-roster-preview';
@@ -5,12 +6,12 @@ import { validSelection } from './lib/roster-preview';
 
 type ImportRow = {
   line?: number; name?: string; dni?: string; legajo?: string; nomina?: string;
-  category?: string; supervisor?: string; manager?: string; decision?: string;
+  category?: string; supervisor?: string; manager?: string; decision?: string; status?: string; coaching?: boolean;
 };
 type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: { action?: string; rows?: ImportRow[]; selection?: unknown; choice?: unknown; fileHash?: string } };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
 type Role = { id: string; name: string; area_id: string; can_supervise_sales_team: boolean; creates_seller_record: boolean; app_role_mapping?: string | null; source_label?: string | null };
-type Created = { id: string; full_name: string; role: Role; row: Required<ImportRow> };
+type Created = { id: string; full_name: string; role: Role; row: Required<Omit<ImportRow, 'status' | 'coaching'>> };
 
 const rawConnectionString = process.env.POSTGRES_URL || process.env.DATABASE_URL || '';
 const pool = databasePool(rawConnectionString);
@@ -55,7 +56,7 @@ async function authenticatedUserId(request: Request) {
   return response.ok ? ((await response.json() as { id?: string }).id || null) : null;
 }
 
-function normalizeRow(row: ImportRow): Required<ImportRow> {
+function normalizeRow(row: ImportRow): Required<Omit<ImportRow, 'status' | 'coaching'>> {
   return {
     line: Number(row.line) || 0, name: normalize(row.name), dni: String(row.dni || '').trim(),
     legajo: String(row.legajo || '').trim(), nomina: String(row.nomina || '').trim(),
@@ -68,6 +69,35 @@ export default async function handler(request: Request, response: Response) {
   if (request.method !== 'POST') return response.status(405).json({ success: false, message: 'Método no permitido.' });
   const userId = await authenticatedUserId(request);
   if (!userId) return response.status(401).json({ success: false, message: 'Sesión no válida.' });
+  if (request.body?.action === 'batch-preview' || request.body?.action === 'batch-confirm') {
+    const { rows, fileHash, choice } = request.body;
+    const confirming = request.body.action === 'batch-confirm';
+    const hash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+    const fields = ['name', 'dni', 'legajo', 'nomina', 'category', 'supervisor', 'manager', 'status'] as const;
+    if (!hash(fileHash) || (confirming && !hash(choice)) || !Array.isArray(rows) || !rows.length || rows.length > 1000 ||
+      rows.some(row => !row || !Number.isSafeInteger(row.line) || row.line! < 2 || typeof row.coaching !== 'boolean' ||
+        fields.some(key => typeof row[key] !== 'string' || row[key]!.length > 300)) ||
+      new Set(rows.map(row => row.line)).size !== rows.length) {
+      return response.status(400).json({ success: false, message: 'El archivo o la confirmación no son válidos.' });
+    }
+    const parsed = rows.map(row => ({
+      line: row.line!, name: row.name!.trim(), dni: row.dni!.trim(), legajo: row.legajo!.trim(),
+      nomina: row.nomina!.trim(), category: row.category!.trim(), supervisor: row.supervisor!.trim(),
+      manager: row.manager!.trim(), status: row.status!.trim(), coaching: row.coaching!,
+    }));
+    const db = await pool.connect();
+    try {
+      const data = await reviewRosterBatch(db, userId, parsed, fileHash, confirming ? choice as string : undefined);
+      return response.status(200).json({ success: true, data });
+    } catch (error) {
+      if (error instanceof ReviewError) return response.status(error.status).json({ success: false, message: error.message });
+      return response.status(500).json({ success: false, message: confirming
+        ? 'La actualización se revirtió. Volvé a revisar la nómina.'
+        : 'No se pudo revisar el archivo de nómina.' });
+    } finally {
+      db.release();
+    }
+  }
   if (request.body?.action === 'preview' || request.body?.action === 'confirm') {
     const selection = request.body.selection;
     if (!validSelection(selection)) return response.status(400).json({ success: false, message: 'Seleccioná el alcance y la cobertura del archivo.' });
@@ -105,7 +135,7 @@ export default async function handler(request: Request, response: Response) {
   const submitted = (request.body?.rows || []).map(normalizeRow);
   const approvedRows = submitted.filter((row) => !['excluido', 'excluded'].includes(row.decision));
   const identities = new Set<string>();
-  const duplicates: Required<ImportRow>[] = [];
+  const duplicates: Required<Omit<ImportRow, 'status' | 'coaching'>>[] = [];
   const rows = approvedRows.filter((row) => {
     // DNI is mandatory and is the stable identity for import de-duplication.
     const key = `dni:${row.dni.replace(/\D/g, '')}`;
@@ -114,7 +144,7 @@ export default async function handler(request: Request, response: Response) {
   });
   if (!rows.length || rows.length > 1000 || rows.some((row) => {
     const dni = row.dni.replace(/\D/g, '');
-    const withoutLegajo = row.category.includes('COACHING') || ['freelance', 'free lance'].includes(row.decision);
+    const withoutLegajo = row.nomina.toUpperCase() === 'COACHING' || row.category.includes('COACHING') || ['freelance', 'free lance'].includes(row.decision);
     return !row.name || !row.category || dni.length < 7 || dni.length > 8 || (!row.legajo && !withoutLegajo) || ['revisar', 'review'].includes(row.decision);
   })) {
     return response.status(400).json({ success: false, message: 'La estructura contiene filas sin aprobar: DNI obligatorio (7 a 8 dígitos) y legajo obligatorio salvo Coaching o Freelance.' });
@@ -162,7 +192,7 @@ export default async function handler(request: Request, response: Response) {
         `insert into public.staff_members
           (full_name,dni,legajo,employment_type,active,area_id,role_id,is_coaching,is_freelance,source_label)
          values($1,$2,$3,$4,true,$5,$6,$7,$8,$9) returning id,full_name`,
-        [row.name, row.dni.replace(/\D/g, ''), (row.category.includes('COACHING') || ['freelance', 'free lance'].includes(row.decision)) ? null : row.legajo,
+        [row.name, row.dni.replace(/\D/g, ''), (row.category.includes('COACHING') || ['freelance', 'free lance'].includes(row.decision)) ? null : row.legajo || null,
           row.nomina || null, roleMatch.role.area_id, roleMatch.role.id,
           row.category.includes('COACHING'), ['freelance', 'free lance'].includes(row.decision), 'ESTRUCTURA RRHH ACTIVA OK'],
       );

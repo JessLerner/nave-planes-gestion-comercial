@@ -145,3 +145,38 @@ Actualización 27/11/2026: la carga asistida ya crea borradores para Peugeot, Ci
 - Los importes de sellado y los tramos visibles coinciden con las circulares fuente.
 - Una lista puede componerse de varias circulares asociadas.
 - La exportación, impresión y pantalla muestran el mismo valor de cada tramo y suscripción.
+
+## Ensayo aislado de transición entre esquema y Worker
+
+Los archivos de Listas `20261128_052_secure_price_list_factory_values.sql` y
+`20261129_053_price_list_partial_updates.sql` se ejecutan en ese orden.
+La 053 de Legajos tiene un nombre distinto y REV-05 registra su versión aplicada
+como `20261130120446`. Los números 052 y 053 son ordinales de archivo. Las
+versiones generadas por el manifiesto sirven al bootstrap local. Antes del corte,
+cotejar el registro remoto en modo lectura y documentar los identificadores reales
+de la secuencia que se autorice. Mantener intacta la migración de Legajos.
+
+1. Preparar una base descartable con el esquema anterior y datos sintéticos:
+   una lista vigente, un borrador, tramos, sellado, Cuota 1 y confirmaciones.
+   Registrar los valores y estados iniciales y el SHA de cada Worker del ensayo.
+2. Ejecutar el Worker anterior contra ese esquema para obtener la referencia.
+   En el ensayo del corte, devolver 503 temporalmente para las rutas HTTP de
+   Listas y drenar las solicitudes en curso. Incluir las escrituras del importador
+   y verificar que las demás rutas no pierdan servicio. Confirmar que 052 mueve
+   Cuota 1 y elimina la columna que consulta el Worker anterior. Mantener las
+   rutas cerradas durante el cambio de esquema y de Worker.
+3. Ejecutar 052 y 053 en la copia. Verificar el traslado fila por fila de Cuota 1,
+   el estado de las listas y la ausencia de cambios en Legajos. Probar el Worker
+   candidato antes de reabrir, con sesiones de Administración, Gerencia y
+   Supervisión. Cubrir lectura, guardado de borrador parcial, publicación válida,
+   rechazo de tramos incompletos y alcance por estructura.
+4. Ensayar la recuperación con las rutas aún cerradas. Restaurar el esquema y
+   los datos iniciales en la copia descartable y verificar el Worker anterior.
+   Volver al Worker anterior requiere un esquema compatible con su consulta de
+   Cuota 1. Si el problema permite corregir hacia adelante, comprobar de nuevo
+   las rutas protegidas y la integridad antes de reabrir.
+
+Criterio de salida del ensayo: evidencia de los dos estados compatibles, de la
+preservación de datos y del paso de recuperación. Coordinar la ventana y el
+mecanismo temporal de cierre con el responsable del Worker antes de solicitar
+autorización productiva.

@@ -27,4 +27,4 @@ El circuito principal es React/Vite en `src/`, APIs TypeScript en `api/`, el ada
 - [Documento Maestro](docs/DOCUMENTO_MAESTRO_NAVE_PLAN.md)
 - [Estado del Proyecto](docs/ESTADO_PROYECTO.md)
 
-Las tareas, decisiones operativas, bloqueos y evidencias se gestionan en el Panel de escritorio indicado en `AGENTS.md`; no se duplican en este README.
+Las tareas, decisiones operativas, bloqueos y evidencias se gestionan en el plugin PaginaSeguimientoNave indicado en `AGENTS.md`; no se duplican en este README.

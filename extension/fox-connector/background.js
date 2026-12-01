@@ -2,7 +2,7 @@ importScripts('period.js', 'secure-channel.js', 'sync-core.js');
 
 const alarmName = 'navefox-daily';
 // Keep scheduled runs disabled until the full connector is validated.
-const automationValidated = true;
+const automationValidated = false;
 // A separate authorization is required before a production import is sent.
 const productionImportAuthorized = false;
 const dayKey = date => argentinaDay(date);
@@ -46,7 +46,7 @@ async function recover() {
 }
 async function initializeSchedule() {
   const {dailyActivationV1} = await chrome.storage.local.get(['dailyActivationV1']);
-  if (!dailyActivationV1) await chrome.storage.local.set({dailyActivationV1:true,auto:true,time:'08:00',periodMode:'current-month',nextScheduledAt:nextArgentinaTime(new Date(),'08:00')});
+  if (!dailyActivationV1) await chrome.storage.local.set({dailyActivationV1:true,auto:false,time:'08:00',periodMode:'current-month'});
   await recover();
 }
 chrome.runtime.onInstalled.addListener(() => { void initializeSchedule(); });

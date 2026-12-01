@@ -74,7 +74,7 @@ export const commercialPerformanceQuery = `
         union
         select t.id, t.name, null, null, null, null
         from public.teams t
-        where not $7::boolean and $2::text in ('admin', 'rrhh') and t.is_sales_team
+        where not $7::boolean and $2::text in ('admin', 'rrhh', 'direccion') and t.is_sales_team
           and exists (
             select 1 from public.sales_operations o where o.team_id = t.id
               and o.operation_date between $5::date and $6::date and o.status <> 'caido'
@@ -88,7 +88,7 @@ export const commercialPerformanceQuery = `
           and ($2::text <> 'gerente' or (
             staff.active and staff.effective_manager_staff_id = $3::uuid
           ))
-          and ($2::text in ('admin', 'rrhh') or staff.active and s.active)
+          and ($2::text in ('admin', 'rrhh', 'direccion') or staff.active and s.active)
       ), current_sellers as (
         select s.id, coalesce(t.id::text, 'exception') as team_id, s.name, s.individual_target
         from visible_sellers s

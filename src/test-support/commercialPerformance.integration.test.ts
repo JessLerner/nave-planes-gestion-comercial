@@ -45,7 +45,8 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       ($1,$2,'Fiat','2026-11-03','pending_scoring'),
       ($1,$3,'Fiat','2026-11-11','pending_scoring'),
       ($1,$3,'Fiat','2026-11-11','caido'),
-      ($1,$3,'Fiat','2026-10-31','pending_scoring')`, [teamA, sellerA, sellerB]);
+      ($1,$3,'Fiat','2026-10-31','pending_scoring'),
+      ($1,null,'Fiat','2026-11-12','pending_scoring')`, [teamA, sellerA, sellerB]);
 
     const query = commercialPerformanceQuery.replaceAll('public.', 'pg_temp.');
     const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false) =>
@@ -63,13 +64,15 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
 
     const supervision = await read('supervisor', supervisorA, [teamA], [supervisorA, exception], true);
     assert.deepEqual(supervision.sales, [{ team_id: teamA, seller_id: sellerB, brand: 'Fiat', count: 1 }]);
+    const adminOpen = await read('admin', null, [teamA, teamB], [transferred, exception], true);
+    assert.equal(adminOpen.sales.length, 2, 'No atribuir ventas sin vendedor vigente al equipo histórico');
     const withoutCalendar = await read('supervisor', supervisorB, [teamB], [supervisorB, transferred], false, true);
     assert.deepEqual(withoutCalendar.sales, []);
     assert.deepEqual(withoutCalendar.sellers, []);
     assert.deepEqual(withoutCalendar.current_roster, [{ id: sellerA, team_id: teamB, name: 'Persona trasladada' }]);
     const closed = await read('admin', null, [teamA, teamB], [transferred, exception], false);
     assert.deepEqual(closed.current_roster, []);
-    assert.equal(closed.sales.length, 2);
+    assert.equal(closed.sales.length, 3);
     assert.ok(closed.sales.every((sale: { team_id: string; count: number }) => sale.team_id === teamA && sale.count === 1));
     assert.ok(closed.teams.every((team: { manager: string | null; supervisor: string | null }) =>
       team.manager === null && team.supervisor === null));

@@ -99,8 +99,7 @@ export const commercialPerformanceQuery = `
             and assigned.active and assigned.is_sales_team)
         ))
       ), attributed_sales as (
-        select case when $7::boolean and staff.id is not null and seller.team_id is not null
-                    then seller.team_id else o.team_id end as team_id,
+        select case when $7::boolean then seller.team_id else o.team_id end as team_id,
                o.seller_id, o.brand,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
@@ -108,7 +107,7 @@ export const commercialPerformanceQuery = `
         left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
         left join current_sellers visible on visible.id = o.seller_id
         where o.operation_date between $5::date and $6::date and o.status <> 'caido'
-          and (not $7::boolean or staff.id is null or $2::text <> 'gerente' or visible.id is not null)
+          and (not $7::boolean or (staff.id is not null and visible.id is not null))
       ), sales as (
         select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, count(*)::integer as count
         from attributed_sales a

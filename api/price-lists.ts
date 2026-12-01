@@ -69,19 +69,28 @@ export default async function handler(request: Request, response: Response) {
       const confirmationIds = confirmations.rows.map(row => row.id);
       if (!confirmationIds.length) return response.status(200).json({ success: true, scope: managerScope ? 'manager' : 'supervisor', confirmations: [], items: [], segments: [] });
 
-      const items = await db.query(managerScope ? `
+      // Legacy confirmed plans have a surcharge row, but no contemporary
+      // subscription rows. Keep the old plan visible without exposing amounts
+      // from which the factory installment could be inferred.
+      const items = await db.query(`
         select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,item.delivery_terms,
                subscription.normal_1,subscription.normal_3,subscription.ultra
-          from public.price_list_item_subscriptions subscription
-          join public.price_list_items item on item.id=subscription.price_list_item_id
-         where subscription.confirmation_id=any($1::uuid[])
-         order by item.sort_order,item.model
-      ` : `
-        select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,item.delivery_terms,
-               subscription.normal_1,subscription.normal_3,subscription.ultra
-          from public.price_list_item_subscriptions subscription
-          join public.price_list_items item on item.id=subscription.price_list_item_id
-         where subscription.confirmation_id=any($1::uuid[])
+          from public.price_list_structure_confirmations confirmation
+          join public.price_list_items item on item.price_list_version_id=confirmation.price_list_version_id
+          left join public.price_list_item_subscriptions subscription
+            on subscription.confirmation_id=confirmation.id and subscription.price_list_item_id=item.id
+         where confirmation.id=any($1::uuid[])
+           and (subscription.id is not null or (
+             confirmation.status='confirmed'
+             and not exists (
+               select 1 from public.price_list_item_subscriptions recorded
+               where recorded.confirmation_id=confirmation.id
+             )
+             and exists (
+               select 1 from public.price_list_item_surcharges historical
+               where historical.confirmation_id=confirmation.id and historical.price_list_item_id=item.id
+             )
+           ))
          order by item.sort_order,item.model
       `, [confirmationIds]);
       const itemIds = items.rows.map(row => row.id);
@@ -208,6 +217,7 @@ export default async function handler(request: Request, response: Response) {
                set surcharge_amount=$1,carried_from_previous=false,updated_by=$2
               from public.price_list_items item
              where surcharge.confirmation_id=$3 and surcharge.price_list_item_id=$4 and item.id=surcharge.price_list_item_id
+               and exists (select 1 from public.price_list_structure_confirmations c where c.id=surcharge.confirmation_id and c.status='pending')
                and $1 >= surcharge.surcharge_amount and $1 >= item.base_surcharge
              returning surcharge.id
           `, [entry.surcharge_amount, userId, confirmation.rows[0].id, entry.item_id]);

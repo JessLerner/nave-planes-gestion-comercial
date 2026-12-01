@@ -2,6 +2,8 @@ import type { InstallmentSegment } from './priceListDomain';
 
 export type PriceListColumn = { from: number; to: number; key: string; label: string };
 
+export const UNREPORTED_SUBSCRIPTION = 'No informado en esta versión';
+
 const BUCKETS: PriceListColumn[] = [
   { from: 2, to: 12, key: '2-12', label: 'Cuotas 2 a 12' },
   { from: 13, to: 44, key: '13-44', label: 'Cuotas 13 a 44' },

@@ -172,8 +172,9 @@ de la secuencia que se autorice. Mantener intacta la migración de Legajos.
    rechazo de tramos incompletos y alcance por estructura.
 4. Ensayar la recuperación con las rutas aún cerradas. Restaurar el esquema y
    los datos iniciales en la copia descartable y verificar el Worker anterior.
-   Volver al Worker anterior requiere un esquema compatible con su consulta de
-   Cuota 1. Si el problema permite corregir hacia adelante, comprobar de nuevo
+   La recuperación con el respaldo previo a 052 sólo es válida antes de admitir
+   nuevas escrituras. Volver al Worker anterior requiere un esquema compatible
+   con su consulta de Cuota 1. Si el problema permite corregir hacia adelante, comprobar de nuevo
    las rutas protegidas y la integridad antes de reabrir.
 
 Criterio de salida del ensayo: evidencia de los dos estados compatibles, de la

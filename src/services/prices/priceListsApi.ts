@@ -28,12 +28,12 @@ export type PriceListItemView = {
   upfront_stamp_value?: number;
   delivery_terms: string | null;
   cuota_1_value?: number;
-  subscription_normal_1?: number;
-  subscription_normal_3?: number;
-  subscription_ultra?: number;
-  normal_1?: number;
-  normal_3?: number;
-  ultra?: number;
+  subscription_normal_1?: number | null;
+  subscription_normal_3?: number | null;
+  subscription_ultra?: number | null;
+  normal_1?: number | null;
+  normal_3?: number | null;
+  ultra?: number | null;
   base_surcharge?: number;
   surcharge_amount?: number;
   subscription_value: number;

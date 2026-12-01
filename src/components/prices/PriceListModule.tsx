@@ -3,7 +3,7 @@ import { Archive, CheckCircle2, Download, FileText, FileUp, Pencil, Printer, Ref
 import { useAuth } from '../../auth/AuthProvider';
 import { getSupabaseClient } from '../../auth/supabase';
 import { formatARS } from '../../utils/businessLogic';
-import { installmentBucketValues, installmentColumns } from '../../services/prices/priceListPresentation';
+import { installmentBucketValues, installmentColumns, UNREPORTED_SUBSCRIPTION } from '../../services/prices/priceListPresentation';
 import { parseRenaultWorkbook } from '../../services/prices/renaultWorkbook';
 import { parseMgCircular } from '../../services/prices/mgCircular';
 import { parseAssistedWorkbook } from '../../services/prices/assistedWorkbook';
@@ -22,6 +22,7 @@ type LoadedData = {
 };
 
 const rangeLabel = (from: number, to: number) => from === to ? `Cuota ${from}` : `Cuotas ${from} a ${to}`;
+const subscriptionAmount = (value?: string) => value ? Number(value) : NaN;
 const optionVersionId = (option: PriceListVersion | PriceListConfirmation) => 'price_list_version_id' in option ? option.price_list_version_id : option.id;
 const PRICE_LIST_BRANDS = ['Renault', 'Peugeot', 'Citroën', 'Fiat', 'Jeep/RAM', 'MG', 'Leapmotor'];
 const moneyInput = (value: string) => value ? `$ ${Number(value.replace(/\D/g, '') || 0).toLocaleString('es-AR')}` : '';
@@ -176,11 +177,14 @@ export const PriceListModule: React.FC = () => {
   const managerPending = data.scope === 'manager' && selectedConfirmation?.status === 'pending';
   const selectedVersion = data.versions.find(item => item.id === selectedVersionId);
   const isRenault = (selectedVersion?.brand || selectedConfirmation?.brand) === 'Renault';
-  const managerCanEdit = data.scope === 'manager' && Boolean(selectedConfirmation && ['pending', 'confirmed'].includes(selectedConfirmation.status));
+  const managerCanEdit = data.scope === 'manager'
+    && Boolean(selectedConfirmation && ['pending', 'confirmed'].includes(selectedConfirmation.status))
+    && selectedItems.length > 0
+    && selectedItems.every(item => item.normal_1 != null && item.normal_3 != null && item.ultra != null);
   const exportOptions = selectedVersion || selectedConfirmation ? { brand: (selectedVersion || selectedConfirmation)!.brand, effectiveDate: (selectedVersion || selectedConfirmation)!.effective_date, items: selectedItems, segments: data.segments, includeCuota1: isManage } : null;
   const saveOfficial = () => runAction(() => saveOfficialValues(session!.access_token, selectedVersionId, selectedItems.map(item => ({
     item_id: item.id,
-    basic_value: Number(officialValues[`${item.id}:basic`]), pure_installment: Number(officialValues[`${item.id}:pure`]), cuota_1_value: Number(officialValues[`${item.id}:c1`]), upfront_stamp_value: Number(officialValues[`${item.id}:c0`]), normal_1: Number(officialValues[`${item.id}:n1`]), normal_3: Number(officialValues[`${item.id}:n3`]), ultra: Number(officialValues[`${item.id}:ultra`]), delivery_terms: officialValues[`${item.id}:delivery`],
+    basic_value: Number(officialValues[`${item.id}:basic`]), pure_installment: Number(officialValues[`${item.id}:pure`]), cuota_1_value: Number(officialValues[`${item.id}:c1`]), upfront_stamp_value: Number(officialValues[`${item.id}:c0`]), normal_1: subscriptionAmount(officialValues[`${item.id}:n1`]), normal_3: subscriptionAmount(officialValues[`${item.id}:n3`]), ultra: subscriptionAmount(officialValues[`${item.id}:ultra`]), delivery_terms: officialValues[`${item.id}:delivery`],
     segments: (data.segments || []).filter(segment => segment.price_list_item_id === item.id).map(segment => ({ id: segment.id, quota_value: Number(officialValues[`${segment.id}:quota`]) })),
   }))), 'Lista actualizada. Los nuevos importes ya están disponibles.');
   const saveUpdateDraft = () => {
@@ -237,11 +241,11 @@ export const PriceListModule: React.FC = () => {
 
       {managerCanEdit && <section className="rounded-xl border border-blue-800/70 bg-blue-950/30 p-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between"><div><div className="flex items-center gap-2 font-semibold text-blue-100"><Users className="h-4 w-4" />Confirmación requerida</div><p className="mt-1 text-xs text-blue-200/75">Confirmá o modificá las tres suscripciones comerciales de tu estructura. No dependen de cuota 1.</p></div>
-          <div className="flex flex-wrap gap-2"><button disabled={saving} onClick={() => void runAction(() => saveSubscriptions(session!.access_token, selectedVersionId, selectedItems.map(item => ({ item_id: item.id, normal_1: Number(subscriptions[item.id]?.normal1), normal_3: Number(subscriptions[item.id]?.normal3), ultra: Number(subscriptions[item.id]?.ultra) }))), 'Suscripciones guardadas.')} className="rounded-lg border border-blue-700 px-3 py-2 text-xs font-semibold text-blue-100 hover:bg-blue-900/50">Guardar</button>
+          <div className="flex flex-wrap gap-2"><button disabled={saving} onClick={() => void runAction(() => saveSubscriptions(session!.access_token, selectedVersionId, selectedItems.map(item => ({ item_id: item.id, normal_1: subscriptionAmount(subscriptions[item.id]?.normal1), normal_3: subscriptionAmount(subscriptions[item.id]?.normal3), ultra: subscriptionAmount(subscriptions[item.id]?.ultra) }))), 'Suscripciones guardadas.')} className="rounded-lg border border-blue-700 px-3 py-2 text-xs font-semibold text-blue-100 hover:bg-blue-900/50">Guardar</button>
           {managerPending && <button disabled={saving} onClick={() => void runAction(() => confirmPriceList(session!.access_token, selectedVersionId), 'Lista confirmada para tus supervisores.')} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500">Confirmar</button>}</div></div>
       </section>}
 
-      <section className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900"><table className="min-w-full text-left text-xs">
+      <section tabIndex={0} aria-label="Planes y suscripciones" className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900"><table className="min-w-full text-left text-xs">
         <thead className="border-b border-slate-800 bg-slate-950/70 text-[10px] font-semibold uppercase tracking-wider text-slate-400"><tr>
           <th className="px-4 py-3">Modelo</th><th className="px-4 py-3">Plan</th><th className="px-4 py-3 text-center">Cuotas</th><th className="px-4 py-3 text-right">Valor básico</th><th className="px-4 py-3 text-right">Cuota pura</th>{isRenault && <th className="px-4 py-3 text-right">Cuota 0 · Sellado</th>}
           {isManage && <th className="px-4 py-3 text-right">Cuota 1</th>}<th className="px-4 py-3 text-right">Normal 1</th><th className="px-4 py-3 text-right">Normal 3</th><th className="px-4 py-3 text-right">Ultra</th>
@@ -253,7 +257,7 @@ export const PriceListModule: React.FC = () => {
           const commercial = subscriptions[item.id] || { normal1: String(item.normal_1 ?? item.subscription_normal_1 ?? ''), normal3: String(item.normal_3 ?? item.subscription_normal_3 ?? ''), ultra: String(item.ultra ?? item.subscription_ultra ?? '') };
           return <tr key={item.id} className="hover:bg-slate-800/40"><td className="px-4 py-3 font-semibold text-white">{item.model}</td><td className="px-4 py-3 text-slate-300">{item.plan_type}</td><td className="px-4 py-3 text-center font-mono text-slate-300">{item.total_installments}</td><td className="px-4 py-3 text-right font-mono text-slate-200">{formatARS(Number(item.basic_value))}</td><td className="px-4 py-3 text-right font-mono text-slate-200">{formatARS(Number(item.pure_installment))}</td>{isRenault && <td className="px-4 py-3 text-right font-mono font-semibold text-amber-200">{formatARS(Number(item.upfront_stamp_value || 0))}</td>}
             {isManage && <td className="px-4 py-3 text-right font-mono text-slate-200">{formatARS(Number(item.cuota_1_value))}</td>}
-            {(['normal1', 'normal3', 'ultra'] as const).map(key => <td key={key} className="bg-yellow-300 px-4 py-3 text-right font-mono font-bold text-slate-950">{managerCanEdit ? <CurrencyInput value={commercial[key]} onChange={value => setSubscriptions(current => ({ ...current, [item.id]: { ...commercial, [key]: value } }))} className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-right font-mono text-slate-100" /> : formatARS(Number(commercial[key]))}</td>)}
+            {(['normal1', 'normal3', 'ultra'] as const).map(key => <td key={key} className="bg-yellow-300 px-4 py-3 text-right font-mono font-bold text-slate-950">{managerCanEdit ? <CurrencyInput value={commercial[key]} onChange={value => setSubscriptions(current => ({ ...current, [item.id]: { ...commercial, [key]: value } }))} className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-right font-mono text-slate-100" /> : commercial[key] === '' ? UNREPORTED_SUBSCRIPTION : formatARS(Number(commercial[key]))}</td>)}
             {installmentHeaders.map(header => <td key={header.key} className="px-4 py-3 text-right font-mono text-slate-200">{valuesByColumn.get(header.key) !== null && valuesByColumn.get(header.key) !== undefined ? formatARS(valuesByColumn.get(header.key)!) : '—'}</td>)}
             <td className="max-w-56 px-4 py-3 text-slate-300">{item.delivery_terms || '—'}</td></tr>;
         })}</tbody>

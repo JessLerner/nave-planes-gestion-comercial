@@ -47,3 +47,15 @@ test('un resumen compartido sin identidad ni otro dato discriminante queda a rev
   assert.deepEqual(result.items.map(item => item.basicValue), [0, 0]);
   assert.match(result.warnings.join(' '), /ambiguo/);
 });
+
+test('tolera etiquetas unidas por OCR y deja el sellado ilegible sin confirmar', () => {
+  const result = parsePeugeotCircular([
+    { pageNumber: 1, text: 'Fecha de emisión: 15/01/2027 DETALLEPLANES MODELO PLAN PLUS 208 Like MT PRECIOMODELO $ 22.345.678,42 TIPOPLAN 80/20 CANTIDADDECUOTAS 84' },
+    { pageNumber: 2, text: 'PLAN PLUS 80/20 84 CUOTAS 208 Like MT $ 395.178,10 1 2a12 13a84 Alí cuota $ 425.628,30 ARANCEL $10 SELLADO $0 $25,310 $0 TOTALDE CUOTA $395.178,10 $505.985,25 $500.000,50' },
+  ]);
+  assert.equal(result.issuedOn, '2027-01-15');
+  assert.equal(result.items[0].basicValue, 22345678.42);
+  assert.equal(result.items[0].segments[0].quotaValue, 505985.25);
+  assert.equal(result.items[0].segments[0].stampValue, undefined);
+  assert.match(result.items[0].reviewNotes.join(' '), /sellado por tramo sin desglose/i);
+});

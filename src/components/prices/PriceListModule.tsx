@@ -7,8 +7,9 @@ import { installmentBucketValues, installmentColumns, UNREPORTED_SUBSCRIPTION } 
 import { parseRenaultWorkbook } from '../../services/prices/renaultWorkbook';
 import { parseMgCircular } from '../../services/prices/mgCircular';
 import { parseAssistedWorkbook } from '../../services/prices/assistedWorkbook';
-import { isCircularDate, normalizePlanIdentity, parseArgentineAmount, splitOfficialInstallment } from '../../services/prices/priceCircular';
+import { isCircularDate, normalizePlanIdentity } from '../../services/prices/priceCircular';
 import { parsePeugeotCircular, type PeugeotExtractedItem } from '../../services/prices/peugeotCircular';
+import { allCircularFields, circularFields, isCircularMoneyField, manualCircularPlan, reviewedCircularFields, startCircularReview, type CircularReview } from '../../services/prices/peugeotCircularReview';
 import { extractStellantisCircularPages } from '../../services/prices/stellantisOcr';
 import { archivePriceList, confirmPriceList, createAssistedDraft, createMgDraft, createPriceListUpdateDraft, createRenaultDraft, getBnaRate, getPriceLists, importPriceCircular, publishPriceList, saveOfficialValues, saveSubscriptions, type PriceListConfirmation, type PriceListItemView, type PriceListScope, type PriceListSegmentView, type PriceListSource, type PriceListVersion } from '../../services/prices/priceListsApi';
 import { exportPriceListXlsx, printPriceListPdf } from '../../services/prices/priceListExport';
@@ -30,29 +31,6 @@ const moneyInput = (value: string) => value ? '$ ' + Number(value.split('.')[0])
 const moneyDigits = (value: string) => value.replace(/\D/g, '');
 const CurrencyInput: React.FC<{ value: string; onChange: (value: string) => void; placeholder?: string; className?: string }> = ({ value, onChange, placeholder, className }) => <input type="text" inputMode="decimal" value={moneyInput(value)} placeholder={placeholder} onChange={event => { const amount = event.target.value.replace(/[^\d,]/g, '').replace(',', '.'); if (/^\d*(?:\.\d{0,2})?$/.test(amount)) onChange(amount); }} className={className} />;
 
-
-const circularFields = {
-  model: 'Modelo', planType: 'Tipo de plan', totalInstallments: 'Cantidad de cuotas',
-  basicValue: 'Precio del modelo', pureInstallment: 'Cuota pura', cuota1Value: 'Cuota 1',
-  upfrontStampValue: 'Sellado inicial', deliveryTerms: 'Condiciones', segments: 'Tramos',
-} as const;
-type CircularField = keyof typeof circularFields;
-type CircularReview = {
-  fields: CircularField[]; segments: string; baseKey: string; priorDate: string; priorDocumentId: string;
-};
-const amountForReview = (amount: number) => amount.toLocaleString('es-AR', { maximumFractionDigits: 2 });
-const allCircularFields = Object.keys(circularFields) as CircularField[];
-
-function readCircularSegments(text: string) {
-  return text.split(';').map(line => line.trim()).filter(Boolean).map(line => {
-    const match = line.match(/^(\d+)\s*-\s*(\d+)\s*:\s*([^|]+?)(?:\s*\|\s*([^|]+?)\s*\|\s*(incluido|adicional))?$/i);
-    if (!match) throw new Error('Revisá el formato de cada tramo y del sellado.');
-    const amount = parseArgentineAmount(match[3]);
-    const stamp = match[4] ? parseArgentineAmount(match[4]) : 0;
-    if (amount === null || stamp === null) throw new Error('Revisá los importes de los tramos.');
-    return { from: Number(match[1]), to: Number(match[2]), ...splitOfficialInstallment(amount, stamp, match[5]?.toLowerCase() === 'incluido') };
-  });
-}
 
 export const PriceListModule: React.FC = () => {
   const { session } = useAuth();
@@ -176,17 +154,21 @@ export const PriceListModule: React.FC = () => {
       setPeugeotItems(extraction.items); setPeugeotWarnings(extraction.warnings);
       setCircularIssuedOn(extraction.issuedOn || '');
       setCircularSubmitted(false);
-      setCircularReview(extraction.items.map(item => ({
-        fields: allCircularFields.filter(field => item[field] !== null && item[field] !== 0),
-        segments: item.segments.map(segment => {
-          const total = amountForReview(segment.quotaValue + (segment.stampValue || 0));
-          return segment.from + '-' + segment.to + ': ' + total + (segment.stampValue ? ' | ' + amountForReview(segment.stampValue) + ' | incluido' : '');
-        }).join('; '),
-        baseKey: '', priorDate: '', priorDocumentId: '',
-      })));
-      setMessage(extraction.items.length ? `Se extrajeron ${extraction.items.length} plan(es). Revisá los avisos y corregí las celdas necesarias antes de guardar.` : 'No se pudieron alinear planes completos. Revisá el PDF y los avisos.');
+      setCircularReview(extraction.items.map(startCircularReview));
+      setMessage(extraction.items.length ? `Se extrajeron ${extraction.items.length} plan(es). Revisá los avisos y corregí las celdas necesarias antes de guardar.` : 'Podés cargar los planes manualmente desde el PDF.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'No se pudo leer la circular Peugeot.'); }
     finally { setSaving(false); setPeugeotProgress(null); }
+  };
+  const addManualPlan = () => {
+    const plan = manualCircularPlan('manual-' + crypto.randomUUID());
+    setPeugeotItems(current => [...current, plan]);
+    setCircularReview(current => [...current, startCircularReview(plan)]);
+    setPeugeotReviewed(false);
+  };
+  const removeCircularPlan = (index: number) => {
+    setPeugeotItems(current => current.filter((_, itemIndex) => itemIndex !== index));
+    setCircularReview(current => current.filter((_, itemIndex) => itemIndex !== index));
+    setPeugeotReviewed(false);
   };
   const updatePeugeotItem = (index: number, patch: Partial<PeugeotExtractedItem>) => {
     setPeugeotReviewed(false);
@@ -199,14 +181,14 @@ export const PriceListModule: React.FC = () => {
   const importPeugeot = async () => {
     setCircularSubmitted(true);
     if (!session || !peugeotFile || !peugeotItems.length || !isCircularDate(circularIssuedOn) || !isCircularDate(circularEffectiveDate)) {
-      return setMessage('Extraé la circular e indicá las fechas de emisión y vigencia verificadas.');
+      return setMessage('Adjuntá el PDF, cargá al menos un plan e indicá las fechas de emisión y vigencia verificadas.');
     }
     if (!peugeotReviewed) return setMessage('Confirmá que revisaste las identidades y valores contra la circular oficial.');
     setSaving(true);
     try {
       const items = peugeotItems.map((item, index) => {
         const review = circularReview[index];
-        const fields = Object.fromEntries(review.fields.map(field => [field, field === 'segments' ? readCircularSegments(review.segments) : item[field]]));
+        const fields = reviewedCircularFields(item, review);
         return {
           planIdentity: item.planIdentity, fields, confirmNew: review.baseKey === 'new',
           ...(review.baseKey && review.baseKey !== 'new' ? {
@@ -307,7 +289,7 @@ export const PriceListModule: React.FC = () => {
             setCircularIssuedOn(''); setCircularEffectiveDate(''); setPeugeotReviewed(false); setCircularSubmitted(false);
           }} />
         </label>
-        <button type="button" disabled={saving || !peugeotFile} onClick={() => void extractPeugeot()}
+        <button type="button" disabled={saving || !peugeotFile || peugeotItems.length > 0} onClick={() => void extractPeugeot()}
           className="rounded border border-blue-500 px-3 py-2 text-blue-100 disabled:opacity-50">
           {peugeotProgress === null ? 'Extraer PDF' : 'Leyendo ' + Math.round(peugeotProgress * 100) + '%'}
         </button>
@@ -315,6 +297,10 @@ export const PriceListModule: React.FC = () => {
       {peugeotWarnings.length > 0 && <ul className="list-disc space-y-1 pl-5 text-amber-200">
         {peugeotWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
       </ul>}
+      {peugeotFile && <button type="button" disabled={saving} onClick={addManualPlan}
+        className="rounded border border-slate-600 px-3 py-2 text-slate-100 disabled:opacity-50">
+        Agregar plan manualmente
+      </button>}
       {peugeotItems.length > 0 && <>
         <div className="flex flex-wrap gap-3">
           <label className="grid gap-1">Fecha de emisión
@@ -338,8 +324,14 @@ export const PriceListModule: React.FC = () => {
           const matchingPlan = circularBaseItems.some(plan => plan.circular_identity === normalizePlanIdentity(item.planIdentity));
           return <fieldset key={item.sourceKey} disabled={saving} className="space-y-3 rounded border border-slate-700 p-3">
             <legend className="px-1 font-semibold">{item.planIdentity || 'Identidad pendiente'} · {item.model}</legend>
+            <button type="button" onClick={() => removeCircularPlan(index)} className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200">
+              Quitar {item.planIdentity || 'plan sin identificar'}
+            </button>
             <label className="grid max-w-xs gap-1">Identidad estable del plan según la circular
-              <input name={'plan_identity_' + index} value={item.planIdentity} onChange={event => updatePeugeotItem(index, { planIdentity: event.target.value })}
+              <input name={'plan_identity_' + index} value={item.planIdentity} onChange={event => {
+                updatePeugeotItem(index, { planIdentity: event.target.value });
+                updateCircularReview(index, { baseKey: '', priorDate: '', priorDocumentId: '' });
+              }}
                 className="rounded bg-slate-950 p-2" />
             </label>
             {circularBaseItems.length > 0 && !matchingPlan && <div className="flex flex-wrap gap-3">
@@ -382,9 +374,13 @@ export const PriceListModule: React.FC = () => {
                     aria-label="Tramos de la circular" aria-describedby={'segments-format-' + index}
                     value={review.segments} onChange={event => updateCircularReview(index, { segments: event.target.value })} />
                   <p id={'segments-format-' + index} className="text-xs text-slate-300">
-                    Formato desde-hasta: importe | sellado | incluido o adicional. Separá tramos con punto y coma.
+                    Para cada tramo indicá desde-hasta: importe | sellado | incluido o adicional.
+                    Si el PDF confirma que no aplica, usá desde-hasta: importe | sin sellado. Separá tramos con punto y coma.
                   </p>
-                </> : <input name={field + '_' + index} aria-label={circularFields[field]} className="w-full rounded bg-slate-950 p-2"
+                </> : isCircularMoneyField(field) ? <input name={field + '_' + index} aria-label={circularFields[field]} inputMode="decimal"
+                  className="w-full rounded bg-slate-950 p-2" value={review.amounts[field]}
+                  onChange={event => updateCircularReview(index, { amounts: { ...review.amounts, [field]: event.target.value } })} />
+                : <input name={field + '_' + index} aria-label={circularFields[field]} className="w-full rounded bg-slate-950 p-2"
                   type={typeof item[field] === 'number' ? 'number' : 'text'} step={field === 'totalInstallments' ? '1' : '0.01'}
                   value={typeof item[field] === 'number' && Number.isNaN(item[field]) ? '' : item[field] ?? ''} onChange={event => updatePeugeotItem(index, {
                     [field]: typeof item[field] === 'number' ? event.target.valueAsNumber : event.target.value,
@@ -395,7 +391,7 @@ export const PriceListModule: React.FC = () => {
         })}
         <label className="flex gap-2 text-amber-100">
           <input name="reviewed" type="checkbox" checked={peugeotReviewed} onChange={event => setPeugeotReviewed(event.target.checked)} />
-          Verifiqué las fechas, las identidades y los campos marcados contra la circular oficial.
+          Verifiqué las fechas, las identidades, los avisos y los campos marcados, incluido el sellado de cada tramo aplicado.
         </label>
         <button type="submit" disabled={saving} className="rounded bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Guardar borrador</button>
       </>}

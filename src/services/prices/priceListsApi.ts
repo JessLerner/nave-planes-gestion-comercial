@@ -21,6 +21,7 @@ export type PriceListItemView = {
   price_list_version_id: string;
   model: string;
   source_key?: string;
+  circular_identity?: string | null;
   plan_type: string;
   total_installments: number;
   basic_value: number;
@@ -45,10 +46,11 @@ export type PriceListSegmentView = {
   installment_from: number;
   installment_to: number;
   total_value: number;
+  stamp_value?: number | string;
   source_label?: string | null;
   sort_order: number;
 };
-export type PriceListSource = { price_list_version_id: string; commercial_document_id: string; original_filename: string; document_type: string; effective_date: string | null };
+export type PriceListSource = { price_list_version_id: string; commercial_document_id: string; original_filename: string; document_type: string; effective_date: string | null; issued_on?: string | null };
 
 export type PriceListsResponse = {
   success: boolean;
@@ -83,3 +85,5 @@ export const getBnaRate = (token: string) => request<{ success: boolean; exchang
 export const archivePriceList = (token: string, versionId: string) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'archive', version_id: versionId }) });
 export const saveOfficialValues = (token: string, versionId: string, items: unknown[]) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'save_official_values', version_id: versionId, items }) });
 export const createPriceListUpdateDraft = (token: string, update: { base_version_id: string; mode: 'partial' | 'full'; confirm_full_replacement: boolean; decisions: unknown[]; incoming: unknown[] }) => request<{ success: boolean; version_id: string }>(token, { method: 'POST', body: JSON.stringify({ action: 'create_update_draft', ...update }) });
+
+export const importPriceCircular = (token: string, circular: Record<string, unknown>) => request<{ success: boolean; version_id: string; existing_published: boolean }>(token, { method: 'POST', body: JSON.stringify({ action: 'import_price_circular', ...circular }) });

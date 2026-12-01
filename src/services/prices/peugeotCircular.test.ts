@@ -22,3 +22,28 @@ test('rechaza datos que no permiten armar un borrador verificable', () => {
   assert.equal(result.items.length, 0);
   assert.match(result.warnings.join(' '), /no se pudo|No se reconocieron/i);
 });
+
+test('separa planes con el mismo modelo y conserva centavos y sellado oficial', () => {
+  const result = parsePeugeotCircular([
+    { pageNumber: 1, text: 'Fecha de emisión: 16/11/2026. DETALLE PLANES MODELO EASY 208 Like MT PRECIO MODELO $ 22.345.678,42 TIPO PLAN 70/30 CANTIDAD DE CUOTAS 120 BENEFICIO x MODELO PLUS 208 Like MT PRECIO MODELO $ 24.345.678,53 TIPO PLAN 80/20 CANTIDAD DE CUOTAS 84' },
+    { pageNumber: 2, text: 'PLAN EASY 70/30 120 CUOTAS 208 Like MT $ 395.178,10 1 2 a 120 Alícuota $ 425.628,30 ARANCEL $ 10 SELLADO $ 0 $ 25,10 TOTAL DE CUOTA $ 395.178,10 $ 505.985,25' },
+    { pageNumber: 3, text: 'PLAN PLUS 80/20 84 CUOTAS 208 Like MT $ 395.178 1 2 a 84 Alícuota $ 425.628 TOTAL DE CUOTA $ 395.178 $ 585.000,50' },
+  ]);
+  assert.equal(result.issuedOn, '2026-11-16');
+  assert.deepEqual(result.items.map(item => [item.planIdentity, item.model, item.planType, item.basicValue]), [
+    ['EASY', '208 Like MT', '70/30', 22345678.42], ['PLUS', '208 Like MT', '80/20', 24345678.53],
+  ]);
+  assert.deepEqual(result.items[0].segments, [{ from: 2, to: 120, quotaValue: 505960.15, stampValue: 25.10 }]);
+  assert.deepEqual(result.items[1].segments, [{ from: 2, to: 84, quotaValue: 585000.50 }]);
+});
+
+test('un resumen compartido sin identidad ni otro dato discriminante queda a revisión', () => {
+  const result = parsePeugeotCircular([
+    { pageNumber: 1, text: 'DETALLE PLANES MODELO 208 Like MT PRECIO MODELO $ 22.345.678 TIPO PLAN 80/20 CANTIDAD DE CUOTAS 84' },
+    ...['EASY', 'PLUS'].map((identity, index) => ({
+      pageNumber: index + 2, text: 'PLAN ' + identity + ' 80/20 84 CUOTAS 208 Like MT $ 395.178 1 2 a 84 Alícuota $ 425.628 TOTAL DE CUOTA $ 395.178 $ 585.000',
+    })),
+  ]);
+  assert.deepEqual(result.items.map(item => item.basicValue), [0, 0]);
+  assert.match(result.warnings.join(' '), /ambiguo/);
+});

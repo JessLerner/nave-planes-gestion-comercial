@@ -1,3 +1,4 @@
+import { importPriceCircular, lockPriceCircularBrand } from './price-circular';
 import { databasePool } from './lib/database';
 import { createPriceListUpdateDraft } from './price-list-update';
 
@@ -40,9 +41,9 @@ export default async function handler(request: Request, response: Response) {
       if (profile.can_manage_price_lists) {
         const [versions, items, segments, sources] = await Promise.all([
           db.query(`select id,brand,name,effective_date,version_number,status,source_currency,display_currency,exchange_rate,exchange_rate_source,exchange_rate_overridden,published_for_managers_at from public.price_list_versions order by effective_date desc,brand,version_number desc`),
-          db.query(`select item.id,item.price_list_version_id,item.source_key,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,factory.cuota_1_value,item.upfront_stamp_value,item.base_surcharge,item.subscription_normal_1,item.subscription_normal_3,item.subscription_ultra,item.delivery_terms,item.sort_order from public.price_list_items item join public.price_list_factory_values factory on factory.price_list_item_id=item.id order by item.sort_order,item.model`),
+          db.query(`select item.id,item.price_list_version_id,item.source_key,item.source_details->>'circularIdentity' as circular_identity,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,factory.cuota_1_value,item.upfront_stamp_value,item.base_surcharge,item.subscription_normal_1,item.subscription_normal_3,item.subscription_ultra,item.delivery_terms,item.sort_order from public.price_list_items item join public.price_list_factory_values factory on factory.price_list_item_id=item.id order by item.sort_order,item.model`),
           db.query(`select id,price_list_item_id,installment_from,installment_to,quota_value,stamp_value,total_value,source_label,sort_order from public.price_list_installment_segments order by installment_from`),
-          db.query(`select source.price_list_version_id,document.id as commercial_document_id,document.original_filename,document.document_type,document.effective_date from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
+          db.query(`select source.price_list_version_id,document.id as commercial_document_id,document.original_filename,document.document_type,document.effective_date,document.metadata->>'issued_on' as issued_on from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
         ]);
         return response.status(200).json({ success: true, scope: 'manage', versions: versions.rows, items: items.rows, segments: segments.rows, sources: sources.rows });
       }
@@ -105,7 +106,7 @@ export default async function handler(request: Request, response: Response) {
     const body = request.body as { action?: unknown; version_id?: unknown; base_version_id?: unknown; surcharges?: unknown };
     const action = typeof body?.action === 'string' ? body.action : '';
     const versionId = action === 'create_update_draft' ? body?.base_version_id : body?.version_id;
-    if (!['create_renault_draft', 'create_assisted_draft', 'get_bna_rate', 'create_mg_draft'].includes(action) && !isUuid(versionId)) return response.status(400).json({ success: false, message: 'Lista inválida.' });
+    if (!['create_renault_draft', 'create_assisted_draft', 'get_bna_rate', 'create_mg_draft', 'import_price_circular'].includes(action) && !isUuid(versionId)) return response.status(400).json({ success: false, message: 'Lista inválida.' });
 
     await db.query('begin');
     await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [userId]);
@@ -118,6 +119,15 @@ export default async function handler(request: Request, response: Response) {
       if (!bna.ok || !Number.isFinite(value) || value <= 0) throw new Error('No se pudo obtener el dólar vendedor de Banco Nación. Ingresalo manualmente.');
       await db.query('commit');
       return response.status(200).json({ success: true, exchange_rate: value, exchange_rate_source: 'Banco Nación · dólar billete vendedor' });
+    }
+    if (action === 'import_price_circular') {
+      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para importar circulares.');
+      const circular = body as Parameters<typeof importPriceCircular>[3] & { brand?: unknown };
+      if (typeof circular.brand !== 'string' || !PRICE_LIST_BRANDS.has(circular.brand)) throw new Error('Seleccioná una marca válida.');
+      const id = await importPriceCircular(db, userId, circular.brand, circular);
+      const saved = await db.query<{ status: string }>('select status from public.price_list_versions where id=$1', [id]);
+      await db.query('commit');
+      return response.status(200).json({ success: true, version_id: id, existing_published: saved.rows[0]?.status === 'published_to_managers' });
     }
     if (action === 'create_update_draft') {
       if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para guardar una actualización de lista.');
@@ -178,13 +188,15 @@ export default async function handler(request: Request, response: Response) {
         for (const segment of entry.segments) {
           const quota = numberValue(segment.quota_value);
           if (!isUuid(segment.id) || quota === null || quota < 0) throw new Error('Hay una cuota inválida.');
-          await db.query(`update public.price_list_item_lineage l set change_kind='changed' from public.price_list_installment_segments s where l.price_list_item_id=$1 and l.change_kind='kept' and s.id=$2 and s.price_list_item_id=$1 and s.quota_value is distinct from $3::numeric`, [entry.item_id, segment.id, quota]);
-          const updated = await db.query(`update public.price_list_installment_segments set quota_value=$1 where id=$2 and price_list_item_id=$3`, [quota, segment.id, entry.item_id]);
+          await db.query(`update public.price_list_item_lineage l set change_kind='changed' from public.price_list_installment_segments s where l.price_list_item_id=$1 and l.change_kind='kept' and s.id=$2 and s.price_list_item_id=$1 and s.total_value is distinct from $3::numeric`, [entry.item_id, segment.id, quota]);
+          const updated = await db.query(`update public.price_list_installment_segments set quota_value=$1-stamp_value where id=$2 and price_list_item_id=$3 and $1 >= stamp_value`, [quota, segment.id, entry.item_id]);
           if (!updated.rowCount) throw new Error('Uno de los tramos no pertenece al modelo.');
         }
       }
     } else if (action === 'publish') {
       if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para publicar listas de precios.');
+      const target = await db.query<{ brand: string }>('select brand from public.price_list_versions where id=$1', [versionId]);
+      if (target.rows[0]) await lockPriceCircularBrand(db, target.rows[0].brand);
       await db.query('select public.publish_price_list_to_managers($1::uuid)', [versionId]);
     } else {
       if (profile.role !== 'gerente' || !profile.staff_member_id) throw new Error('Sólo Gerencia puede confirmar sobrepautas.');

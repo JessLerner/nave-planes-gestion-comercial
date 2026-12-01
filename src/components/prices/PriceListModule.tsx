@@ -7,9 +7,10 @@ import { installmentBucketValues, installmentColumns, UNREPORTED_SUBSCRIPTION } 
 import { parseRenaultWorkbook } from '../../services/prices/renaultWorkbook';
 import { parseMgCircular } from '../../services/prices/mgCircular';
 import { parseAssistedWorkbook } from '../../services/prices/assistedWorkbook';
+import { isCircularDate, normalizePlanIdentity, parseArgentineAmount, splitOfficialInstallment } from '../../services/prices/priceCircular';
 import { parsePeugeotCircular, type PeugeotExtractedItem } from '../../services/prices/peugeotCircular';
 import { extractStellantisCircularPages } from '../../services/prices/stellantisOcr';
-import { archivePriceList, confirmPriceList, createAssistedDraft, createMgDraft, createPriceListUpdateDraft, createRenaultDraft, getBnaRate, getPriceLists, publishPriceList, saveOfficialValues, saveSubscriptions, type PriceListConfirmation, type PriceListItemView, type PriceListScope, type PriceListSegmentView, type PriceListSource, type PriceListVersion } from '../../services/prices/priceListsApi';
+import { archivePriceList, confirmPriceList, createAssistedDraft, createMgDraft, createPriceListUpdateDraft, createRenaultDraft, getBnaRate, getPriceLists, importPriceCircular, publishPriceList, saveOfficialValues, saveSubscriptions, type PriceListConfirmation, type PriceListItemView, type PriceListScope, type PriceListSegmentView, type PriceListSource, type PriceListVersion } from '../../services/prices/priceListsApi';
 import { exportPriceListXlsx, printPriceListPdf } from '../../services/prices/priceListExport';
 
 type LoadedData = {
@@ -25,9 +26,33 @@ const rangeLabel = (from: number, to: number) => from === to ? `Cuota ${from}` :
 const subscriptionAmount = (value?: string) => value ? Number(value) : NaN;
 const optionVersionId = (option: PriceListVersion | PriceListConfirmation) => 'price_list_version_id' in option ? option.price_list_version_id : option.id;
 const PRICE_LIST_BRANDS = ['Renault', 'Peugeot', 'Citroën', 'Fiat', 'Jeep/RAM', 'MG', 'Leapmotor'];
-const moneyInput = (value: string) => value ? `$ ${Number(value.replace(/\D/g, '') || 0).toLocaleString('es-AR')}` : '';
+const moneyInput = (value: string) => value ? '$ ' + Number(value.split('.')[0]).toLocaleString('es-AR') + (value.includes('.') ? ',' + value.split('.')[1] : '') : '';
 const moneyDigits = (value: string) => value.replace(/\D/g, '');
-const CurrencyInput: React.FC<{ value: string; onChange: (value: string) => void; placeholder?: string; className?: string }> = ({ value, onChange, placeholder, className }) => <input type="text" inputMode="numeric" value={moneyInput(value)} placeholder={placeholder} onChange={event => onChange(moneyDigits(event.target.value))} className={className} />;
+const CurrencyInput: React.FC<{ value: string; onChange: (value: string) => void; placeholder?: string; className?: string }> = ({ value, onChange, placeholder, className }) => <input type="text" inputMode="decimal" value={moneyInput(value)} placeholder={placeholder} onChange={event => { const amount = event.target.value.replace(/[^\d,]/g, '').replace(',', '.'); if (/^\d*(?:\.\d{0,2})?$/.test(amount)) onChange(amount); }} className={className} />;
+
+
+const circularFields = {
+  model: 'Modelo', planType: 'Tipo de plan', totalInstallments: 'Cantidad de cuotas',
+  basicValue: 'Precio del modelo', pureInstallment: 'Cuota pura', cuota1Value: 'Cuota 1',
+  upfrontStampValue: 'Sellado inicial', deliveryTerms: 'Condiciones', segments: 'Tramos',
+} as const;
+type CircularField = keyof typeof circularFields;
+type CircularReview = {
+  fields: CircularField[]; segments: string; baseKey: string; priorDate: string; priorDocumentId: string;
+};
+const amountForReview = (amount: number) => amount.toLocaleString('es-AR', { maximumFractionDigits: 2 });
+const allCircularFields = Object.keys(circularFields) as CircularField[];
+
+function readCircularSegments(text: string) {
+  return text.split(';').map(line => line.trim()).filter(Boolean).map(line => {
+    const match = line.match(/^(\d+)\s*-\s*(\d+)\s*:\s*([^|]+?)(?:\s*\|\s*([^|]+?)\s*\|\s*(incluido|adicional))?$/i);
+    if (!match) throw new Error('Revisá el formato de cada tramo y del sellado.');
+    const amount = parseArgentineAmount(match[3]);
+    const stamp = match[4] ? parseArgentineAmount(match[4]) : 0;
+    if (amount === null || stamp === null) throw new Error('Revisá los importes de los tramos.');
+    return { from: Number(match[1]), to: Number(match[2]), ...splitOfficialInstallment(amount, stamp, match[5]?.toLowerCase() === 'incluido') };
+  });
+}
 
 export const PriceListModule: React.FC = () => {
   const { session } = useAuth();
@@ -53,6 +78,10 @@ export const PriceListModule: React.FC = () => {
   const [peugeotFile, setPeugeotFile] = useState<File | null>(null);
   const [peugeotItems, setPeugeotItems] = useState<PeugeotExtractedItem[]>([]);
   const [peugeotWarnings, setPeugeotWarnings] = useState<string[]>([]);
+  const [circularIssuedOn, setCircularIssuedOn] = useState('');
+  const [circularEffectiveDate, setCircularEffectiveDate] = useState('');
+  const [circularReview, setCircularReview] = useState<CircularReview[]>([]);
+  const [circularSubmitted, setCircularSubmitted] = useState(false);
   const [peugeotProgress, setPeugeotProgress] = useState<number | null>(null);
   const [peugeotReviewed, setPeugeotReviewed] = useState(false);
   const [updateMode, setUpdateMode] = useState<'partial' | 'full'>('partial');
@@ -145,23 +174,65 @@ export const PriceListModule: React.FC = () => {
       const pages = await extractStellantisCircularPages(await peugeotFile.arrayBuffer(), setPeugeotProgress);
       const extraction = parsePeugeotCircular(pages);
       setPeugeotItems(extraction.items); setPeugeotWarnings(extraction.warnings);
+      setCircularIssuedOn(extraction.issuedOn || '');
+      setCircularSubmitted(false);
+      setCircularReview(extraction.items.map(item => ({
+        fields: allCircularFields.filter(field => item[field] !== null && item[field] !== 0),
+        segments: item.segments.map(segment => {
+          const total = amountForReview(segment.quotaValue + (segment.stampValue || 0));
+          return segment.from + '-' + segment.to + ': ' + total + (segment.stampValue ? ' | ' + amountForReview(segment.stampValue) + ' | incluido' : '');
+        }).join('; '),
+        baseKey: '', priorDate: '', priorDocumentId: '',
+      })));
       setMessage(extraction.items.length ? `Se extrajeron ${extraction.items.length} plan(es). Revisá los avisos y corregí las celdas necesarias antes de guardar.` : 'No se pudieron alinear planes completos. Revisá el PDF y los avisos.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'No se pudo leer la circular Peugeot.'); }
     finally { setSaving(false); setPeugeotProgress(null); }
   };
-  const updatePeugeotItem = (index: number, patch: Partial<PeugeotExtractedItem>) => setPeugeotItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+  const updatePeugeotItem = (index: number, patch: Partial<PeugeotExtractedItem>) => {
+    setPeugeotReviewed(false);
+    setPeugeotItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
+  };
+  const updateCircularReview = (index: number, patch: Partial<CircularReview>) => {
+    setPeugeotReviewed(false);
+    setCircularReview(current => current.map((row, itemIndex) => itemIndex === index ? { ...row, ...patch } : row));
+  };
   const importPeugeot = async () => {
-    if (!session || !peugeotFile || !peugeotItems.length || !effectiveDate || Number(moneyDigits(baseSurcharge)) <= 0) return setMessage('Extraé la circular, indicá vigencia y una sobrepauta base mayor que cero.');
-    if (!peugeotReviewed) return setMessage('Confirmá que revisaste los valores señalados antes de guardar el borrador.');
-    if (peugeotItems.some(item => !item.model || !item.planType || !item.basicValue || !item.pureInstallment || !item.cuota1Value || !item.segments.length)) return setMessage('Cada plan necesita modelo, tipo, importes y al menos un tramo antes de guardar.');
+    setCircularSubmitted(true);
+    if (!session || !peugeotFile || !peugeotItems.length || !isCircularDate(circularIssuedOn) || !isCircularDate(circularEffectiveDate)) {
+      return setMessage('Extraé la circular e indicá las fechas de emisión y vigencia verificadas.');
+    }
+    if (!peugeotReviewed) return setMessage('Confirmá que revisaste las identidades y valores contra la circular oficial.');
     setSaving(true);
     try {
-      const supabase = await getSupabaseClient(); if (!supabase) throw new Error('No se pudo conectar al almacenamiento seguro.');
-      const path = `price-lists/peugeot/${Date.now()}-${peugeotFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const items = peugeotItems.map((item, index) => {
+        const review = circularReview[index];
+        const fields = Object.fromEntries(review.fields.map(field => [field, field === 'segments' ? readCircularSegments(review.segments) : item[field]]));
+        return {
+          planIdentity: item.planIdentity, fields, confirmNew: review.baseKey === 'new',
+          ...(review.baseKey && review.baseKey !== 'new' ? {
+            legacy: { sourceKey: review.baseKey, issuedOn: review.priorDate, documentId: review.priorDocumentId },
+          } : {}),
+        };
+      });
+      const identities = items.map(item => normalizePlanIdentity(item.planIdentity));
+      if (identities.some(identity => !identity) || new Set(identities).size !== identities.length) {
+        throw new Error('Revisá las identidades de plan vacías o repetidas.');
+      }
+      const supabase = await getSupabaseClient();
+      if (!supabase) throw new Error('No se pudo conectar al almacenamiento seguro.');
+      const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await peugeotFile.arrayBuffer()));
+      const digest = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      const path = 'price-lists/peugeot/' + session.user.id + '/' + digest + '.pdf';
       const upload = await supabase.storage.from('commercial-documents').upload(path, peugeotFile, { contentType: 'application/pdf', upsert: false });
-      if (upload.error) throw upload.error;
-      await createAssistedDraft(session.access_token, { brand: 'Peugeot', name: `Lista Peugeot ${effectiveDate}`, effective_date: effectiveDate, base_surcharge: Number(moneyDigits(baseSurcharge)), document: { filename: peugeotFile.name, path, mime_type: 'application/pdf', byte_size: peugeotFile.size }, items: peugeotItems });
-      setMessage('Borrador Peugeot guardado para revisión. No fue publicado.'); setPeugeotFile(null); setPeugeotItems([]); setPeugeotWarnings([]); setPeugeotReviewed(false); setBaseSurcharge(''); await load();
+      if (upload.error && String(upload.error.statusCode) !== '409' && !/already exists|duplicate/i.test(upload.error.message)) throw upload.error;
+      const result = await importPriceCircular(session.access_token, {
+        brand: 'Peugeot', issued_on: circularIssuedOn, effective_date: circularEffectiveDate, expected_base_version_id: circularBaseId, base_surcharge: Number(moneyDigits(baseSurcharge)),
+        document: { filename: peugeotFile.name, path, mime_type: 'application/pdf', byte_size: peugeotFile.size }, items,
+      });
+      setPeugeotFile(null); setPeugeotItems([]); setPeugeotWarnings([]); setPeugeotReviewed(false); setBaseSurcharge('');
+      await load();
+      setSelectedVersionId(result.version_id);
+      setMessage(result.existing_published ? 'La circular ya está registrada en la lista publicada.' : 'Borrador guardado para revisión de Administración.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'No se pudo guardar el borrador Peugeot.'); }
     finally { setSaving(false); }
   };
@@ -173,6 +244,12 @@ export const PriceListModule: React.FC = () => {
   const visibleOptions = options.filter(option => option.brand === selectedBrand);
   const historyVersions = data.scope === 'manage' ? data.versions.filter(version => version.brand === selectedBrand && version.status === 'archived' && (!historyMonth || version.effective_date.startsWith(historyMonth))) : [];
   const isManage = data.scope === 'manage';
+  const circularBase = visibleOptions.find(option => 'status' in option && option.status === 'draft')
+    || visibleOptions.find(option => 'status' in option && option.status === 'published_to_managers');
+  const circularBaseId = circularBase ? optionVersionId(circularBase) : '';
+  const circularBaseItems = data.items.filter(item => item.price_list_version_id === circularBaseId);
+  const legacyCircularItems = circularBaseItems.filter(item => !item.circular_identity);
+  const circularBaseSources = data.sources.filter(source => source.price_list_version_id === circularBaseId);
   const selectedConfirmation = data.confirmations.find(item => item.price_list_version_id === selectedVersionId);
   const managerPending = data.scope === 'manager' && selectedConfirmation?.status === 'pending';
   const selectedVersion = data.versions.find(item => item.id === selectedVersionId);
@@ -198,7 +275,7 @@ export const PriceListModule: React.FC = () => {
     const incoming = affected.map(item => ({ id: `update-${item.id}`, document_id: source.commercial_document_id, data: {
       source_key: item.source_key || item.id, model: item.model, plan_type: item.plan_type, total_installments: item.total_installments,
       basic_value: Number(officialValues[`${item.id}:basic`]), pure_installment: Number(officialValues[`${item.id}:pure`]), cuota_1_value: Number(officialValues[`${item.id}:c1`]), upfront_stamp_value: Number(officialValues[`${item.id}:c0`]), base_surcharge: Number(item.base_surcharge), delivery_terms: officialValues[`${item.id}:delivery`] || null,
-      segments: (data.segments || []).filter(segment => segment.price_list_item_id === item.id).map(segment => ({ installment_from: segment.installment_from, installment_to: segment.installment_to, quota_value: Number(officialValues[`${segment.id}:quota`]), source_label: segment.source_label || null })),
+      segments: (data.segments || []).filter(segment => segment.price_list_item_id === item.id).map(segment => ({ installment_from: segment.installment_from, installment_to: segment.installment_to, quota_value: Number(officialValues[`${segment.id}:quota`]) - Number(segment.stamp_value || 0), stamp_value: Number(segment.stamp_value || 0), source_label: segment.source_label || null })),
     }}));
     return runAction(() => createPriceListUpdateDraft(session!.access_token, { base_version_id: selectedVersionId, mode: updateMode, confirm_full_replacement: updateMode === 'full', decisions, incoming }), 'Borrador completo guardado. La lista publicada conserva su historial.');
   };
@@ -213,12 +290,116 @@ export const PriceListModule: React.FC = () => {
       <button onClick={() => void load()} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"><RefreshCw className="h-3.5 w-3.5" />Actualizar</button>
     </section>
 
-    {message && <div className={`rounded-lg border px-4 py-3 text-sm ${/guardad|confirmad|publicad/i.test(message) ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-200' : 'border-amber-700/60 bg-amber-950/40 text-amber-200'}`}>{message}</div>}
+    <div role="status" className={!message ? 'sr-only' : `rounded-lg border px-4 py-3 text-sm ${/guardad|confirmad|publicad/i.test(message) ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-200' : 'border-amber-700/60 bg-amber-950/40 text-amber-200'}`}>{message}</div>
 
     <section className="rounded-xl border border-slate-800 bg-slate-900 p-3"><div className="mb-2 px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Elegí una marca</div><div className="flex gap-2 overflow-x-auto pb-1">{PRICE_LIST_BRANDS.map(brand => <button key={brand} onClick={() => { setSelectedBrand(brand); const first = options.find(option => option.brand === brand); setSelectedVersionId(first ? optionVersionId(first) : ''); }} className={`whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-semibold ${selectedBrand === brand ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'}`}>{brand}</button>)}</div></section>
     {isManage && selectedBrand === 'Renault' && <section className="rounded-xl border border-blue-700/50 bg-gradient-to-br from-blue-950/50 to-slate-900 p-5"><div className="flex items-start gap-3"><div className="rounded-lg bg-blue-500/15 p-2 text-blue-300"><FileUp className="h-5 w-5" /></div><div><h3 className="font-semibold text-slate-100">Nueva lista Renault</h3><p className="mt-1 text-xs text-slate-400">Subí la circular Excel, elegí vigencia y definí la sobrepauta base para generar un borrador revisable.</p></div></div><div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-blue-400/70 bg-blue-500/10 px-3 text-xs font-semibold text-blue-100 hover:bg-blue-500/20"><FileUp className="h-4 w-4" /><span className="truncate">{renaultFile?.name || 'Seleccionar archivo Excel (.xlsx)'}</span><input type="file" accept=".xlsx" onChange={event => setRenaultFile(event.target.files?.[0] || null)} className="sr-only" /></label><input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} aria-label="Vigencia" className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" /><input type="number" min="1" placeholder="Sobrepauta base" value={baseSurcharge} onChange={event => setBaseSurcharge(event.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" /><button disabled={saving} onClick={() => void importRenault()} className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50">Crear borrador</button></div></section>}
     {isManage && selectedBrand === 'MG' && <section className="rounded-xl border border-blue-700/50 bg-gradient-to-br from-blue-950/50 to-slate-900 p-5"><div className="flex items-start gap-3"><div className="rounded-lg bg-blue-500/15 p-2 text-blue-300"><FileUp className="h-5 w-5" /></div><div><h3 className="font-semibold text-slate-100">Nueva lista MG</h3><p className="mt-1 text-xs text-slate-400">Seleccioná las dos circulares: valores y adjudicación asegurada.</p></div></div><div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto_auto_auto_auto]"><label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-blue-400/70 bg-blue-500/10 px-3 text-xs font-semibold text-blue-100 hover:bg-blue-500/20"><FileUp className="h-4 w-4" /><span className="truncate">{mgFiles.length ? `${mgFiles.length} PDFs seleccionados` : 'Seleccionar circulares MG (.pdf)'}</span><input type="file" accept=".pdf" multiple onChange={event => setMgFiles(Array.from(event.target.files || []))} className="sr-only" /></label><input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><input type="number" min="1" value={baseSurcharge} placeholder="Sobrepauta base" onChange={event=>setBaseSurcharge(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><input type="number" value={mgRate} placeholder="Dólar vendedor" onChange={event=>{setMgRate(event.target.value);setMgRateSource('Manual')}} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><button onClick={() => void runAction(async()=>{const rate=await getBnaRate(session!.access_token);setMgRate(String(rate.exchange_rate));setMgRateSource(rate.exchange_rate_source);},'Cotización BNA cargada.')} className="rounded border border-blue-700 px-3 py-2 text-xs text-blue-100">Traer BNA</button><button disabled={saving} onClick={()=>void importMg()} className="rounded bg-blue-600 px-3 py-2 text-xs font-semibold text-white">Crear borrador</button></div></section>}
-    {isManage && selectedBrand === 'Peugeot' && <section className="rounded-xl border border-blue-700/50 bg-gradient-to-br from-blue-950/50 to-slate-900 p-5"><div className="flex items-start gap-3"><div className="rounded-lg bg-blue-500/15 p-2 text-blue-300"><FileUp className="h-5 w-5" /></div><div><h3 className="font-semibold text-slate-100">Circular Peugeot</h3><p className="mt-1 text-xs text-slate-400">Adjuntá el PDF oficial. La extracción se ejecuta localmente, no usa planilla intermedia y los valores quedan editables antes de guardar.</p></div></div><div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-blue-400/70 bg-blue-500/10 px-3 text-xs font-semibold text-blue-100 hover:bg-blue-500/20"><FileUp className="h-4 w-4" /><span className="truncate">{peugeotFile?.name || 'Seleccionar circular Peugeot (.pdf)'}</span><input type="file" accept=".pdf,application/pdf" onChange={event => { setPeugeotFile(event.target.files?.[0] || null); setPeugeotItems([]); setPeugeotWarnings([]); }} className="sr-only" /></label><input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><input type="number" min="1" value={baseSurcharge} placeholder="Sobrepauta base" onChange={event=>setBaseSurcharge(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><button disabled={saving || !peugeotFile} onClick={() => void extractPeugeot()} className="rounded border border-blue-500 px-3 py-2 text-xs font-semibold text-blue-100 disabled:opacity-50">{peugeotProgress === null ? 'Extraer PDF' : `Leyendo ${Math.round(peugeotProgress * 100)}%`}</button></div>{peugeotWarnings.length > 0 && <ul className="mt-3 space-y-1 text-xs text-amber-200">{peugeotWarnings.map((warning, index) => <li key={index}>• {warning}</li>)}</ul>}{peugeotItems.length > 0 && <div className="mt-4 space-y-3"><p className="text-xs text-slate-300">Los importes de modelo, cuota, tramo, sellado y condiciones son editables. Las alertas no se completan automáticamente.</p><div className="overflow-x-auto rounded-lg border border-slate-700"><table className="min-w-[1080px] text-left text-xs"><thead className="bg-slate-950 text-slate-400"><tr><th className="p-2">Modelo / plan</th><th className="p-2">Precio modelo</th><th className="p-2">Cuota pura</th><th className="p-2">Cuota 1</th><th className="p-2">Sellado</th><th className="p-2">Tramos</th><th className="p-2">Adjudicación / entrega</th></tr></thead><tbody>{peugeotItems.map((item, index) => <tr key={item.sourceKey} className="border-t border-slate-800 align-top"><td className="p-2"><input value={item.model} onChange={event=>updatePeugeotItem(index,{model:event.target.value})} className="w-44 rounded bg-slate-950 p-1 text-white"/><input value={item.planType} onChange={event=>updatePeugeotItem(index,{planType:event.target.value})} className="mt-1 w-24 rounded bg-slate-950 p-1 text-white"/><span className="ml-2 text-slate-500">{item.totalInstallments} c.</span><p className="mt-1 text-amber-200">{item.reviewNotes.join(' ')}</p></td><td className="p-2"><CurrencyInput value={String(item.basicValue || '')} onChange={value=>updatePeugeotItem(index,{basicValue:Number(value)})} className="w-28 rounded bg-slate-950 p-1 text-white"/></td><td className="p-2"><CurrencyInput value={String(item.pureInstallment || '')} onChange={value=>updatePeugeotItem(index,{pureInstallment:Number(value)})} className="w-28 rounded bg-slate-950 p-1 text-white"/></td><td className="p-2"><CurrencyInput value={String(item.cuota1Value || '')} onChange={value=>updatePeugeotItem(index,{cuota1Value:Number(value)})} className="w-28 rounded bg-slate-950 p-1 text-white"/></td><td className="p-2"><CurrencyInput value={String(item.upfrontStampValue || '')} onChange={value=>updatePeugeotItem(index,{upfrontStampValue:Number(value)})} className="w-28 rounded bg-slate-950 p-1 text-white"/></td><td className="p-2"><textarea value={item.segments.map(segment=>`${segment.from}-${segment.to}: ${segment.quotaValue}`).join('; ')} onChange={event=>{const segments=event.target.value.split(';').map(part=>part.match(/(\d+)\s*-\s*(\d+)\s*:\s*([\d.]+)/)).filter((match): match is RegExpMatchArray => Boolean(match)).map(match=>({from:Number(match[1]),to:Number(match[2]),quotaValue:Number(match[3].replace(/\./g,''))}));updatePeugeotItem(index,{segments});}} className="h-16 w-52 rounded bg-slate-950 p-1 text-white"/></td><td className="p-2"><textarea value={item.deliveryTerms || ''} onChange={event=>updatePeugeotItem(index,{deliveryTerms:event.target.value})} className="h-16 w-48 rounded bg-slate-950 p-1 text-white"/></td></tr>)}</tbody></table></div><label className="flex items-center gap-2 text-xs text-amber-100"><input type="checkbox" checked={peugeotReviewed} onChange={event=>setPeugeotReviewed(event.target.checked)} /> Revisé los campos señalados y la circular oficial antes de guardar.</label><button disabled={saving} onClick={() => void importPeugeot()} className="rounded bg-blue-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Guardar borrador Peugeot</button></div>}</section>}
+
+    {isManage && selectedBrand === 'Peugeot' && <form aria-labelledby="circular-title" method="post" action="/api/price-lists" noValidate
+      onSubmit={event => { event.preventDefault(); void importPeugeot(); }}
+      className="space-y-4 rounded-xl border border-blue-700/50 bg-slate-900 p-5 text-sm">
+      <h3 id="circular-title" className="font-semibold text-slate-100">Circular Peugeot</h3>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="grid gap-1">Circular oficial en PDF
+          <input name="circular" type="file" accept=".pdf,application/pdf" disabled={saving} onChange={event => {
+            setPeugeotFile(event.target.files?.[0] || null); setPeugeotItems([]); setPeugeotWarnings([]);
+            setCircularIssuedOn(''); setCircularEffectiveDate(''); setPeugeotReviewed(false); setCircularSubmitted(false);
+          }} />
+        </label>
+        <button type="button" disabled={saving || !peugeotFile} onClick={() => void extractPeugeot()}
+          className="rounded border border-blue-500 px-3 py-2 text-blue-100 disabled:opacity-50">
+          {peugeotProgress === null ? 'Extraer PDF' : 'Leyendo ' + Math.round(peugeotProgress * 100) + '%'}
+        </button>
+      </div>
+      {peugeotWarnings.length > 0 && <ul className="list-disc space-y-1 pl-5 text-amber-200">
+        {peugeotWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+      </ul>}
+      {peugeotItems.length > 0 && <>
+        <div className="flex flex-wrap gap-3">
+          <label className="grid gap-1">Fecha de emisión
+            <input name="issued_on" type="date" required value={circularIssuedOn}
+              aria-invalid={circularSubmitted && !isCircularDate(circularIssuedOn)} aria-describedby="circular-dates"
+              onChange={event => { setCircularIssuedOn(event.target.value); setPeugeotReviewed(false); }} className="rounded bg-slate-950 p-2" />
+          </label>
+          <label className="grid gap-1">Vigencia de la circular
+            <input name="effective_date" type="date" required value={circularEffectiveDate}
+              aria-invalid={circularSubmitted && !isCircularDate(circularEffectiveDate)} aria-describedby="circular-dates"
+              onChange={event => { setCircularEffectiveDate(event.target.value); setPeugeotReviewed(false); }} className="rounded bg-slate-950 p-2" />
+          </label>
+          <label className="grid gap-1">Sobrepauta base para planes nuevos
+            <input name="base_surcharge" type="number" min="1" value={baseSurcharge} onChange={event => setBaseSurcharge(event.target.value)}
+              className="rounded bg-slate-950 p-2" />
+          </label>
+        </div>
+        <p id="circular-dates" className="text-slate-300">Verificá ambas fechas en el PDF. La fecha de emisión ordena los cambios de cada campo.</p>
+        {peugeotItems.map((item, index) => {
+          const review = circularReview[index];
+          const matchingPlan = circularBaseItems.some(plan => plan.circular_identity === normalizePlanIdentity(item.planIdentity));
+          return <fieldset key={item.sourceKey} disabled={saving} className="space-y-3 rounded border border-slate-700 p-3">
+            <legend className="px-1 font-semibold">{item.planIdentity || 'Identidad pendiente'} · {item.model}</legend>
+            <label className="grid max-w-xs gap-1">Identidad estable del plan según la circular
+              <input name={'plan_identity_' + index} value={item.planIdentity} onChange={event => updatePeugeotItem(index, { planIdentity: event.target.value })}
+                className="rounded bg-slate-950 p-2" />
+            </label>
+            {circularBaseItems.length > 0 && !matchingPlan && <div className="flex flex-wrap gap-3">
+              <label className="grid gap-1">Correspondencia con la lista base
+                <select name={'base_plan_' + index} value={review.baseKey}
+                  onChange={event => updateCircularReview(index, { baseKey: event.target.value, priorDate: '', priorDocumentId: '' })}
+                  className="rounded bg-slate-950 p-2">
+                  <option value="">Seleccioná un plan o revisá la identidad</option><option value="new">Confirmo que es un plan nuevo</option>
+                  {legacyCircularItems.map(plan => <option key={plan.id} value={plan.source_key}>{plan.model} · {plan.plan_type} · {plan.source_key}</option>)}
+                </select>
+              </label>
+              {review.baseKey && review.baseKey !== 'new' && <>
+                <label className="grid gap-1">Fuente oficial de los valores previos del plan
+                  <select name={'prior_document_' + index} value={review.priorDocumentId}
+                    onChange={event => {
+                      const source = circularBaseSources.find(entry => entry.commercial_document_id === event.target.value);
+                      updateCircularReview(index, { priorDocumentId: event.target.value, priorDate: source?.issued_on || '' });
+                    }} className="rounded bg-slate-950 p-2">
+                    <option value="">Seleccioná la fuente oficial</option>
+                    {circularBaseSources.map(source => <option key={source.commercial_document_id} value={source.commercial_document_id}>{source.original_filename}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1">Fecha de emisión de la fuente previa
+                  <input name={'prior_date_' + index} type="date" value={review.priorDate}
+                    onChange={event => updateCircularReview(index, { priorDate: event.target.value })} className="rounded bg-slate-950 p-2" />
+                </label>
+              </>}
+            </div>}
+            {item.reviewNotes.length > 0 && <ul className="list-disc pl-5 text-amber-200">{item.reviewNotes.map(note => <li key={note}>{note}</li>)}</ul>}
+            <p className="text-slate-300">Marcá sólo los campos que esta circular modifica.</p>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {allCircularFields.map(field => <div key={field} className={'space-y-1 ' + (field === 'segments' ? 'sm:col-span-2' : '')}>
+                <label className="flex gap-2">
+                  <input type="checkbox" name={'apply_' + index + '_' + field} checked={review.fields.includes(field)}
+                    onChange={event => updateCircularReview(index, { fields: event.target.checked ? [...review.fields, field] : review.fields.filter(value => value !== field) })} />
+                  Aplicar {circularFields[field].toLowerCase()}
+                </label>
+                {field === 'segments' ? <>
+                  <textarea name={'segments_' + index} className="min-h-16 w-full rounded bg-slate-950 p-2"
+                    aria-label="Tramos de la circular" aria-describedby={'segments-format-' + index}
+                    value={review.segments} onChange={event => updateCircularReview(index, { segments: event.target.value })} />
+                  <p id={'segments-format-' + index} className="text-xs text-slate-300">
+                    Formato desde-hasta: importe | sellado | incluido o adicional. Separá tramos con punto y coma.
+                  </p>
+                </> : <input name={field + '_' + index} aria-label={circularFields[field]} className="w-full rounded bg-slate-950 p-2"
+                  type={typeof item[field] === 'number' ? 'number' : 'text'} step={field === 'totalInstallments' ? '1' : '0.01'}
+                  value={typeof item[field] === 'number' && Number.isNaN(item[field]) ? '' : item[field] ?? ''} onChange={event => updatePeugeotItem(index, {
+                    [field]: typeof item[field] === 'number' ? event.target.valueAsNumber : event.target.value,
+                  })} />}
+              </div>)}
+            </div>
+          </fieldset>;
+        })}
+        <label className="flex gap-2 text-amber-100">
+          <input name="reviewed" type="checkbox" checked={peugeotReviewed} onChange={event => setPeugeotReviewed(event.target.checked)} />
+          Verifiqué las fechas, las identidades y los campos marcados contra la circular oficial.
+        </label>
+        <button type="submit" disabled={saving} className="rounded bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Guardar borrador</button>
+      </>}
+    </form>}
     {isManage && !['Renault', 'MG', 'Peugeot'].includes(selectedBrand) && <section className="rounded-xl border border-blue-700/50 bg-gradient-to-br from-blue-950/50 to-slate-900 p-5"><div className="flex items-start gap-3"><div className="rounded-lg bg-blue-500/15 p-2 text-blue-300"><FileUp className="h-5 w-5" /></div><div><h3 className="font-semibold text-slate-100">Borrador desde circular oficial</h3><p className="mt-1 text-xs text-slate-400">Adjuntá la circular y un Excel de carga revisado. No se calculan ni completan importes: cada valor debe copiarse de la fuente y se revisa antes de publicar.</p></div></div><div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto_auto]"><label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-blue-400/70 bg-blue-500/10 px-3 text-xs font-semibold text-blue-100 hover:bg-blue-500/20"><FileUp className="h-4 w-4" /><span className="truncate">{assistedFiles.length ? `${assistedFiles.length} circular(es) seleccionada(s)` : 'Seleccionar circular(es) oficial(es)'}</span><input type="file" accept=".pdf,.xlsx" multiple onChange={event => setAssistedFiles(Array.from(event.target.files || []))} className="sr-only" /></label><label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-blue-400/70 bg-blue-500/10 px-3 text-xs font-semibold text-blue-100 hover:bg-blue-500/20"><FileText className="h-4 w-4" /><span className="truncate">{assistedMapping?.name || 'Excel de carga revisado (.xlsx)'}</span><input type="file" accept=".xlsx" onChange={event => setAssistedMapping(event.target.files?.[0] || null)} className="sr-only" /></label><input type="date" value={effectiveDate} onChange={event => setEffectiveDate(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><input type="number" min="1" value={baseSurcharge} placeholder="Sobrepauta base" onChange={event=>setBaseSurcharge(event.target.value)} className="rounded bg-slate-950 px-3 py-2 text-xs text-white"/><button disabled={saving} onClick={() => void importAssisted()} className="rounded bg-blue-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Crear borrador</button></div><p className="mt-3 text-[11px] text-slate-400">Encabezados requeridos: Modelo, Tipo plan, Cuotas, Valor básico, Cuota pura, Cuota 1 y Tramos. Los tramos se cargan como <code>2-12: 123456; 13-84: 234567</code>; opcionales: Cuota 0 sellado y Entregas pactadas.</p></section>}
 
 
@@ -263,6 +444,16 @@ export const PriceListModule: React.FC = () => {
         })}</tbody>
       </table></section>
       {isManage && selectedVersion?.status === 'draft' && <section className="rounded-xl border border-amber-700/60 bg-amber-950/20 p-4"><h3 className="font-semibold text-amber-100">Suscripciones comerciales base</h3><p className="mt-1 text-xs text-amber-200/75">Son importes manuales de la concesionaria; no se calculan desde cuota 1. Completá los tres antes de publicar.</p><div className="mt-3 space-y-2">{selectedItems.map(item => <div key={item.id} className="grid gap-2 rounded border border-slate-800 p-2 md:grid-cols-4"><span className="text-xs text-slate-200">{item.model} · {item.plan_type}</span>{([['n1','Normal 1'],['n3','Normal 3'],['ultra','Ultra']] as const).map(([field,label]) => <label key={field} className="text-[10px] text-slate-400">{label}<CurrencyInput value={officialValues[`${item.id}:${field}`] ?? ''} onChange={value => setOfficialValues(current => ({ ...current, [`${item.id}:${field}`]: value }))} className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white" /></label>)}</div>)}</div><button disabled={saving} onClick={() => void saveOfficial()} className="mt-3 rounded bg-amber-600 px-3 py-2 text-xs font-semibold text-white">Guardar suscripciones base</button></section>}
+      {isManage && selectedVersion && data.sources.some(source => source.price_list_version_id === selectedVersion.id && source.issued_on) &&
+        <details className="rounded-xl border border-slate-800 bg-slate-900 p-4 text-sm">
+          <summary className="cursor-pointer font-medium">Circulares asociadas a la lista</summary>
+          <ul className="mt-2 space-y-1 text-slate-300">
+            {data.sources.filter(source => source.price_list_version_id === selectedVersion.id).map(source =>
+              <li key={source.commercial_document_id}>
+                {source.original_filename} · {source.issued_on ? 'Emisión ' + source.issued_on : 'Emisión sin verificar'}
+              </li>)}
+          </ul>
+        </details>}
       {isManage && selectedVersion?.status === 'published_to_managers' && <section className="rounded-xl border border-blue-800/60 bg-blue-950/20 p-4"><h3 className="font-semibold text-blue-100">Nueva actualización</h3><p className="mt-1 text-xs text-blue-200/75">La versión vigente no se edita: elegí los planes afectados y guardá una copia completa en borrador.</p><div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-200"><label>Modalidad <select value={updateMode} onChange={event => setUpdateMode(event.target.value as 'partial' | 'full')} className="ml-2 rounded border border-slate-700 bg-slate-950 px-2 py-1"><option value="partial">Parcial</option><option value="full">Completa</option></select></label>{selectedItems.map(item => <label key={item.id} className="rounded border border-slate-700 px-2 py-1"><input type="checkbox" checked={Boolean(updateItems[item.id])} onChange={event => setUpdateItems(current => ({ ...current, [item.id]: event.target.checked }))} className="mr-1" />{item.model} · {item.plan_type}</label>)}</div><button disabled={saving} onClick={() => void saveUpdateDraft()} className="mt-3 rounded bg-blue-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Guardar borrador completo</button></section>}
       {isManage && selectedVersion?.status === 'draft' && <section className="rounded-xl border border-slate-800 bg-slate-900 p-4"><div className="flex items-center justify-between gap-3"><div><h3 className="font-semibold text-slate-100">Edición posterior</h3><p className="mt-1 text-xs text-slate-400">Corregí importes oficiales y tramos del borrador.</p></div><button onClick={() => setEditingOfficialValues(current => !current)} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700"><Pencil className="h-3.5 w-3.5" />{editingOfficialValues ? 'Cerrar' : 'Editar lista'}</button></div>{editingOfficialValues && <div className="mt-4 space-y-4">{selectedItems.map(item => <div key={item.id} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><div className="mb-3 font-semibold text-sm text-white">{item.model} · {item.plan_type}</div><div className="grid gap-2 md:grid-cols-5">{[['basic','Valor básico'],['pure','Cuota pura'],['c0','Cuota 0'],['c1','Cuota 1'],['delivery','Entregas pactadas']].map(([field,label]) => <label key={field} className="text-[10px] uppercase tracking-wide text-slate-400">{label}{field === 'delivery' ? <input type="text" value={officialValues[`${item.id}:${field}`] ?? ''} onChange={event => setOfficialValues(current => ({ ...current, [`${item.id}:${field}`]: event.target.value }))} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs normal-case text-white" /> : <CurrencyInput value={officialValues[`${item.id}:${field}`] ?? ''} onChange={value => setOfficialValues(current => ({ ...current, [`${item.id}:${field}`]: value }))} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs normal-case text-white" />}</label>)}</div><div className="mt-3 grid gap-2 md:grid-cols-4">{(data.segments || []).filter(segment => segment.price_list_item_id === item.id).map(segment => <label key={segment.id} className="text-[10px] uppercase tracking-wide text-slate-400">{rangeLabel(segment.installment_from, segment.installment_to)}<CurrencyInput value={officialValues[`${segment.id}:quota`] ?? ''} onChange={value => setOfficialValues(current => ({ ...current, [`${segment.id}:quota`]: value }))} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /></label>)}</div></div>)}<button disabled={saving} onClick={() => void saveOfficial()} className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50">Guardar cambios oficiales</button></div>}</section>}
       {data.scope === 'manager' && selectedConfirmation?.status === 'confirmed' && <div className="flex items-center gap-2 text-sm text-emerald-300"><CheckCircle2 className="h-4 w-4" />Lista confirmada para tu estructura.</div>}

@@ -10,7 +10,7 @@ export type ImportedPriceItem = {
   cuota1Value: number;
   upfrontStampValue: number;
   deliveryTerms: string | null;
-  segments: Array<{ from: number; to: number; quotaValue: number }>;
+  segments: Array<{ from: number; to: number; quotaValue: number; stampValue?: number }>;
 };
 
 export const RENAULT_QUOTA_ADJUSTMENT = 15_000;

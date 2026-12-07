@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T18:48:32.749Z",
+  "generatedAt": "2026-12-07T02:15:20.195Z",
   "generator": "scripts/generate-local-supabase-migrations.mjs",
   "sourceOfTruth": "supabase/migrations",
   "purpose": "Bootstrap local only. Never use this derived tree with supabase link, db push, or remote environments.",
@@ -527,22 +527,52 @@
     },
     {
       "order": 53,
+      "originalFile": "supabase/migrations/20261128161215_fox_retire_partial_import_rpc.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261128161215_fox_retire_partial_import_rpc.sql",
+      "localVersion": "20261128161215",
+      "sha256": "27a9a2c996db5122280cf0444165d4903e8bee1dbdfa7a681cd8eba22f23a23e",
+      "dependencies": [
+        "028: legacy Fox partial import RPC"
+      ]
+    },
+    {
+      "order": 54,
       "originalFile": "supabase/migrations/20261129180000_commercial_goal_revisions.sql",
       "localFile": ".local-supabase/supabase/migrations/20261129180000_commercial_goal_revisions.sql",
       "localVersion": "20261129180000",
-      "sha256": "ef7649f3f8a2016cdecf7ecb74e1a7947951c1f989b9bed5e498cc514b853415",
+      "sha256": "5ecb3c9b8bdefaad9e376ec57e08cc3f953de81573e72d33e6213bebd33d0d57",
       "dependencies": [
         "001/032/047/051: periods, commercial hierarchy, profile roles and private schema"
       ]
     },
     {
-      "order": 54,
+      "order": 55,
       "originalFile": "supabase/migrations/20261129190000_commercial_goal_stage_closures.sql",
       "localFile": ".local-supabase/supabase/migrations/20261129190000_commercial_goal_stage_closures.sql",
       "localVersion": "20261129190000",
-      "sha256": "dfc95b34cf42f4e0e4091dfaef216ee8b8633650f89695ab22c647d4e428dac0",
+      "sha256": "4312829b99894e081536fe36e59f65ff888f7d70d90ce70a687c98688b30648c",
       "dependencies": [
         "commercial_goal_revisions: revisions, period and immutable history"
+      ]
+    },
+    {
+      "order": 56,
+      "originalFile": "supabase/migrations/20261130_053_preserve_profiles_during_roster_batch.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261130000056_053_preserve_profiles_during_roster_batch.sql",
+      "localVersion": "20261130000056",
+      "sha256": "096bea1bbce6f636cdd58ccc56cae4bd9c8d6d34d4b2b45c287acf96d19fa553",
+      "dependencies": [
+        "032/051: Legajos projection rebuild and roster review guards"
+      ]
+    },
+    {
+      "order": 57,
+      "originalFile": "supabase/migrations/20261201190000_pacing_direction_read.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261201190000_pacing_direction_read.sql",
+      "localVersion": "20261201190000",
+      "sha256": "8bd96a687cec2e5d53c7b0f7b51ec1a31cbf3a1184491ec93d2fdb2f5acc2334",
+      "dependencies": [
+        "043/048: organizational access context for pacing.read"
       ]
     }
   ]

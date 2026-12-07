@@ -1,0 +1,56 @@
+import { useEffect, useState } from 'react';
+import { useAuth } from '../../auth/AuthProvider';
+import { foxCutRequest, selectFoxCommercialCut } from '../../utils/foxCommercialCut';
+import { formatOperationalDate } from '../../utils/operationalCalendar';
+
+const number = new Intl.NumberFormat('es-AR');
+
+export function FoxCommercialCutPanel({ teamIds, sellerId, onOpenFox }: {
+  teamIds: readonly string[]; sellerId: string; onOpenFox: () => void;
+}) {
+  const { session } = useAuth();
+  const token = session?.access_token;
+  const url = foxCutRequest({ teamIds, sellerId });
+  const [result, setResult] = useState<{ token: string; url: string; payload?: unknown; error?: boolean }>();
+
+  useEffect(() => {
+    if (!token || !url) return;
+    const controller = new AbortController();
+    fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Fox no disponible');
+        const payload: unknown = await response.json();
+        if (!controller.signal.aborted) setResult({ token, url, payload });
+      }).catch(() => {
+        if (!controller.signal.aborted) setResult({ token, url, error: true });
+      });
+    return () => controller.abort();
+  }, [token, url]);
+
+  const current = token && url && result?.token === token && result.url === url ? result : undefined;
+  const cut = selectFoxCommercialCut(current?.payload, { teamIds, sellerId });
+  const rows = cut ? [
+    ['Leads', cut.counts.total_leads], ['Sin gestión', cut.counts.sin_gestion], ['Con gestión', cut.counts.con_gestion],
+    ['Abiertos', cut.counts.abiertos], ['Cerrados', cut.counts.cerrados], ['Leads marcados vendidos', cut.counts.vendidos],
+  ] as const : [];
+
+  return <section aria-labelledby="fox-commercial-cut" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h3 id="fox-commercial-cut" className="font-semibold">Fox CRM · Último corte</h3>
+        {cut && <p className="text-sm text-slate-400">Corte del {formatOperationalDate(cut.date)} · Equipos vinculados en tu alcance</p>}
+      </div>
+      <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>
+    </div>
+    {cut ? <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      {rows.map(([label, count]) => <div key={label}>
+        <dt className="text-xs text-slate-400">{label}</dt>
+        <dd className="text-sm font-semibold tabular-nums">{number.format(count)}</dd>
+      </div>)}
+    </dl> : <p role="status" className="text-sm text-slate-300">
+      {current?.error ? 'No se pudo consultar el último corte.' : token && url && !current
+        ? 'Consultando el último corte…' : 'Sin datos del último corte para esta selección.'}
+    </p>}
+    <p className="text-sm text-slate-300">Medición mensual · Sin datos de cobertura</p>
+  </section>;
+}

@@ -116,14 +116,40 @@ globalThis.fetch=(input,init)=>{
 };`;
   await build({entryPoints:['supabase/functions/sync-app-control-sales/index.ts'],bundle:true,platform:'browser',format:'esm',
     plugins:[{name:'local-sdk',setup(b){b.onResolve({filter:/^https:\/\/esm\.sh\//},()=>({path:import.meta.resolve('@supabase/supabase-js').startsWith('file:') ? fileURLToPath(import.meta.resolve('@supabase/supabase-js')) : ''}));}}],banner:{js:prelude},outfile:join(temp,'index.ts')});
-  const edge=service('edge','public.ecr.aws/supabase/edge-runtime:v1.77.9',9000,{
+  const edgeEnv={
     INGEST_SHARED_SECRET:secret,NAVE_VENTAS_EXPORT_TOKEN:secret,APP_CONTROL_VENTAS_URL:fixture,
     SUPABASE_URL:'http://gateway.test',SUPABASE_SERVICE_ROLE_KEY:serviceToken()
-  },['start','--main-service','/test'],['-v',temp+':/test:ro']);
+  };
+  const startEdge=(label,env)=>service(label,'public.ecr.aws/supabase/edge-runtime:v1.77.9',9000,env,
+    ['start','--main-service','/test'],['-v',temp+':/test:ro']);
+  const post=async (url,body)=>{
+    for(let i=0;i<60;i++){
+      try{return await fetch(url,{method:'POST',headers:{'x-ingest-secret':secret,
+        ...(body===undefined?{}:{'content-type':'application/json'})},body:JSON.stringify(body)});}
+      catch{await pause(200);}
+    }
+    throw Error('Edge no disponible');
+  };
+  const assertError=async(url,body,status,error)=>{
+    const response=await post(url,body);
+    assert.equal(response.status,status);
+    assert.deepEqual(await response.json(),{error});
+  };
+  const disabled=startEdge('edge-off',edgeEnv);
+  await assertError(disabled,undefined,503,'ingestion_disabled');
+  await assertError(disabled,{saleIds:[ids.own]},503,'ingestion_disabled');
+  const edge=startEdge('edge',{...edgeEnv,NAVE_VENTAS_INGEST_ENABLED:'true'});
+  await assertError(edge,undefined,400,'invalid_sale_batch');
+  await assertError(edge,{},400,'invalid_sale_batch');
+  await assertError(edge,{saleIds:[ids.own,ids.own.toUpperCase()]},400,'invalid_sale_batch');
+  assert.equal(n,0);
+  assert.equal((await db.query('select count(*) from public.source_sync_runs')).rows[0].count,'0');
+  console.log('Ingesta deshabilitada y listas inválidas: sin consulta al productor ni corrida.');
   const sync=async(saleIds=[ids.own,ids.other,ids.error],status=200)=>{
-    let res;
-    for(let i=0;i<60;i++){try{res=await fetch(edge,{method:'POST',headers:{'x-ingest-secret':secret,'content-type':'application/json'},body:JSON.stringify({saleIds})});break;}catch{await pause(200);}}
-    assert.ok(res,'Edge no disponible');const result=await res.json();assert.equal(res.status,status,JSON.stringify(result));return result;
+    const response=await post(edge,{saleIds});
+    const result=await response.json();
+    assert.equal(response.status,status,JSON.stringify(result));
+    return result;
   };
   const receiptRows = async run => (await db.query(
     "select external_id, operation_id from public.app_control_sale_receipts where run_id=$1 order by external_id",[run.runId]
@@ -193,6 +219,18 @@ globalThis.fetch=(input,init)=>{
   const third=await sync();
   assert.deepEqual(await receiptRows(third),expectedReceipts);
   assert.deepEqual(await errors(third),await errors(second));
+  // Equal timestamps fail closed; a strictly older error does not hide an accepted sale.
+  const rejectedKey=prefix+ids.error;
+  const setErrorAge=offset=>db.query(
+    'update public.source_sync_errors err set created_at=sale.source_updated_at + $1::interval from public.sales_operations sale where sale.external_id=$2 and err.source_key=$2',
+    [offset,rejectedKey]
+  );
+  await setErrorAge('0 seconds');
+  assert.ok(!(await list(owner)).some(row=>row.external_id===rejectedKey));
+  await setErrorAge('-1 microsecond');
+  assert.ok((await list(owner)).some(row=>row.external_id===rejectedKey));
+  await setErrorAge('1 microsecond');
+  assert.ok(!(await list(owner)).some(row=>row.external_id===rejectedKey));
   const invalidBatch=await sync([ids.own,ids.bad],502);
   assert.equal(invalidBatch.error,'invalid_sale_batch');
   assert.deepEqual(await receiptRows(invalidBatch),[]);

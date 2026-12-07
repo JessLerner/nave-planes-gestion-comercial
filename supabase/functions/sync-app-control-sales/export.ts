@@ -52,11 +52,15 @@ export function prepare(rows: SheetRow[], legacy: number[]) {
   });
 }
 
-export function selectSaleBatch(entries: ReturnType<typeof prepare>, saleIds: unknown) {
+export function parseSaleIds(saleIds: unknown): ReadonlySet<string> {
   if (!Array.isArray(saleIds) || saleIds.length < 1 || saleIds.length > 5000 ||
       !saleIds.every(id => typeof id === 'string' && uuid.test(id))) throw Error('invalid_sale_batch');
-  const wanted = new Set(saleIds.map(id => id.toLowerCase()));
+  const wanted = new Set<string>(saleIds.map(id => id.toLowerCase()));
   if (wanted.size !== saleIds.length) throw Error('invalid_sale_batch');
+  return wanted;
+}
+
+export function selectSaleBatch(entries: ReturnType<typeof prepare>, wanted: ReadonlySet<string>) {
   const batch = entries.filter(entry => entry.id && wanted.has(entry.id));
   if (batch.length !== wanted.size || batch.some(entry => !entry.sale)) throw Error('invalid_sale_batch');
   return batch;

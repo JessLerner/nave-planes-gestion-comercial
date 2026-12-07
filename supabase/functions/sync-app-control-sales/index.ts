@@ -1,17 +1,21 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { prepare, readExport, selectSaleBatch, source } from './export.ts';
+import { parseSaleIds, prepare, readExport, selectSaleBatch, source } from './export.ts';
 
 Deno.serve(async request => {
   if (request.method !== 'POST') return Response.json({error:'method_not_allowed'}, {status:405});
   const secret = Deno.env.get('INGEST_SHARED_SECRET');
   if (!secret || request.headers.get('x-ingest-secret') !== secret) return Response.json({error:'unauthorized'}, {status:401});
-  let saleIds: unknown;
-  if (request.headers.get('content-type')?.includes('application/json')) {
-    const scope = await request.json().catch(() => null);
-    if (scope && Object.hasOwn(scope, 'saleIds')) saleIds = scope.saleIds;
-    else if (!scope || typeof scope !== 'object' || Array.isArray(scope) || Object.keys(scope).length) {
-      return Response.json({error:'invalid_sale_batch'}, {status:400});
-    }
+  if (Deno.env.get('NAVE_VENTAS_INGEST_ENABLED') !== 'true') {
+    return Response.json({error:'ingestion_disabled'}, {status:503});
+  }
+  let saleIds: ReadonlySet<string>;
+  try {
+    const scope = await request.json();
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope) ||
+        Object.keys(scope).length !== 1 || !Object.hasOwn(scope, 'saleIds')) throw Error('invalid_sale_batch');
+    saleIds = parseSaleIds(scope.saleIds);
+  } catch {
+    return Response.json({error:'invalid_sale_batch'}, {status:400});
   }
   const endpoint = Deno.env.get('APP_CONTROL_VENTAS_URL');
   const token = Deno.env.get('NAVE_VENTAS_EXPORT_TOKEN');
@@ -27,8 +31,7 @@ Deno.serve(async request => {
   let failure: string | null = null;
   try {
     const {rows,legacy} = await readExport(endpoint,token);
-    entries = prepare(rows,legacy);
-    if (saleIds !== undefined) entries = selectSaleBatch(entries,saleIds);
+    entries = selectSaleBatch(prepare(rows,legacy),saleIds);
   } catch (e) {
     const code = e instanceof Error ? e.message : '';
     failure = ['invalid_contract','producer_auth','producer_error','producer_http','invalid_redirect','invalid_endpoint','invalid_sale_batch'].includes(code)

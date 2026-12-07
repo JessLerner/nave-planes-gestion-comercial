@@ -103,7 +103,7 @@ try {
     n++;
     const row=(id,team,sx=null)=>({'ID Venta':id,Fecha:'2026-11-24',Cliente:'Cliente sintético',Marca:'Prueba',Vendedor:aliases[team] ?? 'Identidad pendiente','Equipo de Venta':'Etiqueta externa '+team,'N° Suscripción':sx});
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({status:'success',data:{idVentas:[row(ids.own,0,n>=3?'SX-123':null),row(ids.other,1),row(ids.bad,0),row(ids.bad,0),row(ids.error,n===1?0:99)],filasSinId:[]}}));
+    res.end(JSON.stringify({status:'success',data:{idVentas:[row(ids.own,0,n>=3?'SX-123':null),row(ids.other,1),row(ids.bad,0),row(ids.bad,0),row(ids.error,n===1?0:99),row(null,0)],filasSinId:[7]}}));
   });
   await new Promise(resolve=>producer.listen(0,'127.0.0.1',resolve));
   const prelude=`const nativeFetch=globalThis.fetch.bind(globalThis);
@@ -120,12 +120,23 @@ globalThis.fetch=(input,init)=>{
     INGEST_SHARED_SECRET:secret,NAVE_VENTAS_EXPORT_TOKEN:secret,APP_CONTROL_VENTAS_URL:fixture,
     SUPABASE_URL:'http://gateway.test',SUPABASE_SERVICE_ROLE_KEY:serviceToken()
   },['start','--main-service','/test'],['-v',temp+':/test:ro']);
-  const sync=async()=>{
+  const sync=async(saleIds=[ids.own,ids.other,ids.error],status=200)=>{
     let res;
-    for(let i=0;i<60;i++){try{res=await fetch(edge,{method:'POST',headers:{'x-ingest-secret':secret}});break;}catch{await pause(200);}}
-    assert.ok(res,'Edge no disponible');const result=await res.json();assert.equal(res.status,200,JSON.stringify(result));return result;
+    for(let i=0;i<60;i++){try{res=await fetch(edge,{method:'POST',headers:{'x-ingest-secret':secret,'content-type':'application/json'},body:JSON.stringify({saleIds})});break;}catch{await pause(200);}}
+    assert.ok(res,'Edge no disponible');const result=await res.json();assert.equal(res.status,status,JSON.stringify(result));return result;
   };
+  const receiptRows = async run => (await db.query(
+    "select external_id, operation_id from public.app_control_sale_receipts where run_id=$1 order by external_id",[run.runId]
+  )).rows;
+  const errors = async run => (await db.query(
+    "select error_code,source_key,source_sheet_row from public.source_sync_errors where run_id=$1 order by error_code",[run.runId]
+  )).rows;
+  const prefix = 'app_control_operaciones:id_ventas:';
   const first=await sync();assert.equal(first.synchronized,3);
+  const firstReceipts=await receiptRows(first);
+  assert.equal(first.received,3);
+  assert.deepEqual(firstReceipts.map(row=>row.external_id),[ids.own,ids.other,ids.error].map(id=>prefix+id).sort());
+  assert.deepEqual(await errors(first),[]);
   const workerBundle=await build({entryPoints:['cloudflare/worker.ts'],bundle:true,write:false,format:'esm',platform:'node',conditions:['workerd'],metafile:true,external:['node:*','cloudflare:*','pg-native'],target:'es2022'});
   const deps=[...new Set(Object.values(workerBundle.metafile.outputs)[0].imports.map(i=>i.path))].filter(mod=>mod!=='pg-native');
   const requires=deps.map((mod,i)=>"import * as lib"+i+" from "+JSON.stringify(mod.includes(':')?mod:'node:'+mod)+";").join('\n')+
@@ -173,12 +184,24 @@ globalThis.fetch=(input,init)=>{
   assert.deepEqual(await persistedSale(own.id),expectedOwnSale);
   assert.deepEqual(await persistedSale(otherSale.id),expectedSale(ids.other,1));
   assert.equal((await snapshot()),before);
-  await sync();assert.equal((await list(owner)).length,1);
-  await sync();const after=await snapshot();assert.equal((await detail()).subscription_number,'SX-123');
+  const second=await sync();
+  const expectedReceipts=firstReceipts.filter(row=>row.external_id!==prefix+ids.error);
+  assert.equal(second.synchronized,2);
+  assert.deepEqual(await receiptRows(second),expectedReceipts);
+  assert.deepEqual(await errors(second),[{error_code:'unresolved_roster_reference',source_key:prefix+ids.error,source_sheet_row:null}]);
+  assert.equal((await list(owner)).length,1);
+  const third=await sync();
+  assert.deepEqual(await receiptRows(third),expectedReceipts);
+  assert.deepEqual(await errors(third),await errors(second));
+  const invalidBatch=await sync([ids.own,ids.bad],502);
+  assert.equal(invalidBatch.error,'invalid_sale_batch');
+  assert.deepEqual(await receiptRows(invalidBatch),[]);
+  assert.deepEqual(await errors(invalidBatch),[{error_code:'invalid_sale_batch',source_key:null,source_sheet_row:null}]);
+  const after=await snapshot(); assert.equal((await detail()).subscription_number,'SX-123');
   assert.equal((await list(owner))[0].id,own.id);
   assert.deepEqual(await persistedSale(own.id),expectedOwnSale);
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'4');
-  console.log('HTTP verificado: ingesta, autorización, detalle y tres corridas.');
+  console.log('Conciliación HTTP: allowlist, UUID, recibos por corrida, rechazos y lote inválido verificados.');
   await openSelector(api.origin,owner,ids.own);
   assert.equal(await snapshot(),after);
 

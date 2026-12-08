@@ -15,6 +15,12 @@ export const valueFor = (row: SheetRow, header: string) => {
   return entry ? normalizeText(entry[1]) : '';
 };
 
+// ESTADO is the current source column; keep compatibility with older sources.
+export const observedScoringState = (row: SheetRow) => {
+  const hasEstado = Object.keys(row).some((key) => headerKey(key) === 'estado');
+  return valueFor(row, hasEstado ? 'ESTADO' : 'CATEGORIA');
+};
+
 const isValidCalendarDate = (year: number, month: number, day: number) => {
   const candidate = new Date(Date.UTC(year, month - 1, day));
   return candidate.getUTCFullYear() === year
@@ -32,7 +38,7 @@ export const parseScoringDate = (value: string): string | null => {
   if (!source) return null;
 
   const iso = source.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const argentine = source.match(/^(\d{2})(?:\/|-)(\d{2})(?:\/|-)(\d{4})$/);
+  const argentine = source.match(/^(\d{1,2})(?:\/|-)(\d{1,2})(?:\/|-)(\d{4})$/);
   const parts = iso
     ? { year: Number(iso[1]), month: Number(iso[2]), day: Number(iso[3]) }
     : argentine

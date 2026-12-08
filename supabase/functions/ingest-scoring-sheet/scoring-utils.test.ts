@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseScoringDate } from './scoring-utils.ts';
+import { observedScoringState, parseScoringDate } from './scoring-utils.ts';
 
 test('parseScoringDate accepts Argentine DD/MM/YYYY and DD-MM-YYYY', () => {
   assert.equal(parseScoringDate('31/01/2026'), '2026-01-31');
   assert.equal(parseScoringDate('01-02-2026'), '2026-02-01');
+  assert.equal(parseScoringDate('1/2/2026'), '2026-02-01');
+});
+
+test('retains the literal ESTADO and supports the old CATEGORIA contract', () => {
+  assert.equal(observedScoringState({ ESTADO: 'FALTA DOC', CATEGORIA: 'otro' }), 'FALTA DOC');
+  assert.equal(observedScoringState({ ESTADO: '', CATEGORIA: 'otro' }), '');
+  assert.equal(observedScoringState({ CATEGORIA: 'VENCIDA' }), 'VENCIDA');
 });
 
 test('parseScoringDate accepts strict ISO dates', () => {

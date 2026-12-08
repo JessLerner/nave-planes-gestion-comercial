@@ -5,6 +5,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   canonicalBrand,
   normalizeText,
+  observedScoringState,
   parseScoringDate,
   scoringSourceKey,
   type SheetRow,
@@ -127,7 +128,7 @@ Deno.serve(async (request) => {
     seller_name: valueFor(row, 'VENDEDOR') || null,
     supervisor_name: valueFor(row, 'SUPERVISOR') || null,
     administrator_name: valueFor(row, 'ADM') || null,
-    observed_category: valueFor(row, 'CATEGORIA') || null,
+    observed_category: observedScoringState(row) || null,
     rejection_reason_1: valueFor(row, 'MOTIVO RECHAZO 1') || null,
     rejection_reason_2: valueFor(row, 'MOTIVO RECHAZO 2') || null,
     approval_reason: valueFor(row, 'MOTIVO APROBADO') || null,

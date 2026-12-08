@@ -20,6 +20,9 @@ const NAVE_SCORING_CONFIG = Object.freeze({
   batchSize: 400,
   secretProperty: 'NAVE_SCORING_INGEST_SECRET',
   startDateProperty: 'NAVE_SCORING_START_DATE',
+  sheetsProperty: 'NAVE_SCORING_SHEETS',
+  brandProperty: 'NAVE_SCORING_BRAND',
+  spreadsheetProperty: 'NAVE_SCORING_SPREADSHEET_ID',
 });
 
 function naveScoringNormalizeHeader_(value) {
@@ -33,6 +36,10 @@ function naveScoringNormalizeHeader_(value) {
 }
 
 function naveScoringRows_(sheet) {
+  return naveScoringIndexedRows_(sheet).map((entry) => entry.row);
+}
+
+function naveScoringIndexedRows_(sheet) {
   const values = sheet.getDataRange().getDisplayValues();
   if (values.length < 2) return [];
 
@@ -41,19 +48,69 @@ function naveScoringRows_(sheet) {
   if (sxIndex < 0) throw new Error(`La pestaña "${sheet.getName()}" no tiene la columna SX.`);
 
   return values.slice(1)
-    .map((row) => headers.reduce((record, header, index) => {
+    .map((row, rowIndex) => ({ rowNumber: rowIndex + 2, row: headers.reduce((record, header, index) => {
       record[header] = row[index] || '';
       return record;
-    }, {}))
-    .filter((row) => String(row[headers[sxIndex]] || '').trim());
+    }, {}) }))
+    .filter((entry) => String(entry.row[headers[sxIndex]] || '').trim());
 }
 
 function naveScoringDate_(value) {
-  const match = String(value || '').trim().match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+  const source = String(value || '').trim();
+  const iso = source.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const match = source.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (iso) return naveScoringDate_(`${iso[3]}/${iso[2]}/${iso[1]}`);
   if (!match) return null;
   const date = new Date(Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1])));
   if (date.getUTCFullYear() !== Number(match[3]) || date.getUTCMonth() !== Number(match[2]) - 1 || date.getUTCDate() !== Number(match[1])) return null;
   return date;
+}
+
+// Validate the entire selection before any batch is sent; never choose a winner.
+function naveScoringPrepare_(sheets, startDate) {
+  const seen = new Map();
+  const prepared = [];
+  let invalidDates = 0;
+  let duplicates = 0;
+  const review = [];
+  sheets.forEach((sheet) => {
+    const rows = naveScoringIndexedRows_(sheet);
+    const eligible = [];
+    rows.forEach(({ row, rowNumber }) => {
+      const sxKey = Object.keys(row).find((key) => naveScoringNormalizeHeader_(key) === 'sx');
+      const dateKey = Object.keys(row).find((key) => naveScoringNormalizeHeader_(key) === 'fecha');
+      const sx = String(row[sxKey] || '').trim();
+      const date = naveScoringDate_(dateKey ? row[dateKey] : '');
+      const location = `${sheet.getName()}!${rowNumber}`;
+      if (seen.has(sx)) {
+        duplicates += 1;
+        if (review.length < 20) review.push(`SX repetida: ${seen.get(sx)} / ${location}`);
+      } else seen.set(sx, location);
+      if (!date) {
+        invalidDates += 1;
+        if (review.length < 20) review.push(`Fecha: ${location}`);
+      }
+      else if (date.getTime() >= startDate.getTime()) eligible.push(row);
+    });
+    prepared.push({ sheetName: sheet.getName(), rows: eligible });
+  });
+  if (invalidDates || duplicates) {
+    throw new Error(`Scoring requiere revisión: ${invalidDates} fecha(s) inválida(s) o ambigua(s), ${duplicates} SX duplicada(s). Ubicaciones (máximo 20): ${review.join('; ')}. No se enviaron filas.`);
+  }
+  return prepared;
+}
+
+function naveScoringSelectedSheets_(spreadsheet, rawNames) {
+  let names;
+  try { names = JSON.parse(rawNames || ''); } catch (_) { throw new Error('NAVE_SCORING_SHEETS debe ser una lista JSON de pestañas visibles.'); }
+  if (!Array.isArray(names) || names.length === 0 || names.some((name) => typeof name !== 'string' || !name.trim()) || new Set(names).size !== names.length) {
+    throw new Error('NAVE_SCORING_SHEETS debe contener nombres únicos de pestañas visibles.');
+  }
+  return names.map((name) => {
+    const sheet = spreadsheet.getSheetByName(name);
+    if (!sheet || sheet.isSheetHidden()) throw new Error('Una pestaña seleccionada no existe o está oculta.');
+    return sheet;
+  });
 }
 
 function naveScoringStartDate_() {
@@ -77,10 +134,10 @@ function naveScoringRowsFromDate_(sheet, startDate) {
   });
 }
 
-function naveScoringPost_(sheetName, rows, secret) {
+function naveScoringPost_(sheetName, rows, secret, brand, spreadsheetId) {
   const payload = {
-    brand: NAVE_SCORING_CONFIG.brand,
-    sourceUrl: NAVE_SCORING_CONFIG.sourceUrl,
+    brand,
+    sourceUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     sheetName,
     rows,
   };
@@ -114,21 +171,26 @@ function naveSyncPeugeotScoring_(maximumRows) {
   }
   const startDate = naveScoringStartDate_();
 
-  const spreadsheet = SpreadsheetApp.openById(NAVE_SCORING_CONFIG.spreadsheetId);
-  const sheets = spreadsheet.getSheets()
-    .filter((sheet) => /^PEUGEOT\b/i.test(sheet.getName()));
-  if (sheets.length === 0) throw new Error('No se encontraron pestañas de Peugeot para sincronizar.');
+  const properties = PropertiesService.getScriptProperties();
+  const configuredId = properties.getProperty(NAVE_SCORING_CONFIG.spreadsheetProperty);
+  const configuredBrand = properties.getProperty(NAVE_SCORING_CONFIG.brandProperty);
+  if (Boolean(configuredId) !== Boolean(configuredBrand)) throw new Error('Configurar marca y libro conjuntamente.');
+  const spreadsheetId = configuredId || NAVE_SCORING_CONFIG.spreadsheetId;
+  const brand = configuredBrand || NAVE_SCORING_CONFIG.brand;
+  const spreadsheet = SpreadsheetApp.openById(spreadsheetId);
+  const sheets = naveScoringSelectedSheets_(spreadsheet, properties.getProperty(NAVE_SCORING_CONFIG.sheetsProperty));
+  const prepared = naveScoringPrepare_(sheets, startDate);
 
   let sent = 0;
   let batches = 0;
   let remaining = maximumRows;
-  sheets.forEach((sheet) => {
+  prepared.forEach((sheet) => {
     if (remaining !== null && remaining <= 0) return;
-    const rows = naveScoringRowsFromDate_(sheet, startDate);
+    const rows = sheet.rows;
     const rowsToSync = remaining === null ? rows : rows.slice(0, remaining);
     for (let index = 0; index < rowsToSync.length; index += NAVE_SCORING_CONFIG.batchSize) {
       const batch = rowsToSync.slice(index, index + NAVE_SCORING_CONFIG.batchSize);
-      sent += naveScoringPost_(sheet.getName(), batch, secret);
+      sent += naveScoringPost_(sheet.sheetName, batch, secret, brand, spreadsheetId);
       batches += 1;
       if (remaining !== null) remaining -= batch.length;
     }

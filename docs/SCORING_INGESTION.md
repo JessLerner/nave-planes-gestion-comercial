@@ -4,7 +4,8 @@ La hoja fuente se lee, nunca se modifica. Cada importación guarda una corrida y
 
 - La clave operativa es `SX`, que equivale a `N° Suscripción` de Parte Diario.
 - `CLIENTE` se conserva como control, no como clave única: un reemplazo puede crear una SX nueva para el mismo cliente.
-- `CATEGORIA` no se traduce automáticamente a aprobado/rechazado hasta validar sus valores con Administración.
+- `ESTADO` se conserva literalmente; para fuentes anteriores sin esa columna se conserva `CATEGORIA`. No se traduce a decisiones internas.
+- Las fechas sin año o inválidas y las SX repetidas entre las pestañas seleccionadas requieren revisión antes de enviar cualquier lote. No se infiere el año ni se elige una fila ganadora.
 
 ## Puente seguro
 

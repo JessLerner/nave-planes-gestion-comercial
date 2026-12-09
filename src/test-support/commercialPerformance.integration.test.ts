@@ -21,19 +21,19 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
   try {
     await db.query('begin');
     await db.query(`
-      create temporary table hr_roles (id integer primary key, app_role_mapping text);
+      create temporary table hr_roles (id integer primary key, app_role_mapping text, active boolean, creates_seller_record boolean);
       create temporary table staff_members (id uuid primary key, role_id integer, full_name text,
-        active boolean, effective_manager_staff_id uuid);
+        active boolean, effective_manager_staff_id uuid, roster_incomplete_reason text, roster_sells_in_own_team boolean default false);
       create temporary table teams (id uuid primary key, name text, active boolean,
         is_sales_team boolean, supervisor_staff_id uuid, target_override integer);
       create temporary table sellers (id uuid primary key, team_id uuid, full_name text,
         individual_target integer, active boolean, staff_member_id uuid);
       create temporary table sales_operations (team_id uuid, seller_id uuid, brand text,
         operation_date date, status text);
-      insert into hr_roles values (1, 'gerente'), (2, 'supervisor'), (3, null);
+      insert into hr_roles values (1, 'gerente',true,false), (2, 'supervisor',true,false), (3, null,true,true), (4,null,true,false), (5,null,false,true);
     `);
     await db.query(`
-      insert into staff_members values ($1,1,'Gerencia A',true,null), ($2,1,'Gerencia B',true,null),
+      insert into staff_members (id,role_id,full_name,active,effective_manager_staff_id) values ($1,1,'Gerencia A',true,null), ($2,1,'Gerencia B',true,null),
         ($3,2,'Supervisión A',true,$1), ($4,2,'Supervisión B',true,$2),
         ($5,3,'Persona trasladada',true,$2), ($6,3,'Excepción individual',true,$2)
     `, [managerA, managerB, supervisorA, supervisorB, transferred, exception]);
@@ -74,6 +74,25 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     assert.deepEqual(closed.current_roster, []);
     assert.equal(closed.sales.length, 3);
     assert.ok(closed.sales.every((sale: { team_id: string; count: number }) => sale.team_id === teamA && sale.count === 1));
+    const [support, disabledJob, incomplete, inactive, dualSeller] = Array.from({ length: 5 }, (_, index) => id(index + 11));
+    await db.query(`insert into staff_members (id,role_id,full_name,active,effective_manager_staff_id,roster_incomplete_reason)
+      values ($1,4,'Administración',true,$5,null), ($2,5,'Cargo deshabilitado',true,$5,null),
+             ($3,3,'Legajo incompleto',true,$5,'Sin responsable'), ($4,3,'Legajo inactivo',false,$5,null)`, [support,disabledJob,incomplete,inactive,managerB]);
+    for (const person of [support, disabledJob, incomplete, inactive, supervisorB]) {
+      await db.query('insert into sellers values ($1,$2,($1::uuid)::text,null,true,$3)', [person === supervisorB ? dualSeller : person,teamB,person]);
+    }
+    const staff = [supervisorB, transferred, exception, support, disabledJob, incomplete, inactive];
+    const mixed = () => read('gerente', managerB, [teamB], staff, true);
+    assert.deepEqual((await mixed()).sellers.map((seller: { id: string }) => seller.id).sort(), [sellerA,sellerB].sort());
+    await db.query('update staff_members set roster_sells_in_own_team=true where id=$1',[supervisorB]);
+    assert.deepEqual((await mixed()).sellers.map((seller: { id: string }) => seller.id).sort(), [sellerA,sellerB,dualSeller].sort());
+    await db.query('update sellers set team_id=$1 where id=$2',[teamA,dualSeller]);
+    assert.ok(!(await mixed()).sellers.some((seller: { id: string }) => seller.id===dualSeller));
+    await db.query('update staff_members set role_id=4 where id=$1',[transferred]);
+    const afterRoleChange = await mixed();
+    assert.ok(!afterRoleChange.sellers.some((seller: { id: string }) => seller.id===sellerA));
+    assert.ok(!afterRoleChange.sales.some((sale: { seller_id: string }) => sale.seller_id===sellerA));
+    assert.deepEqual((await read('admin', null, [teamA,teamB], [transferred,exception], false)).sales, closed.sales);
     assert.ok(closed.teams.every((team: { manager: string | null; supervisor: string | null }) =>
       team.manager === null && team.supervisor === null));
   } finally {

@@ -55,3 +55,12 @@ test('selecciona fechas explícitas cuando dos calendarios comerciales se solapa
   });
   assert.equal(resolveCommercialPeriod('2026-11', today, [second, first], 'calendar').target, null);
 });
+test('octubre sólo aparece en diciembre si existe un período oficial que realmente sigue abierto', () => {
+  const october = { id: 'october', start: '2026-10-01', end: '2026-10-31', target: 5 };
+  assert.deepEqual(resolveCommercialPeriod('2026-12', '2026-12-09', [october]), {
+    start: '2026-12-01', end: '2026-12-31', target: null, open: false,
+  });
+  assert.deepEqual(resolveCommercialPeriod('2026-10', '2026-12-09', [october], 'october'), {
+    start: october.start, end: october.end, target: october.target, open: false,
+  });
+});

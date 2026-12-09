@@ -81,9 +81,16 @@ export const commercialPerformanceQuery = `
           )
       ), visible_sellers as (
         select s.id, s.team_id, s.full_name as name, s.individual_target,
-               s.active and staff.active as active
+               s.active and staff.active and staff.roster_incomplete_reason is null and job.active
+                 and case when job.app_role_mapping = 'supervisor' then
+                   staff.roster_sells_in_own_team and exists (
+                     select 1 from public.teams own_team
+                     where own_team.id = s.team_id and own_team.supervisor_staff_id = staff.id
+                   )
+                 else job.creates_seller_record end as eligible
         from public.sellers s
         join public.staff_members staff on staff.id = s.staff_member_id
+        left join public.hr_roles job on job.id = staff.role_id
         where staff.id = any($4::uuid[])
           and ($2::text <> 'gerente' or (
             staff.active and staff.effective_manager_staff_id = $3::uuid
@@ -93,7 +100,7 @@ export const commercialPerformanceQuery = `
         select s.id, coalesce(t.id::text, 'exception') as team_id, s.name, s.individual_target
         from visible_sellers s
         left join scoped_teams t on t.id = s.team_id
-        where s.active and (t.id is not null or (
+        where s.eligible and (t.id is not null or (
           $7::boolean and $2::text = 'gerente'
           and exists (select 1 from public.teams assigned where assigned.id = s.team_id
             and assigned.active and assigned.is_sales_team)

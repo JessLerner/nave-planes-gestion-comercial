@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
-import { calculateWorkingDays } from '../../utils/businessLogic';
+import { calculateTeamTarget, calculateWorkingDays } from '../../utils/businessLogic';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import { configuredCommercialTarget, commercialIndicators } from '../../utils/commercialIndicators';
 
@@ -31,7 +31,15 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const [showGoals, setShowGoals] = useState(false);
   const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
   const token = session?.access_token;
-  const { today, month, periodId, setMonth, setPeriodId, version } = useOperationalCalendar();
+  const { today, version } = useOperationalCalendar();
+  const [monthChoice, setMonthChoice] = useState('');
+  const [periodId, setPeriodId] = useState('');
+  const currentMonth = today.slice(0, 7);
+  const month = monthChoice || currentMonth;
+  const setMonth = (value: string) => {
+    setMonthChoice(value === currentMonth ? '' : value);
+    setPeriodId('');
+  };
   const [managerId, setManagerId] = useState('');
   const [sellerId, setSellerId] = useState('');
   const [teamId, setTeamId] = useState('');
@@ -110,6 +118,9 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
                 setMonth(event.target.value);
               }} />
           </label>
+          {(month !== currentMonth || periodId) && (
+            <button type="button" className={field} onClick={() => setMonth('')}>Mes actual</button>
+          )}
           {periods.length > 0 && (
             <label className="grid gap-1 text-sm text-slate-300">
               Período
@@ -187,7 +198,9 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
   const teamRows = teams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
     const target = sellerId ? null : configuredTarget(team.target_override);
-    return { ...team, size, target, sales: count(sales.filter(sale => sale.team_id === team.id)) };
+    const suggested = !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
+      ? calculateTeamTarget(period.target, size) : null;
+    return { ...team, size, target, suggested, sales: count(sales.filter(sale => sale.team_id === team.id)) };
   });
   const target = sellerId
     ? configuredTarget(sellers[0]?.individual_target)
@@ -265,7 +278,7 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
                         </span>}
                       </th>
                       <td className={cell}>{team.size}</td><td className={cell}>{team.sales}</td>
-                      <td className={cell}>{team.target ?? '—'}</td>
+                      <td className={cell}>{team.target ?? (team.suggested !== null ? `Sugerido: ${team.suggested}` : '—')}</td>
                       <td className={cell}>{period.open && elapsed > 0
                         ? (commercialIndicators(team.sales, team.target, elapsed, days.totalWorkingDays)?.projectedSales ?? '—') : '—'}</td>
                     </tr>

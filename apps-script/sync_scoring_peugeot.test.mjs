@@ -48,6 +48,12 @@ test('invalid source stops the full sync before HTTP', () => {
   assert.equal(posts, 0);
 });
 
+test('records a row with date or state and no SX for review, ignoring empty rows', () => {
+  const valid = makeSheet('A', [['', '', ''], ['01/11/2026', 'sx-a', 'APROBADO']]);
+  assert.equal(context.naveScoringPrepare_([valid], start)[0].rows.length, 1);
+  assert.throws(() => context.naveScoringPrepare_([makeSheet('A', [['01/11/2026', '', 'PENDIENTE']])], start), /Sin SX: A!2/);
+});
+
 test('six configured brands use only selected visible sheets and preserve literal state', () => {
   for (const brand of ['Fiat', 'Jeep', 'Leapmotor', 'Renault', 'Peugeot', 'Citroën']) {
     const props = {

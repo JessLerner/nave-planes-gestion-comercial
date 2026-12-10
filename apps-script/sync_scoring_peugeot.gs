@@ -36,7 +36,8 @@ function naveScoringNormalizeHeader_(value) {
 }
 
 function naveScoringRows_(sheet) {
-  return naveScoringIndexedRows_(sheet).map((entry) => entry.row);
+  return naveScoringIndexedRows_(sheet).map((entry) => entry.row)
+    .filter((row) => Object.keys(row).some((key) => naveScoringNormalizeHeader_(key) === 'sx' && String(row[key] || '').trim()));
 }
 
 function naveScoringIndexedRows_(sheet) {
@@ -51,8 +52,7 @@ function naveScoringIndexedRows_(sheet) {
     .map((row, rowIndex) => ({ rowNumber: rowIndex + 2, row: headers.reduce((record, header, index) => {
       record[header] = row[index] || '';
       return record;
-    }, {}) }))
-    .filter((entry) => String(entry.row[headers[sxIndex]] || '').trim());
+    }, {}) }));
 }
 
 function naveScoringDate_(value) {
@@ -72,6 +72,7 @@ function naveScoringPrepare_(sheets, startDate) {
   const prepared = [];
   let invalidDates = 0;
   let duplicates = 0;
+  let missingSubscriptions = 0;
   const review = [];
   sheets.forEach((sheet) => {
     const rows = naveScoringIndexedRows_(sheet);
@@ -80,8 +81,15 @@ function naveScoringPrepare_(sheets, startDate) {
       const sxKey = Object.keys(row).find((key) => naveScoringNormalizeHeader_(key) === 'sx');
       const dateKey = Object.keys(row).find((key) => naveScoringNormalizeHeader_(key) === 'fecha');
       const sx = String(row[sxKey] || '').trim();
+      const stateKey = Object.keys(row).find((key) => naveScoringNormalizeHeader_(key) === 'estado');
+      if (!sx && !String(dateKey ? row[dateKey] : '').trim() && !String(stateKey ? row[stateKey] : '').trim()) return;
       const date = naveScoringDate_(dateKey ? row[dateKey] : '');
       const location = `${sheet.getName()}!${rowNumber}`;
+      if (!sx) {
+        missingSubscriptions += 1;
+        if (review.length < 20) review.push(`Sin SX: ${location}`);
+        return;
+      }
       if (seen.has(sx)) {
         duplicates += 1;
         if (review.length < 20) review.push(`SX repetida: ${seen.get(sx)} / ${location}`);
@@ -94,8 +102,8 @@ function naveScoringPrepare_(sheets, startDate) {
     });
     prepared.push({ sheetName: sheet.getName(), rows: eligible });
   });
-  if (invalidDates || duplicates) {
-    throw new Error(`Scoring requiere revisión: ${invalidDates} fecha(s) inválida(s) o ambigua(s), ${duplicates} SX duplicada(s). Ubicaciones (máximo 20): ${review.join('; ')}. No se enviaron filas.`);
+  if (invalidDates || duplicates || missingSubscriptions) {
+    throw new Error(`Scoring requiere revisión: ${invalidDates} fecha(s) inválida(s) o ambigua(s), ${duplicates} SX duplicada(s), ${missingSubscriptions} fila(s) sin SX. Ubicaciones (máximo 20): ${review.join('; ')}. No se enviaron filas.`);
   }
   return prepared;
 }

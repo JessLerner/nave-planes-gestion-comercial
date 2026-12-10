@@ -8,7 +8,7 @@ El archivo `apps-script/sync_scoring_peugeot.gs` contiene una propuesta local pa
 - Usa una lista explícita de pestañas visibles; detiene el proceso si falta una pestaña o está oculta.
 - Sólo envía filas con `FECHA` igual o posterior a `NAVE_SCORING_START_DATE`.
 - Conserva los encabezados reales y usa `SX` como clave.
-- Revisa todas las pestañas elegidas antes del primer envío. Fechas inválidas o ambiguas y SX repetidas detienen el envío; informa cantidades y hasta 20 ubicaciones de revisión sin registrar valores personales.
+- Revisa todas las pestañas elegidas antes del primer envío. Fechas inválidas o ambiguas, SX repetidas y filas con fecha o estado pero sin SX detienen el envío; informa cantidades y hasta 20 ubicaciones de revisión sin registrar valores personales.
 - Envía lotes de hasta 400 filas a `ingest-scoring-sheet`.
 - Repetir la sincronización actualiza registros existentes, sin duplicarlos.
 - No registra filas, clientes ni credenciales en los logs.

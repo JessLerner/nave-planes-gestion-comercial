@@ -21,3 +21,21 @@ El extractor debe enviar solamente filas que haya leído de una hoja visible y a
 ```
 
 Debe incluir el encabezado `x-ingest-secret` con el secreto configurado en Supabase. La clave de servicio de Supabase nunca va en la extensión ni en el navegador.
+
+## Persistencia: propuesta pendiente de coordinación
+
+La implementación actual inserta la corrida y luego actualiza el espejo mediante llamadas separadas. Un fallo puede dejar una corrida sin filas; el reintento crea otra corrida y el espejo conserva sólo el último valor. Estas limitaciones se reprodujeron con dobles en memoria, no con PostgreSQL. La selección previa del script tampoco garantiza exclusión entre procesos concurrentes.
+
+Propuesta para DEV y Dirección, aún no implementada: una operación transaccional por corrida y marca, con identidad de solicitud estable y huella del contenido. Una repetición idéntica devuelve el resultado guardado; la misma identidad con contenido diferente se rechaza. Validar el conjunto completo y serializar escrituras de la misma marca antes de confirmar conjuntamente corrida, espejo e historial de cambios. Conservar SX y estados literales; no elegir ganador para duplicados ni inferir fechas. La retención del historial y el tratamiento de datos sensibles requieren definición y política explícita antes de producción.
+
+La ingesta actual sólo recibe una pestaña por solicitud y el script divide en lotes. La operación transaccional propuesta debe definir cómo representar toda la selección y sus límites, mantener la identidad en reintentos e impedir que solicitudes parciales o concurrentes se interpreten como una corrida completa. La migración y el contrato de lectura por identidad de Legajos deben coordinarse con DEV; no usar nombres como prueba de pertenencia.
+
+La candidata local `supabase/functions/ingest-scoring-sheet/atomic-batch.ts` valida la selección completa y propone una única frontera de escritura. `atomic-store-proposal.sql` es un borrador no integrado y **no es una migración**: plantea bloqueo por marca, idempotencia, control de versión e historial. No se ha ejecutado ni validado en PostgreSQL; requiere revisión de seguridad, compatibilidad, retención y pruebas de concurrencia antes de generar una migración. La ingesta activa todavía no usa esta candidata y conserva las limitaciones anteriores.
+
+## Lista de validación antes de activar
+
+- En PostgreSQL descartable, con datos sintéticos y transacciones revertidas: reintento idéntico, misma identidad con contenido distinto, duplicados entre pestañas y lotes, error intermedio y dos conexiones concurrentes.
+- Comprobar que el historial conserve valores anteriores, que no haya corrida parcial y que la última información válida sobreviva a un fallo. Definir retención y alcance antes de cargar datos reales.
+- Verificar SX visible y buscable con sesiones autorizadas, denegación por equipo ajeno y resolución de identidad por Legajos; no asignar por nombre de supervisor.
+- Confirmar las seis fuentes, selección de pestañas y formatos de fechas; los casos sin año o SX y las colisiones quedan para revisión. No inferir categorías ni Scoring OK sin aprobación.
+- Verificar que la lectura de hojas y el circuito de Scoring no modifiquen las fuentes, operaciones, Presentadas, Pacing ni adelantos. Validar servicio y frecuencia por separado antes de autorizar cualquier sincronización real.

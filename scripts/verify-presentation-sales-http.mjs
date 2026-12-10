@@ -71,7 +71,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -269,6 +269,33 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'5');
   const admin = await login('administracion');
   await db.query("insert into public.profiles(id,full_name,role) values($1,'Administración sintética','admin')",[admin.user.id]);
+  const link=(session,body)=>fetch(api,{
+    method:'POST',headers:{'content-type':'application/json',...(session?{Authorization:'Bearer '+session.access_token}:{})},
+    body:JSON.stringify(body)
+  });
+  const selection={operationId:own.id};
+  assert.equal((await link(null,selection)).status,401);
+  assert.equal((await link(admin,selection)).status,403);
+  assert.equal((await link(other,selection)).status,404);
+  assert.equal((await link(owner,{operationId:operation.id})).status,404);
+  assert.equal((await link(owner,{...selection,sellerStaffMemberId:randomUUID()})).status,400);
+  const sellerStaff=(await db.query('select staff_member_id from public.sellers where id=$1',[roster[0].seller_id])).rows[0].staff_member_id;
+  await db.query('update public.staff_members set active=false where id=$1',[sellerStaff]);
+  assert.equal((await link(owner,selection)).status,404);
+  await db.query('update public.staff_members set active=true where id=$1',[sellerStaff]);
+  const simultaneous = await Promise.all([link(owner,selection),link(owner,selection)]);
+  for(const response of simultaneous) assert.equal(response.status,200);
+  const [firstDraft,secondDraft]=await Promise.all(simultaneous.map(result=>result.json()));
+  assert.deepEqual(firstDraft,secondDraft);
+  assert.equal(firstDraft.data.operation_id,own.id);
+  assert.equal(firstDraft.data.seller_staff_member_id,sellerStaff);
+  assert.deepEqual((await db.query('select operation_id,seller_staff_member_id,created_by from public.presentation_drafts')).rows,[
+    {operation_id:own.id,seller_staff_member_id:sellerStaff,created_by:owner.user.id}
+  ]);
+  assert.equal((await link(other,selection)).status,404);
+  assert.equal((await db.query('select count(*) from public.scoring_records')).rows[0].count,'0');
+  assert.equal((await db.query("select has_table_privilege('authenticated','public.presentation_drafts','SELECT') as allowed")).rows[0].allowed,false);
+  console.log('Borrador: vínculo a Legajo, autorizaciones e idempotencia concurrente verificados.');
   const auditOperation = session => fetch(new URL('/api/operations',api), {
     method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+session.access_token},
     body:JSON.stringify({action:'audit',operation_id:operation.id,status:'approved',notes:'Auditoría sintética'})

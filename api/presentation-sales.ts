@@ -29,16 +29,47 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
   sale.client_name, sale.model, sale.subscription_number
   ${eligibleSales} and sale.id = $2`;
 
+const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const linkDraft = `
+  with candidate as (
+    select sale.id, seller.staff_member_id, supervisor.id as actor_id
+    ${eligibleSales} and sale.id = $2 and exists (
+      select 1 from public.staff_members staff
+      where staff.id = seller.staff_member_id and staff.active for share
+    ) for share of sale, seller, team, supervisor
+  ), linked as (
+    insert into public.presentation_drafts as existing (operation_id, seller_staff_member_id, created_by)
+    select id, staff_member_id, actor_id from candidate
+    on conflict (operation_id) do update set operation_id = excluded.operation_id
+      where existing.seller_staff_member_id = excluded.seller_staff_member_id
+    returning operation_id, seller_staff_member_id, created_at
+  )
+  select linked.operation_id, linked.seller_staff_member_id, linked.created_at
+  from candidate left join linked on linked.operation_id = candidate.id
+`;
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== 'GET') return res.status(405).json({ success: false });
+  if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).json({ success: false });
   const actor = await verifySupabaseAccessToken(req);
   if (!actor) return res.status(401).json({ success: false });
   if (await getOperationalRole(actor.id) !== 'supervisor') return res.status(403).json({ success: false });
-  const id = req.query?.id;
-  if (id !== undefined && (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
+  const linking = req.method === 'POST';
+  const body = req.body;
+  const id = linking
+    ? body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 1
+      ? (body as { operationId?: unknown }).operationId : undefined
+    : req.query?.id;
+  if ((linking || id !== undefined) && (typeof id !== 'string' || !operationIdPattern.test(id))) {
     return res.status(400).json({ success: false });
   }
   try {
+    if (linking) {
+      const { rows: [draft] } = await pool.query(linkDraft, [actor.id, id]);
+      if (!draft) return res.status(404).json({ success: false });
+      if (!draft.operation_id) return res.status(409).json({ success: false, message: 'El Legajo del vínculo existente requiere revisión.' });
+      return res.status(200).json({ success: true, data: draft });
+    }
     const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(listSales, [actor.id]);
     if (id && !result.rows.length) return res.status(404).json({ success: false });
     return res.status(200).json({ success: true, data: id ? result.rows[0] : result.rows });

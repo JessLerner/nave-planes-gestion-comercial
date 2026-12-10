@@ -30,7 +30,9 @@ Propuesta para DEV y Dirección, aún no implementada: una operación transaccio
 
 La ingesta actual sólo recibe una pestaña por solicitud y el script divide en lotes. La operación transaccional propuesta debe definir cómo representar toda la selección y sus límites, mantener la identidad en reintentos e impedir que solicitudes parciales o concurrentes se interpreten como una corrida completa. La migración y el contrato de lectura por identidad de Legajos deben coordinarse con DEV; no usar nombres como prueba de pertenencia.
 
-La candidata local `supabase/functions/ingest-scoring-sheet/atomic-batch.ts` valida la selección completa y propone una única frontera de escritura. `atomic-store-proposal.sql` es un borrador no integrado y **no es una migración**: plantea bloqueo por marca, idempotencia, control de versión e historial. No se ha ejecutado ni validado en PostgreSQL; requiere revisión de seguridad, compatibilidad, retención y pruebas de concurrencia antes de generar una migración. La ingesta activa todavía no usa esta candidata y conserva las limitaciones anteriores.
+La candidata local `supabase/functions/ingest-scoring-sheet/atomic-batch.ts` valida la selección completa y propone una única frontera de escritura. El handler local acepta `mode: "atomic"`, `requestId`, `brand` y `sheets` con filas y `expectedVersion`, y responde 503 salvo que el entorno habilite explícitamente `SCORING_ATOMIC_ENABLED=true`. Un fallo o ausencia de RPC no vuelve al camino heredado. Esta vía es experimental: no configurar la variable en ningún entorno real ni activarla antes de validar el contrato.
+
+`atomic-store-proposal.sql` es un borrador y **no es una migración**: plantea bloqueo por marca, idempotencia, control de versión e historial. No se ha ejecutado ni validado en PostgreSQL; requiere revisión de seguridad, compatibilidad, retención y pruebas de concurrencia antes de generar una migración. El productor actual todavía no construye solicitudes atómicas ni dispone de un contrato de lectura de versiones; el camino heredado conserva las limitaciones anteriores.
 
 ## Lista de validación antes de activar
 

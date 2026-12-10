@@ -2,6 +2,7 @@
 // rows verbatim in a landing zone; operational status is never guessed here.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { prepareAtomicScoringBatch, type AtomicScoringInput } from './atomic-batch.ts';
 import {
   canonicalBrand,
   normalizeText,
@@ -26,7 +27,7 @@ Deno.serve(async (request) => {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  let body: { brand?: unknown; sourceUrl?: unknown; sheetName?: unknown; rows?: unknown };
+  let body: { brand?: unknown; sourceUrl?: unknown; sheetName?: unknown; rows?: unknown; mode?: unknown; requestId?: unknown; sheets?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -35,6 +36,35 @@ Deno.serve(async (request) => {
 
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return Response.json({ error: 'JSON body must be an object' }, { status: 400 });
+  }
+
+  // Opt-in candidate only: never fall back to non-atomic persistence on error.
+  // The RPC is a reviewed contract proposal, not an applied migration.
+  if (body.mode === 'atomic') {
+    if (Deno.env.get('SCORING_ATOMIC_ENABLED') !== 'true') {
+      return Response.json({ error: 'Atomic scoring ingestion is unavailable' }, { status: 503 });
+    }
+    if (typeof body.requestId !== 'string' || typeof body.brand !== 'string' || !Array.isArray(body.sheets)) {
+      return Response.json({ error: 'Invalid atomic scoring request' }, { status: 400 });
+    }
+    const prepared = prepareAtomicScoringBatch(body as AtomicScoringInput);
+    if (!prepared.ok) return Response.json({ error: 'Atomic scoring request requires review', issues: prepared.issues }, { status: 422 });
+    const url = Deno.env.get('SUPABASE_URL');
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!url || !serviceKey) return Response.json({ error: 'Server-side Supabase credentials are unavailable' }, { status: 503 });
+    const { data, error } = await createClient(url, serviceKey).rpc('commit_scoring_batch_candidate', {
+      p_request_id: prepared.batch.requestId,
+      p_brand: prepared.batch.brand,
+      p_records: prepared.batch.records,
+    });
+    if (error) {
+      const status = error.code === '40001' ? 409 : error.code === '22023' ? 422 : 503;
+      return Response.json({ error: 'Atomic scoring ingestion failed' }, { status });
+    }
+    if (!data || typeof data.runId !== 'string' || !data.runId || data.stored !== prepared.batch.records.length || typeof data.replayed !== 'boolean') {
+      return Response.json({ error: 'Invalid atomic scoring response' }, { status: 502 });
+    }
+    return Response.json({ success: true, brand: prepared.batch.brand, runId: data.runId, stored: data.stored, replayed: data.replayed });
   }
 
   const rawBrand = normalizeText(body.brand);

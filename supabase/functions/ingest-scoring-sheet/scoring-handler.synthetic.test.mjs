@@ -4,14 +4,19 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
 import * as scoring from './scoring-utils.ts';
+import * as atomic from './atomic-batch.ts';
 
 // Execute the actual handler with synthetic in-memory dependencies. This does
 // not emulate PostgreSQL transactions, constraints, locking, RLS, or deployment.
-function harness() {
+function harness({ atomicEnabled = false, rpcError = null } = {}) {
   const runs = [];
   const rows = new Map();
+  const rpcCalls = [];
   let failNextUpsert = false;
-  const database = { from(table) {
+  const database = { async rpc(name, args) {
+    rpcCalls.push({ name, args });
+    return rpcError ? { data: null, error: rpcError } : { data: { runId: 'synthetic-run', stored: args.p_records.length, replayed: false }, error: null };
+  }, from(table) {
     if (table === 'source_sync_runs') return { insert(payload) {
       return { select() { return { async single() {
         const id = `run-${runs.length + 1}`;
@@ -43,11 +48,11 @@ function harness() {
   const js = stripTypeScriptTypes(source, { mode: 'strip' });
   let handle;
   vm.runInNewContext(js, {
-    ...scoring, Response, createClient: () => database,
-    Deno: { env: { get: (name) => ({ INGEST_SHARED_SECRET: 'synthetic-secret', SUPABASE_URL: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic' })[name] }, serve: (fn) => { handle = fn; } },
+    ...scoring, ...atomic, Response, createClient: () => database,
+    Deno: { env: { get: (name) => ({ INGEST_SHARED_SECRET: 'synthetic-secret', SUPABASE_URL: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic', SCORING_ATOMIC_ENABLED: atomicEnabled ? 'true' : undefined })[name] }, serve: (fn) => { handle = fn; } },
   });
   return {
-    runs, rows, failNextUpsert: () => { failNextUpsert = true; },
+    runs, rows, rpcCalls, failNextUpsert: () => { failNextUpsert = true; },
     send: (data) => handle(new Request('https://example.invalid/scoring', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-secret': 'synthetic-secret' }, body: JSON.stringify(data) })),
   };
 }
@@ -62,6 +67,41 @@ test('synthetic ingestion repeats the identity and preserves literal observed st
   assert.equal([...h.rows.values()][0].subscription_number, 'synthetic-1');
   assert.equal([...h.rows.values()][0].source_row.SX, 'synthetic-1');
   assert.equal(h.runs.length, 2); // A retry is not idempotent at run level.
+});
+
+const atomicRequest = () => ({ mode: 'atomic', requestId: 'synthetic-request', brand: 'Fiat', sheets: [
+  { name: 'A', rows: [{ source: { SX: 'synthetic-1', FECHA: '01/12/2026', ESTADO: 'VENCIDA' }, expectedVersion: null }] },
+] });
+
+test('candidate atomic mode defaults to unavailable and does not write', async () => {
+  const h = harness();
+  assert.equal((await h.send(atomicRequest())).status, 503);
+  assert.equal(h.rpcCalls.length, 0);
+  assert.equal(h.runs.length, 0);
+});
+
+test('candidate atomic mode sends the full validated batch to one RPC', async () => {
+  const h = harness({ atomicEnabled: true });
+  const response = await h.send(atomicRequest());
+  assert.equal(response.status, 200);
+  assert.equal(h.rpcCalls.length, 1);
+  assert.equal(h.rpcCalls[0].name, 'commit_scoring_batch_candidate');
+  assert.equal(h.rpcCalls[0].args.p_records[0].subscription, 'synthetic-1');
+  assert.equal(h.rpcCalls[0].args.p_records[0].observedState, 'VENCIDA');
+  assert.equal(h.runs.length, 0);
+});
+
+test('candidate rejects duplicates before RPC and never falls back on conflicts', async () => {
+  const request = atomicRequest();
+  request.sheets.push({ name: 'B', rows: [{ source: { SX: 'synthetic-1', FECHA: '02/12/2026' }, expectedVersion: null }] });
+  const h = harness({ atomicEnabled: true });
+  assert.equal((await h.send(request)).status, 422);
+  assert.equal(h.rpcCalls.length, 0);
+  const conflict = harness({ atomicEnabled: true, rpcError: { code: '40001', message: 'synthetic private detail' } });
+  const response = await conflict.send(atomicRequest());
+  assert.equal(response.status, 409);
+  assert.equal((await response.text()).includes('synthetic private detail'), false);
+  assert.equal(conflict.runs.length, 0);
 });
 
 test('a failed synthetic upsert leaves a run and no matching snapshot', async () => {

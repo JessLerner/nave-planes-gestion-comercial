@@ -47,3 +47,42 @@ test('invalid source stops the full sync before HTTP', () => {
   assert.throws(() => context.naveSyncPeugeotScoring_(null), /Fecha: A!2/);
   assert.equal(posts, 0);
 });
+
+test('six configured brands use only selected visible sheets and preserve literal state', () => {
+  for (const brand of ['Fiat', 'Jeep', 'Leapmotor', 'Renault', 'Peugeot', 'Citroën']) {
+    const props = {
+      NAVE_SCORING_INGEST_SECRET: 'synthetic', NAVE_SCORING_START_DATE: '2026-11-01',
+      NAVE_SCORING_SHEETS: '["NOVIEMBRE","DICIEMBRE"]',
+      NAVE_SCORING_BRAND: brand, NAVE_SCORING_SPREADSHEET_ID: `fixture-${brand}`,
+    };
+    const sheets = [makeSheet('NOVIEMBRE', [['01/11/2026', 'synthetic-1', 'VENCIDA']]), makeSheet('DICIEMBRE', [['01/12/2026', 'synthetic-2', 'FALTA DOC']])];
+    const sent = [];
+    context.PropertiesService = { getScriptProperties: () => ({ getProperty: (key) => props[key] }) };
+    context.SpreadsheetApp = { openById: (id) => {
+      assert.equal(id, `fixture-${brand}`);
+      return { getSheetByName: (name) => sheets.find((sheet) => sheet.getName() === name) };
+    } };
+    context.UrlFetchApp = { fetch: (_url, options) => {
+      const payload = JSON.parse(options.payload);
+      sent.push(payload);
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ success: true, stored: payload.rows.length }) };
+    } };
+    context.console = { log: () => {} };
+    const result = context.naveSyncPeugeotScoring_(null);
+    assert.equal(result.rows, 2);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent.map((batch) => batch.brand), [brand, brand]);
+    assert.deepEqual(sent.map((batch) => batch.rows[0].ESTADO), ['VENCIDA', 'FALTA DOC']);
+  }
+});
+
+test('duplicate SX in a later sheet prevents all simulated HTTP batches', () => {
+  const props = { NAVE_SCORING_INGEST_SECRET: 'synthetic', NAVE_SCORING_START_DATE: '2026-11-01', NAVE_SCORING_SHEETS: '["A","B"]' };
+  const sheets = [makeSheet('A', [['01/11/2026', 'same-sx', 'APROBADO']]), makeSheet('B', [['01/12/2026', 'same-sx', 'RECHAZADO']])];
+  let posts = 0;
+  context.PropertiesService = { getScriptProperties: () => ({ getProperty: (key) => props[key] }) };
+  context.SpreadsheetApp = { openById: () => ({ getSheetByName: (name) => sheets.find((sheet) => sheet.getName() === name) }) };
+  context.UrlFetchApp = { fetch: () => { posts += 1; } };
+  assert.throws(() => context.naveSyncPeugeotScoring_(null), /SX repetida/);
+  assert.equal(posts, 0);
+});

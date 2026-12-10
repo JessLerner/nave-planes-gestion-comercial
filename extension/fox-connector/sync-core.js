@@ -17,6 +17,7 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     if (settings.pendingImport) return {success:false, message:'Hay una importación sin confirmar. Revisá el último corte antes de habilitar otro intento.'};
     if (mode === 'manual' && settings.manualImportUsed) return {success:false, message:'La única importación manual autorizada ya fue enviada.'};
     const period = foxPeriod(settings);
+    const reportMode = settings.periodMode === 'custom' ? 'custom' : 'official_month';
     if (!period.start || !period.end || period.start > period.end) return {success:false, message:'Configurá un período válido.'};
     const tabs = await chrome.tabs.query({});
     const foxCandidates = tabs.filter(tab => { try { const url=new URL(tab.url || ''); return url.origin==='https://foxcrm.net' && url.pathname==='/app/reporte_cartera_leads.php'; } catch { return false; } });
@@ -33,8 +34,8 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     // Persist only the attempt metadata. If the popup or browser disappears,
     // an unknown outcome must be checked before any subsequent submission.
     if (!(await checkNaveSession())?.ready) return {success:false, message:'Sesión de NAVE.Plan vencida. Iniciá sesión como Administración.'};
-    await chrome.storage.local.set({...(mode === 'manual' ? {manualImportUsed:true} : {}),pendingImport:{periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay}});
-    const result = await sendNaveReport({base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt});
+    await chrome.storage.local.set({...(mode === 'manual' ? {manualImportUsed:true} : {}),pendingImport:{periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,reportMode}});
+    const result = await sendNaveReport({base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,reportMode});
     if (!result?.success || !result.runId || !Number.isInteger(result.stored) || result.stored <= 0) return {success:false, message:result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
     await chrome.storage.local.set({lastSuccess:{at:new Date().toISOString(),stored:result.stored,runId:result.runId},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
     await chrome.storage.local.remove('pendingImport');

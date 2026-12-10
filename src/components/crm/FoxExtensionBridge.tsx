@@ -52,8 +52,9 @@ export function FoxExtensionBridge() {
           if (typeof data.base64 !== 'string' || data.base64.length > 28 * 1024 * 1024 || typeof data.periodStart !== 'string' || typeof data.periodEnd !== 'string' || typeof data.extractedAt !== 'string') {
             reply({success:false, message:'El reporte recibido no es válido.'}); return;
           }
+          if (data.reportMode !== undefined && data.reportMode !== 'official_month' && data.reportMode !== 'custom') { reply({success:false,message:'Modo de reporte inválido.'}); return; }
           busy = true;
-          void importConnectorReport({accessToken:session.access_token,base64:data.base64,periodStart:data.periodStart,periodEnd:data.periodEnd,extractedAt:data.extractedAt})
+          void importConnectorReport({accessToken:session.access_token,base64:data.base64,periodStart:data.periodStart,periodEnd:data.periodEnd,extractedAt:data.extractedAt,reportMode:data.reportMode})
             .then(result => reply({success:true, stored:result.stored, runId:result.runId, repeated:result.repeated}))
             .catch(() => reply({success:false, message:'No se confirmó la importación. Verificá el último corte antes de reintentar.'}))
             .finally(() => { busy = false; });

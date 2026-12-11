@@ -219,13 +219,16 @@ globalThis.fetch=(input,init)=>{
   const requires=deps.map((mod,i)=>"import * as lib"+i+" from "+JSON.stringify(mod.includes(':')?mod:'node:'+mod)+";").join('\n')+
     'const libs={'+deps.map((mod,i)=>JSON.stringify(mod)+':lib'+i).join(',')+'};const require=name=>{if(!libs[name])throw Error("Optional module unavailable");return libs[name].default??libs[name];};';
   const view=await build({
-    stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import {PresentationSaleSelector} from './src/components/operations/PresentationSaleSelector';createRoot(document.getElementById('root')).render(React.createElement(PresentationSaleSelector));",resolveDir:process.cwd()},
+    stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import {PresentationSaleSelector} from './src/components/operations/PresentationSaleSelector';import {PresentationIngestionDiagnostic} from './src/components/operations/PresentationIngestionDiagnostic';createRoot(document.getElementById('root')).render(React.createElement(location.pathname==='/diagnostic' ? PresentationIngestionDiagnostic : PresentationSaleSelector));",resolveDir:process.cwd()},
     bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
     plugins:[{name:'session-fixture',setup(b){
       b.onResolve({filter:/auth\/AuthProvider$/},()=>({path:'session',namespace:'fixture'}));
+      b.onResolve({filter:/auth\/supabase$/},()=>({path:'supabase',namespace:'fixture'}));
+      b.onLoad({filter:/^supabase$/,namespace:'fixture'},()=>({contents:"export const getSupabaseClient=async()=>({auth:{getSession:async()=>({data:{session:JSON.parse(window.name)}})}})"}));
       b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:"export const useAuth=()=>({session:JSON.parse(window.name)})"}));
     }}]
   });
+  let diagnosticCalls=0;
   worker=new Miniflare(convertV4MiniflareOptions({modules:true,script:requires+workerBundle.outputFiles[0].text,host:'127.0.0.1',port:0,
     compatibilityDate:'2026-10-31',compatibilityFlags:['nodejs_compat','nodejs_compat_populate_process_env'],
     log:new Log(LogLevel.ERROR),hyperdrives:{HYPERDRIVE:uri(dbAddress)},
@@ -235,6 +238,8 @@ globalThis.fetch=(input,init)=>{
     bindings:{SUPABASE_URL:'http://auth.test',SUPABASE_ANON_KEY:'fixture'},
     outboundService:async req=>{
       if(gateway && new URL(req.url).pathname==='/functions/v1/sync-app-control-sales'){
+        assert.equal(new URL(req.url).origin,'http://auth.test');
+        diagnosticCalls++;
         assert.equal(req.method,'POST');
         assert.equal(req.headers.get('x-ingest-secret'),null);
         assert.equal(await req.text(),'');
@@ -262,6 +267,15 @@ globalThis.fetch=(input,init)=>{
       const response=await check(owner);
       assert.equal(response.status,503,await response.clone().text());
       assert.deepEqual(await response.json(),{error:'ingestion_disabled'});
+      await db.query("alter type public.app_role add value if not exists 'direccion'");
+      await db.query("update public.profiles set role='direccion' where id=$1",[owner.user.id]);
+      const callsBeforeClick=diagnosticCalls;
+      const exportsBeforeClick=n;
+      await openSelector(api.origin,owner);
+      assert.equal(diagnosticCalls-callsBeforeClick,1);
+      assert.equal(n,exportsBeforeClick);
+      assert.equal(await count(),before);
+      console.log('Chrome Dirección: un POST vacío, 503 visible sin credenciales, delta cero de corridas y consultas.');
     } finally {
       await db.query("update public.profiles set role='supervisor' where id=$1",[owner.user.id]);
     }
@@ -378,7 +392,7 @@ globalThis.fetch=(input,init)=>{
 
 
 async function openSelector(origin,session,id) {
-  const profile=join(temp,'browser');
+  const profile=join(temp,id?'browser':'browser-diagnostic');
   const chrome=spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     ['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],
     {windowsHide:true,stdio:'ignore'});
@@ -395,7 +409,7 @@ async function openSelector(origin,session,id) {
     const command=(method,params)=>new Promise(ok=>{pending.set(++seq,ok);ws.send(JSON.stringify({id:seq,method,params}));});
     await command('Page.enable',{});
     await command('Runtime.enable',{});
-    await command('Page.navigate',{url:origin+'/selector'});
+    await command('Page.navigate',{url:origin+(id?'/selector':'/diagnostic')});
     async function waitFor(expression) {
       for(let i=0;i<120;i++){
         const r=await command('Runtime.evaluate',{expression,returnByValue:true});
@@ -411,6 +425,17 @@ async function openSelector(origin,session,id) {
       returnByValue:true
     });
     assert.equal(mounted.result?.result?.value,true);
+    if(!id){
+      await waitFor("document.querySelector('button')?.textContent.includes('Verificar que la ingesta')");
+      await command('Runtime.evaluate',{expression:"document.querySelector('button').click()"});
+      await waitFor("document.querySelector('[role=status]')?.textContent==='HTTP 503 · ingestion_disabled'");
+      const visible=await command('Runtime.evaluate',{
+        expression:"!document.documentElement.outerHTML.includes(JSON.parse(window.name).access_token) && !document.body.innerText.includes('x-ingest-secret')",
+        returnByValue:true
+      });
+      assert.equal(visible.result?.result?.value,true);
+      return;
+    }
     await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
     await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
     console.log('Selector React: cantada encontrada y detalle abierto en Chrome aislado.');

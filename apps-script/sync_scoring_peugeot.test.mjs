@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
+import { prepareAtomicScoringBatch } from '../supabase/functions/ingest-scoring-sheet/atomic-batch.ts';
 
 const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('./sync_scoring_peugeot.gs', import.meta.url), 'utf8'), context);
@@ -91,4 +93,34 @@ test('duplicate SX in a later sheet prevents all simulated HTTP batches', () => 
   context.UrlFetchApp = { fetch: () => { posts += 1; } };
   assert.throws(() => context.naveSyncPeugeotScoring_(null), /SX repetida/);
   assert.equal(posts, 0);
+});
+
+test('atomic producer retains request ID on retry and persists only digest metadata', () => {
+  const props = new Map();
+  let sequence = 0;
+  context.PropertiesService = { getScriptProperties: () => ({ getProperty: (key) => props.get(key), setProperty: (key, value) => props.set(key, value) }) };
+  context.LockService = { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) };
+  context.Utilities = {
+    DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+    computeDigest: (_algorithm, value) => createHash('sha256').update(value).digest(),
+    base64EncodeWebSafe: (bytes) => bytes.toString('base64url'), getUuid: () => `synthetic-${++sequence}`,
+  };
+  const prepared = [{ sheetName: 'NOVIEMBRE', rows: [{ SX: 'sx-synthetic', FECHA: '01/11/2026', ESTADO: 'VENCIDA' }] }];
+  const versions = [{ subscription: 'sx-synthetic', version: null }];
+  const first = context.naveScoringPrepareAtomicRequest_('Fiat', prepared, versions);
+  const retry = context.naveScoringPrepareAtomicRequest_('Fiat', prepared, versions);
+  assert.equal(first.requestId, retry.requestId);
+  assert.equal(first.sheets[0].rows[0].expectedVersion, null);
+  assert.equal(prepareAtomicScoringBatch(JSON.parse(JSON.stringify(first))).ok, true);
+  assert.equal([...props.values()][0].includes('sx-synthetic'), false);
+  assert.equal([...props.values()][0].includes('VENCIDA'), false);
+  assert.throws(() => context.naveScoringPrepareAtomicRequest_('Fiat', [{ sheetName: 'NOVIEMBRE', rows: [{ SX: 'sx-synthetic', FECHA: '02/11/2026' }] }], versions), /pendiente distinta/);
+});
+
+test('atomic producer rejects absent, conflicting and extra authoritative versions', () => {
+  const prepared = [{ sheetName: 'A', rows: [{ SX: 'sx-synthetic', FECHA: '01/11/2026' }] }];
+  assert.throws(() => context.naveScoringPrepareAtomicRequest_('Fiat', prepared, []), /sin versión/);
+  assert.throws(() => context.naveScoringPrepareAtomicRequest_('Fiat', prepared, [{ subscription: 'sx-synthetic' }]), /Versiones/);
+  assert.throws(() => context.naveScoringPrepareAtomicRequest_('Fiat', prepared, [{ subscription: 'sx-synthetic', version: null }, { subscription: 'sx-synthetic', version: 'v1' }]), /Versiones/);
+  assert.throws(() => context.naveScoringPrepareAtomicRequest_('Fiat', prepared, [{ subscription: 'sx-synthetic', version: null }, { subscription: 'extra', version: null }]), /no coinciden/);
 });

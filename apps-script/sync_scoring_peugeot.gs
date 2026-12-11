@@ -121,6 +121,62 @@ function naveScoringSelectedSheets_(spreadsheet, rawNames) {
   });
 }
 
+/** Builds, but does not send, one atomic request for all selected sheets.
+ * Version entries must come from an authenticated authoritative reader:
+ * { subscription: string, version: string | null }. Null means confirmed absent.
+ */
+function naveScoringPrepareAtomicRequest_(brand, prepared, versionEntries) {
+  const normalizedBrand = String(brand || '').trim().toLowerCase();
+  if (!normalizedBrand || !Array.isArray(prepared) || !Array.isArray(versionEntries)) throw new Error('Datos de preparación atómica inválidos.');
+  const versions = new Map();
+  versionEntries.forEach((entry) => {
+    if (!entry || typeof entry.subscription !== 'string' || !entry.subscription.trim() || entry.subscription !== entry.subscription.trim()
+      || (entry.version !== null && (typeof entry.version !== 'string' || !entry.version || entry.version !== entry.version.trim()))
+      || versions.has(entry.subscription)) throw new Error('Versiones de Scoring inválidas o duplicadas.');
+    versions.set(entry.subscription, entry.version);
+  });
+  const seen = new Set();
+  let count = 0;
+  const sheets = prepared.map((sheet) => {
+    if (!sheet || typeof sheet.sheetName !== 'string' || !sheet.sheetName.trim() || !Array.isArray(sheet.rows)) throw new Error('Pestañas de Scoring inválidas.');
+    const rows = sheet.rows.map((source) => {
+      if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('Fila de Scoring inválida.');
+      const key = Object.keys(source).find((header) => naveScoringNormalizeHeader_(header) === 'sx');
+      const subscription = String(key ? source[key] : '').trim();
+      if (!subscription || seen.has(subscription) || !versions.has(subscription)) throw new Error('SX duplicada o sin versión acreditada.');
+      seen.add(subscription);
+      count += 1;
+      if (count > 5000) throw new Error('La selección supera el máximo del contrato atómico.');
+      return { source, expectedVersion: versions.get(subscription) };
+    });
+    return { name: sheet.sheetName, rows };
+  });
+  if (!count || versions.size !== count) throw new Error('Las versiones no coinciden con la selección.');
+
+  // Persist only a digest and opaque request ID. Never persist source rows or SX.
+  const content = JSON.stringify({ brand: normalizedBrand, sheets });
+  const digest = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, content, Utilities.Charset.UTF_8));
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    const pending = properties.getProperty('NAVE_SCORING_ATOMIC_PENDING');
+    let reservation;
+    if (pending) {
+      try { reservation = JSON.parse(pending); } catch (_) { throw new Error('Solicitud pendiente inválida; requiere revisión.'); }
+      if (!reservation || typeof reservation.requestId !== 'string' || !reservation.requestId || reservation.digest !== digest) {
+        throw new Error('Existe una solicitud pendiente distinta; requiere revisión antes de continuar.');
+      }
+    } else {
+      reservation = { requestId: Utilities.getUuid(), digest };
+      properties.setProperty('NAVE_SCORING_ATOMIC_PENDING', JSON.stringify(reservation));
+    }
+    return { mode: 'atomic', requestId: reservation.requestId, brand: normalizedBrand, sheets };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function naveScoringStartDate_() {
   const value = PropertiesService.getScriptProperties()
     .getProperty(NAVE_SCORING_CONFIG.startDateProperty);

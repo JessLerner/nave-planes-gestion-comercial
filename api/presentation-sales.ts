@@ -26,7 +26,16 @@ export const eligibleSales = `
 export const listSales = `select sale.id, sale.external_id, sale.operation_date, sale.brand
   ${eligibleSales} order by sale.operation_date desc, sale.id`;
 export const detailSale = `select sale.id, sale.external_id, sale.operation_date, sale.brand,
-  sale.client_name, sale.model, sale.subscription_number
+  sale.client_name, sale.model, sale.subscription_number,
+  case
+    when not exists (
+      select 1 from public.staff_members staff where staff.id = seller.staff_member_id and staff.active
+    ) then 'unavailable'
+    else coalesce((
+      select case when draft.seller_staff_member_id = seller.staff_member_id then 'linked' else 'conflict' end
+      from public.presentation_drafts draft where draft.operation_id = sale.id
+    ), 'available')
+  end as draft_status
   ${eligibleSales} and sale.id = $2`;
 
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

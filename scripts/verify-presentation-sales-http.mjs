@@ -71,7 +71,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261211100100_presentation_tender_minute.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -310,6 +310,18 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await saveMinute(owner,{...minute,salesMethod:'hogar'})).status,409);
   assert.equal((await detail()).sales_method,'presencial');
   assert.equal((await detail()).sales_minute_revision,1);
+  const tender={operationId:own.id,contactMethod:'whatsapp',revision:0};
+  assert.equal((await saveMinute(null,tender)).status,401);
+  assert.equal((await saveMinute(admin,tender)).status,403);
+  assert.equal((await saveMinute(other,tender)).status,404);
+  assert.equal((await saveMinute(owner,{...tender,contactMethod:'correo'})).status,400);
+  assert.equal((await saveMinute(owner,tender)).status,200);
+  assert.equal((await saveMinute(owner,{...tender,contactMethod:'otros'})).status,409);
+  const recovered = await detail();
+  assert.equal(recovered.tender_contact_method,'whatsapp');
+  assert.equal(recovered.tender_minute_revision,1);
+  assert.equal(recovered.sales_method,'presencial');
+  assert.equal(recovered.sales_minute_revision,1);
   console.log('Borrador: vínculo a Legajo, autorizaciones e idempotencia concurrente verificados.');
   const auditOperation = session => fetch(new URL('/api/operations',api), {
     method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+session.access_token},
@@ -406,12 +418,24 @@ async function openSelector(origin,session,id) {
     })()`);
     await evaluate("document.querySelector('form[aria-labelledby=sales-minute-title]').requestSubmit()");
     await waitFor("document.body.textContent.includes('Minuta guardada.')");
+    await waitFor("document.getElementById('tender-minute-title')?.textContent.includes('Minuta de Licitaciones')");
+    await evaluate(`(() => {
+      const select=document.getElementById('tender-minute-contact');
+      select.value='llamada';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    })()`);
+    await evaluate("document.querySelector('form[aria-labelledby=tender-minute-title]').requestSubmit()");
+    await waitFor("document.querySelector('form[aria-labelledby=tender-minute-title] [role=status]')?.textContent.includes('Minuta guardada.')");
     await command('Page.navigate',{url:origin+'/selector?reopened=1'});
     await waitFor("location.search==='?reopened=1' && !!document.querySelector('#root')");
     await mount();
     await waitFor("document.body.textContent.includes('Borrador vinculado a la cantada.')");
     await waitFor("document.getElementById('sales-minute-method')?.value==='hogar'");
     await waitFor("document.body.textContent.includes('Revisión guardada.')");
+    await waitFor("document.getElementById('tender-minute-contact')?.value==='llamada'");
+    await waitFor("document.querySelector('form[aria-labelledby=tender-minute-title] [role=status]')?.textContent.includes('Revisión guardada.')");
+    console.log('Licitaciones: guardado y reapertura del contacto en Chrome aislado.');
     const actionAfterReopen = await evaluate(draftButton + ' === undefined');
     assert.equal(actionAfterReopen.result?.result?.value,true);
     console.log('Selector React: error y reintento, doble clic y borrador recuperado en Chrome aislado.');

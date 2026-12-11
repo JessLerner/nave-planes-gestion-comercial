@@ -2,7 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { id: string; external_id: string; operation_date: string; brand: string };
-type Minute = { sales_method: string | null; sales_minute_revision: number };
+type Minute = {
+  sales_method?: string | null;
+  sales_minute_revision?: number | null;
+  tender_contact_method?: string | null;
+  tender_minute_revision?: number | null;
+};
+
+const minutes = {
+  sales: {
+    title: 'Minuta de Ventas', label: 'Forma de venta', field: 'salesMethod',
+    valueKey: 'sales_method', revisionKey: 'sales_minute_revision', inputId: 'sales-minute-method',
+    options: [['telefonica', 'Telefónica'], ['presencial', 'Presencial'], ['hogar', 'Hogar']],
+    missing: 'Quedan por revisar los datos comerciales y del titular, usado, bonificaciones y campos de la plantilla oficial.',
+  },
+  tender: {
+    title: 'Minuta de Licitaciones', label: 'Medio de contacto preferido', field: 'contactMethod',
+    valueKey: 'tender_contact_method', revisionKey: 'tender_minute_revision', inputId: 'tender-minute-contact',
+    options: [['whatsapp', 'WhatsApp'], ['llamada', 'Llamada telefónica'], ['otros', 'Otros']],
+    missing: 'Quedan por confirmar el número de solicitud, las condiciones de licitación, los ingresos y los garantes.',
+  },
+} as const;
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
@@ -36,9 +56,13 @@ const draftErrors: Record<number, string> = {
   409: 'El Legajo del vínculo existente requiere revisión.',
 };
 
-function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: string; initial: Minute }) {
+function MinuteDraft({ kind, sale, token, initial }: { kind: keyof typeof minutes; sale: Detail; token: string; initial: Minute }) {
+  const settings = minutes[kind];
+  const titleId = kind + '-minute-title';
   const [saved, setSaved] = useState(initial);
-  const [method, setMethod] = useState(initial.sales_method ?? '');
+  const savedMethod = saved[settings.valueKey] ?? '';
+  const savedRevision = saved[settings.revisionKey] ?? 0;
+  const [method, setMethod] = useState(initial[settings.valueKey] ?? '');
   const [feedback, setFeedback] = useState('');
   const [saving, setSaving] = useState(false);
   const [locked, setLocked] = useState(false);
@@ -47,7 +71,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || locked || !method || method === saved.sales_method) return;
+    if (inFlight.current || locked || !method || method === savedMethod) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -56,7 +80,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       const response = await fetch(endpoint, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: saved.sales_minute_revision }),
+        body: JSON.stringify({ operationId: sale.id, [settings.field]: method, revision: savedRevision }),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -79,29 +103,27 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
     }
   }
 
-  return <form method="post" action={endpoint} aria-labelledby="sales-minute-title" className="space-y-3 border-t border-slate-700 pt-3" onSubmit={save}>
-    <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
-    <dl className="grid gap-2 sm:grid-cols-2">
+  return <form method="post" action={endpoint} aria-labelledby={titleId} className="space-y-3 border-t border-slate-700 pt-3" onSubmit={save}>
+    <h4 id={titleId} className="font-semibold">{settings.title} · Borrador de revisión</h4>
+    {kind === 'sales' && <dl className="grid gap-2 sm:grid-cols-2">
       <div><dt>Fecha de la cantada</dt><dd>{sale.operation_date.slice(0, 10)}</dd></div>
       <div><dt>Cliente de la cantada</dt><dd>{sale.client_name}</dd></div>
       <div><dt>Marca</dt><dd>{sale.brand}</dd></div>
       <div><dt>Modelo</dt><dd>{sale.model ?? 'Pendiente de confirmar'}</dd></div>
-    </dl>
-    <label htmlFor="sales-minute-method" className="block">Forma de venta</label>
-    <select id="sales-minute-method" name="salesMethod" required disabled={saving || locked} value={method}
+    </dl>}
+    <label htmlFor={settings.inputId} className="block">{settings.label}</label>
+    <select id={settings.inputId} name={settings.field} required disabled={saving || locked} value={method}
       onChange={event => { setMethod(event.target.value); setFeedback(''); }}
       className="rounded border border-slate-600 bg-slate-900 p-2 text-white">
-      <option value="" disabled>Seleccioná la forma confirmada</option>
-      <option value="telefonica">Telefónica</option>
-      <option value="presencial">Presencial</option>
-      <option value="hogar">Hogar</option>
+      <option value="" disabled>Seleccioná una opción confirmada</option>
+      {settings.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select>
-    <p className="text-slate-300">Quedan por revisar los datos comerciales y del titular, usado, bonificaciones y campos de la plantilla oficial.</p>
-    <button type="submit" disabled={saving || locked || (saved.sales_method !== null && method === saved.sales_method)}
+    <p className="text-slate-300">{settings.missing}</p>
+    <button type="submit" disabled={saving || locked || (savedMethod !== '' && method === savedMethod)}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {saving ? 'Guardando minuta…' : 'Guardar minuta'}
     </button>
-    <p role="status">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
+    <p role="status">{feedback || (savedRevision > 0 ? 'Revisión guardada.' : '')}</p>
   </form>;
 }
 
@@ -110,6 +132,8 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
   const [minute, setMinute] = useState<Minute>({
     sales_method: sale.sales_method ?? null,
     sales_minute_revision: sale.sales_minute_revision ?? 0,
+    tender_contact_method: sale.tender_contact_method,
+    tender_minute_revision: sale.tender_minute_revision,
   });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -160,7 +184,10 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
       {status === 'unavailable' && !error && 'La cantada requiere un Legajo activo para crear el borrador.'}
       {error}
     </div>
-    {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} />}
+    {status === 'linked' && <>
+      <MinuteDraft kind="sales" sale={sale} token={token} initial={minute} />
+      <MinuteDraft kind="tender" sale={sale} token={token} initial={minute} />
+    </>}
   </div>;
 }
 

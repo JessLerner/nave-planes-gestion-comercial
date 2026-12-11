@@ -39,7 +39,11 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
   (select draft.sales_method from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_method,
   (select draft.sales_minute_revision from public.presentation_drafts draft
-    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision,
+  (select draft.tender_contact_method from public.presentation_drafts draft
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as tender_contact_method,
+  (select draft.tender_minute_revision from public.presentation_drafts draft
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as tender_minute_revision
   ${eligibleSales} and sale.id = $2`;
 
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -60,22 +64,27 @@ const linkDraft = `
     select id, staff_member_id, actor_id from candidate
     on conflict (operation_id) do update set operation_id = excluded.operation_id
       where existing.seller_staff_member_id = excluded.seller_staff_member_id
-    returning operation_id, seller_staff_member_id, created_at, sales_method, sales_minute_revision
+    returning operation_id, seller_staff_member_id, created_at, sales_method, sales_minute_revision, tender_contact_method, tender_minute_revision
   )
   select linked.*
   from candidate left join linked on linked.operation_id = candidate.id
 `;
 
-const updateMinute = `
+const minuteFields = {
+  salesMethod: { column: 'sales_method', revision: 'sales_minute_revision', options: ['telefonica', 'presencial', 'hogar'] },
+  contactMethod: { column: 'tender_contact_method', revision: 'tender_minute_revision', options: ['whatsapp', 'llamada', 'otros'] },
+};
+
+const updateMinute = (field: keyof typeof minuteFields) => `
   ${draftCandidate}, target as (
     select draft.operation_id from candidate
     join public.presentation_drafts draft on draft.operation_id = candidate.id
       and draft.seller_staff_member_id = candidate.staff_member_id
   ), saved as (
     update public.presentation_drafts draft
-    set sales_method = $3, sales_minute_revision = draft.sales_minute_revision + 1
-    from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
-    returning draft.sales_method, draft.sales_minute_revision
+    set ${minuteFields[field].column} = $3, ${minuteFields[field].revision} = draft.${minuteFields[field].revision} + 1
+    from target where draft.operation_id = target.operation_id and draft.${minuteFields[field].revision} = $4
+    returning draft.${minuteFields[field].column}, draft.${minuteFields[field].revision}
   )
   select saved.* from target left join saved on true
 `;
@@ -93,17 +102,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if ((linking || saving || id !== undefined) && (typeof id !== 'string' || !operationIdPattern.test(id))) {
     return res.status(400).json({ success: false });
   }
-  const { salesMethod, revision } = body;
+  const field = Object.hasOwn(body, 'contactMethod') ? 'contactMethod' : 'salesMethod';
+  const value = body[field];
+  const { revision } = body;
   if ((linking && Object.keys(body).length !== 1) || (saving && (
     Object.keys(body).length !== 3 ||
-    typeof salesMethod !== 'string' || !['telefonica', 'presencial', 'hogar'].includes(salesMethod) ||
+    typeof value !== 'string' || !minuteFields[field].options.includes(value) ||
     typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0 || revision > 2147483646
   ))) return res.status(400).json({ success: false });
   try {
     if (saving) {
-      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision]);
+      const { rows: [minute] } = await pool.query(updateMinute(field), [actor.id, id, value, revision]);
       if (!minute) return res.status(404).json({ success: false });
-      if (minute.sales_minute_revision === null) return res.status(409).json({ success: false });
+      if (minute[minuteFields[field].revision] === null) return res.status(409).json({ success: false });
       return res.status(200).json({ success: true, data: minute });
     }
     if (linking) {

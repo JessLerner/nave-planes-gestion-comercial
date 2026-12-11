@@ -378,6 +378,7 @@ globalThis.fetch=(input,init)=>{
     body:JSON.stringify(body)
   });
   const selection={operationId:own.id};
+  assert.equal((await detail()).cash_seller_name,null);
   assert.equal((await link(null,selection)).status,401);
   assert.equal((await link(admin,selection)).status,403);
   assert.equal((await link(other,selection)).status,404);
@@ -393,6 +394,8 @@ globalThis.fetch=(input,init)=>{
   assert.deepEqual(firstDraft,secondDraft);
   assert.equal(firstDraft.data.operation_id,own.id);
   assert.equal(firstDraft.data.seller_staff_member_id,sellerStaff);
+  assert.equal((await detail()).cash_seller_name,'Vendedor 0');
+  assert.equal((await get(other,own.id)).status,404);
   assert.deepEqual((await db.query('select operation_id,seller_staff_member_id,created_by from public.presentation_drafts')).rows,[
     {operation_id:own.id,seller_staff_member_id:sellerStaff,created_by:owner.user.id}
   ]);

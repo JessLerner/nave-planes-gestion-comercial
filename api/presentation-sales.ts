@@ -36,6 +36,11 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
       from public.presentation_drafts draft where draft.operation_id = sale.id
     ), 'available')
   end as draft_status,
+  (select nullif(trim(staff.full_name), '')
+    from public.presentation_drafts draft
+    join public.staff_members staff on staff.id = draft.seller_staff_member_id and staff.active
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id
+  ) as cash_seller_name,
   (select draft.sales_method from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_method,
   (select draft.sales_minute_revision from public.presentation_drafts draft

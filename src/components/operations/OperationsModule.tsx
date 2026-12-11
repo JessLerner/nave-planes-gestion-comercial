@@ -1,3 +1,4 @@
+import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
 import { SellerSourceReview } from './SellerSourceReview';
 import { PresentationSaleSelector } from './PresentationSaleSelector';
 import React, { useState } from 'react';
@@ -246,6 +247,8 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           )}
         </div>
       </div>
+
+      {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
 
       {view === 'presentations' ? (
         currentUser.role === 'supervisor' ? <PresentationSaleSelector key={currentUser.team_id} /> : <p>El selector está disponible para Supervisión.</p>

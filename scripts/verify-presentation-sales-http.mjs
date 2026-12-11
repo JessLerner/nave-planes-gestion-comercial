@@ -156,6 +156,7 @@ globalThis.fetch=(input,init)=>{
   await assertError(disabled,undefined,503,'ingestion_disabled');
   await assertError(disabled,{saleIds:[ids.own]},503,'ingestion_disabled');
   const edge=startEdge('edge',{...edgeEnv,NAVE_VENTAS_INGEST_ENABLED:'true'});
+  let gateway;
   if(isolated){
     const issuer=JSON.parse(Buffer.from(owner.access_token.split('.')[1],'base64url')).iss;
     const config={
@@ -169,7 +170,7 @@ globalThis.fetch=(input,init)=>{
     };
     const configFile=join(temp,'kong.json');
     writeFileSync(configFile,JSON.stringify(config));
-    const gateway=service('gateway','public.ecr.aws/supabase/kong:2.8.1',8000,{
+    gateway=service('gateway','public.ecr.aws/supabase/kong:2.8.1',8000,{
       KONG_DATABASE:'off',KONG_DECLARATIVE_CONFIG:'/test/kong.json',KONG_PLUGINS:'bundled'
     },[],['-v',temp+':/test:ro']);
     const url=gateway+'/functions/v1/sync-app-control-sales';
@@ -233,10 +234,40 @@ globalThis.fetch=(input,init)=>{
       : new Response('<!doctype html><meta charset="utf-8"><div id="root"></div>',{headers:{'Content-Type':'text/html'}})},
     bindings:{SUPABASE_URL:'http://auth.test',SUPABASE_ANON_KEY:'fixture'},
     outboundService:async req=>{
+      if(gateway && new URL(req.url).pathname==='/functions/v1/sync-app-control-sales'){
+        assert.equal(req.method,'POST');
+        assert.equal(req.headers.get('x-ingest-secret'),null);
+        assert.equal(await req.text(),'');
+        return fetch(gateway+'/functions/v1/sync-app-control-sales',{
+          method:'POST',headers:{Authorization:req.headers.get('authorization')}
+        });
+      }
       assert.equal(new URL(req.url).pathname,'/auth/v1/user');
       return fetch(auth+'/user',{headers:{Authorization:req.headers.get('authorization')}});
     }}));
   const api=new URL('/api/presentation-sales',await worker.ready);
+  if(gateway){
+    const path=new URL('/api/presentation-ingestion-diagnostic',api);
+    const check=(session,body)=>fetch(path,{method:'POST',headers:{
+      ...(session ? {Authorization:'Bearer '+session.access_token} : {}),
+      ...(body ? {'content-type':'application/json'} : {})
+    },body});
+    const count=async()=>(await db.query('select count(*) from public.source_sync_runs')).rows[0].count;
+    const before=await count();
+    assert.equal((await check(null)).status,401);
+    assert.equal((await check(other)).status,403);
+    await db.query("update public.profiles set role='admin' where id=$1",[owner.user.id]);
+    try {
+      assert.equal((await check(owner,'{}')).status,400);
+      const response=await check(owner);
+      assert.equal(response.status,503,await response.clone().text());
+      assert.deepEqual(await response.json(),{error:'ingestion_disabled'});
+    } finally {
+      await db.query("update public.profiles set role='supervisor' where id=$1",[owner.user.id]);
+    }
+    assert.equal(await count(),before);
+    console.log('Diagnóstico Worker → Kong → Edge: 401/403/400/503 y delta cero; POST vacío sin secreto.');
+  }
   const get=(session,id)=>fetch(api+(id?'?id='+id:''),{headers:session?{Authorization:'Bearer '+session.access_token}:{}});
   const persistedSale = async id => (await db.query(
     'select external_id, operation_date::text, seller_id, team_id from public.sales_operations where id=$1', [id]

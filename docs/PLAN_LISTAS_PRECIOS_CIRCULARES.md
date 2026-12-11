@@ -1,7 +1,7 @@
 # Plan de implementación: listas de precios y circulares
 
 **Estado:** en implementación  
-**Última actualización:** 31/10/2026
+**Última actualización:** 27/11/2026
 
 ## Objetivo
 
@@ -107,8 +107,8 @@ Adaptadores iniciales:
 - [x] Crear APIs/repositorios específicos de listas de precios; dejar de usar el estado genérico de `AppContext` para este módulo.
 - [x] Definir tipos TypeScript y DTOs de lectura por rol.
 - [x] Implementar funciones puras: sellado BA, conversión MG, validación de sobrepautas y agrupamiento de tramos.
-- [ ] Implementar carga de documentos y asociación de múltiples fuentes a una lista.
-- [ ] Implementar editor/revisión para Administración y Dirección.
+- [x] Implementar carga de documentos y asociación de múltiples fuentes a una lista.
+- [x] Implementar editor/revisión para Administración y Dirección.
 - [x] Implementar publicación a Gerencia.
 - [x] Implementar revisión de sobrepautas, copia del período anterior, aplicación masiva y edición por modelo para Gerencia.
 - [x] Implementar confirmación por estructura.
@@ -117,7 +117,7 @@ Adaptadores iniciales:
 - [x] Permitir edición posterior de importes oficiales por Administración/Dirección y aumentos posteriores de sobrepauta por Gerencia.
 - [x] Permitir retirar del circuito comercial listas erróneas o anteriores, preservando su historial administrativo.
 - [x] Separar las listas retiradas de la vista activa y permitir consultarlas en Historial de listas por mes/año.
-- [ ] Implementar carga asistida universal.
+- [x] Implementar carga asistida universal: circular(es) adjuntas y planilla de transcripción explícita, sin inferir importes.
 - [ ] Implementar adaptadores PDF iniciales.
 - [x] Incorporar OCR mecánico local para las circulares visuales de Stellantis.
 - [ ] Mapear y validar la plantilla Peugeot/Citroën sobre el texto OCR extraído.
@@ -128,7 +128,9 @@ Adaptadores iniciales:
 - [ ] Agregar pruebas de autorización, visibilidad y regresión por rol.
 - [ ] Validar con circulares reales y usuarios de prueba antes de despliegue.
 
-En curso: el parser Renault ya fue contrastado contra la planilla de septiembre de 2026 y recupera 10 planes con sus tramos. Falta conectarlo a la carga de archivos, revisión y creación del borrador.
+El parser Renault fue contrastado contra la planilla de septiembre de 2026 y recupera 10 planes con sus tramos. Su circuito crea borradores revisables; falta la validación funcional con una fuente vigente y usuarios de prueba.
+
+Actualización 27/11/2026: la carga asistida ya crea borradores para Peugeot, Citroën, Fiat, Jeep/RAM y Leapmotor con sus fuentes oficiales asociadas. La planilla exige valores y tramos completos, que siguen sujetos a revisión administrativa antes de publicar. No había circulares reales versionadas en el worktree para validar una plantilla específica o publicar una lista.
 
 ## Pendiente de validación con Administración
 
@@ -143,3 +145,39 @@ En curso: el parser Renault ya fue contrastado contra la planilla de septiembre 
 - Los importes de sellado y los tramos visibles coinciden con las circulares fuente.
 - Una lista puede componerse de varias circulares asociadas.
 - La exportación, impresión y pantalla muestran el mismo valor de cada tramo y suscripción.
+
+## Ensayo aislado de transición entre esquema y Worker
+
+Los archivos de Listas `20261128_052_secure_price_list_factory_values.sql` y
+`20261129_053_price_list_partial_updates.sql` se ejecutan en ese orden.
+La 053 de Legajos tiene un nombre distinto y REV-05 registra su versión aplicada
+como `20261130120446`. Los números 052 y 053 son ordinales de archivo. Las
+versiones generadas por el manifiesto sirven al bootstrap local. Antes del corte,
+cotejar el registro remoto en modo lectura y documentar los identificadores reales
+de la secuencia que se autorice. Mantener intacta la migración de Legajos.
+
+1. Preparar una base descartable con el esquema anterior y datos sintéticos:
+   una lista vigente, un borrador, tramos, sellado, Cuota 1 y confirmaciones.
+   Registrar los valores y estados iniciales y el SHA de cada Worker del ensayo.
+2. Ejecutar el Worker anterior contra ese esquema para obtener la referencia.
+   En el ensayo del corte, devolver 503 temporalmente para las rutas HTTP de
+   Listas y drenar las solicitudes en curso. Incluir las escrituras del importador
+   y verificar que las demás rutas no pierdan servicio. Confirmar que 052 mueve
+   Cuota 1 y elimina la columna que consulta el Worker anterior. Mantener las
+   rutas cerradas durante el cambio de esquema y de Worker.
+3. Ejecutar 052 y 053 en la copia. Verificar el traslado fila por fila de Cuota 1,
+   el estado de las listas y la ausencia de cambios en Legajos. Probar el Worker
+   candidato antes de reabrir, con sesiones de Administración, Gerencia y
+   Supervisión. Cubrir lectura, guardado de borrador parcial, publicación válida,
+   rechazo de tramos incompletos y alcance por estructura.
+4. Ensayar la recuperación con las rutas aún cerradas. Restaurar el esquema y
+   los datos iniciales en la copia descartable y verificar el Worker anterior.
+   La recuperación con el respaldo previo a 052 sólo es válida antes de admitir
+   nuevas escrituras. Volver al Worker anterior requiere un esquema compatible
+   con su consulta de Cuota 1. Si el problema permite corregir hacia adelante, comprobar de nuevo
+   las rutas protegidas y la integridad antes de reabrir.
+
+Criterio de salida del ensayo: evidencia de los dos estados compatibles, de la
+preservación de datos y del paso de recuperación. Coordinar la ventana y el
+mecanismo temporal de cierre con el responsable del Worker antes de solicitar
+autorización productiva.

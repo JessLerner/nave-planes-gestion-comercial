@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-02T04:20:00.689Z",
+  "generatedAt": "2026-12-01T01:56:40.845Z",
   "generator": "scripts/generate-local-supabase-migrations.mjs",
   "sourceOfTruth": "supabase/migrations",
   "purpose": "Bootstrap local only. Never use this derived tree with supabase link, db push, or remote environments.",
@@ -17,7 +17,7 @@
       "originalFile": "supabase/migrations/20261024_002_allow_unknown_roster_history.sql",
       "localFile": ".local-supabase/supabase/migrations/20261024000002_002_allow_unknown_roster_history.sql",
       "localVersion": "20261024000002",
-      "sha256": "7e75ef22e39c2f74ef4d4821d5b5b69342eda679063d0f17f9d7fbaef0a0526d",
+      "sha256": "2a623a9fc14d982bdd0c4f97f7cb8ec6741fa35be8644a4b15f7cc092949d125",
       "dependencies": [
         "001: teams, sellers"
       ]
@@ -27,7 +27,7 @@
       "originalFile": "supabase/migrations/20261024_003_scoring_landing_zone.sql",
       "localFile": ".local-supabase/supabase/migrations/20261024000003_003_scoring_landing_zone.sql",
       "localVersion": "20261024000003",
-      "sha256": "2ef8c9ab6f9d73de056336ee68b99c1f18a695968c55f5cc08f95d6fecb12b16",
+      "sha256": "5dfdcb39acba0d21be7f770aeda6942e6d950d7fbc78b5fc1374dc691e10c6eb",
       "dependencies": [
         "001: pgcrypto extension"
       ]
@@ -37,7 +37,7 @@
       "originalFile": "supabase/migrations/20261025_004_access_and_notifications.sql",
       "localFile": ".local-supabase/supabase/migrations/20261025000004_004_access_and_notifications.sql",
       "localVersion": "20261025000004",
-      "sha256": "57b8a6bb9d43ad571e89e86e615a898720083556416e2b0c69f88647fc7b3df8",
+      "sha256": "d3e3173d20ce4c72056294cae89c63120f70ff0361a3fbdc50d9125f49881bd5",
       "dependencies": [
         "001: profiles, teams, sellers, wage_advances, price_lists"
       ]
@@ -47,7 +47,7 @@
       "originalFile": "supabase/migrations/20261025_005_staff_directory.sql",
       "localFile": ".local-supabase/supabase/migrations/20261025000005_005_staff_directory.sql",
       "localVersion": "20261025000005",
-      "sha256": "9a15e1b0bce279aa88d24fdf4f5d5af7010eea9dee947d45b2441ca8d440d6fd",
+      "sha256": "5e02909f2be6027016b4f4002f2403945c2790d5dd1a0dfaf4cac590dd79a6e3",
       "dependencies": [
         "001: profiles, teams, sellers, app_role"
       ]
@@ -57,7 +57,7 @@
       "originalFile": "supabase/migrations/20261027_006_recruitment_and_private_documents.sql",
       "localFile": ".local-supabase/supabase/migrations/20261027000006_006_recruitment_and_private_documents.sql",
       "localVersion": "20261027000006",
-      "sha256": "8d16af3577141f4506a1e813b75184b08ec0eacce73ea7ffe055508ef1a0b61c",
+      "sha256": "14390893e9b19739c5c0b9ec1d8597751b6bea2bd8375c900cb81ad262281a74",
       "dependencies": [
         "001: profiles, teams",
         "005: staff_members"
@@ -68,7 +68,7 @@
       "originalFile": "supabase/migrations/20261027_007_fox_lead_snapshots.sql",
       "localFile": ".local-supabase/supabase/migrations/20261027000007_007_fox_lead_snapshots.sql",
       "localVersion": "20261027000007",
-      "sha256": "1a51e83f74367ee3a6bb141a2aa30b39e50137844c8da998baaeae1517007782",
+      "sha256": "219b4b7fef65199c495601ed731067871098a8ad2296b5a084f3f0412382bdd1",
       "dependencies": [
         "001: sellers, teams"
       ]
@@ -78,7 +78,7 @@
       "originalFile": "supabase/migrations/20261027_008_roster_management.sql",
       "localFile": ".local-supabase/supabase/migrations/20261027000008_008_roster_management.sql",
       "localVersion": "20261027000008",
-      "sha256": "2d8d79e487f184b41aed0f5bb4ab682d612261fad29c8904ff460e1cc19be08d",
+      "sha256": "bdfceb811d7b306184c219225ae59d0503633e4e3c777e2684872eed671a6b8b",
       "dependencies": [
         "001: auth.users",
         "005: staff_members"
@@ -89,7 +89,7 @@
       "originalFile": "supabase/migrations/20261027_009_expand_staff_roles.sql",
       "localFile": ".local-supabase/supabase/migrations/20261027000009_009_expand_staff_roles.sql",
       "localVersion": "20261027000009",
-      "sha256": "d6a8eada08ac2717abbdb6756f3424224fe52cc7e969271c2e5ae0fcf5f024d3",
+      "sha256": "99d02b7b5d20e4d218b6a4a8564ce59707d6e8061a981b498c80e8a4a0d63eee",
       "dependencies": [
         "005: staff_role"
       ]
@@ -99,7 +99,7 @@
       "originalFile": "supabase/migrations/20261027_010_staff_reporting_lines.sql",
       "localFile": ".local-supabase/supabase/migrations/20261027000010_010_staff_reporting_lines.sql",
       "localVersion": "20261027000010",
-      "sha256": "4647efc67ec12d0d5bb1d09c12f85dd23e9dd5884ac2300a3080f941479fd84d",
+      "sha256": "509914caeb329c2f1f7d7e7b60e82f79ccd51d3f46aec79392bc0b6a057ef717",
       "dependencies": [
         "005: staff_members"
       ]
@@ -109,7 +109,7 @@
       "originalFile": "supabase/migrations/20261030_011_team_operational_visibility.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000011_011_team_operational_visibility.sql",
       "localVersion": "20261030000011",
-      "sha256": "5740ce5ec3a4caa37e3ec6d897b97f1918bf6c2a21777acff2b48e5e09ceba0d",
+      "sha256": "77f9520b3b5304f9b6d3636bf704f8aa0f8162014b6b6927a6f5c6dbf90295b7",
       "dependencies": [
         "001: teams"
       ]
@@ -119,7 +119,7 @@
       "originalFile": "supabase/migrations/20261030_012_reset_roster_foundation.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000012_012_reset_roster_foundation.sql",
       "localVersion": "20261030000012",
-      "sha256": "774177d89733978573a016db420aa5737e17df74cd1d358b2779b9de8f93491b",
+      "sha256": "b101c32cfc894d9b3e9e93de5ff9db01e04192f75d7d9a6173c62a4574092df4",
       "dependencies": [
         "001/004/005/008: roster tables and current_app_role()"
       ]
@@ -129,7 +129,7 @@
       "originalFile": "supabase/migrations/20261030_013_resources_rebuild_foundation.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000013_013_resources_rebuild_foundation.sql",
       "localVersion": "20261030000013",
-      "sha256": "de10404dd98f052565da5d4413fc929f58d9beacd2f3ca6f0ae40f3c41d5e537",
+      "sha256": "466a7588561b61b5fb2a5e11151a5f55cdfd8d996fc24348e7c08f7d86955a61",
       "dependencies": [
         "001: teams, sellers",
         "005: staff_members"
@@ -140,7 +140,7 @@
       "originalFile": "supabase/migrations/20261030_014_resource_normalization_rules.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000014_014_resource_normalization_rules.sql",
       "localVersion": "20261030000014",
-      "sha256": "742801f50ca506117897aa77ce18385d6166413b0ed6415839e4c3ce6be0a4ca",
+      "sha256": "94935532c813f89e3d9ec523169447044b14ab9ccd6751d70daac91b92a0f619",
       "dependencies": [
         "013: hr_areas/hr_roles foundation"
       ]
@@ -150,7 +150,7 @@
       "originalFile": "supabase/migrations/20261030_015_effective_manager_hierarchy.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000015_015_effective_manager_hierarchy.sql",
       "localVersion": "20261030000015",
-      "sha256": "00745f0884dafb86a245f0cea444d10b41f4e5d2f1e618eb4515a12a8cce4d63",
+      "sha256": "56b48dc4e9ad141029bd74b0f497269c98b3da9c5e8f11d9650cf277f98373cc",
       "dependencies": [
         "013: staff role catalog and hierarchy columns"
       ]
@@ -160,7 +160,7 @@
       "originalFile": "supabase/migrations/20261030_016_hr_import_staging.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000016_016_hr_import_staging.sql",
       "localVersion": "20261030000016",
-      "sha256": "bc5a6104b2dca7922a3b171b233b18ac3ffa9526ce036aa0666084dc156c52c8",
+      "sha256": "58adaf62edee0a191460ea4885d08d5a06e358a9e1028ed0d0ad95e399133f32",
       "dependencies": [
         "013: hr_import_runs"
       ]
@@ -170,7 +170,7 @@
       "originalFile": "supabase/migrations/20261030_017_hr_import_operational_roster.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000017_017_hr_import_operational_roster.sql",
       "localVersion": "20261030000017",
-      "sha256": "47a21c395a02261bb08c5369aa9b6e2f6cfe7e62a8e491de392cbf9702210441",
+      "sha256": "337152378adadedc5f47ef6bca3a21401a2e639aa4a5e5f859d3df9ca911cfbc",
       "dependencies": [
         "013: hr_roles, teams, sellers"
       ]
@@ -180,7 +180,7 @@
       "originalFile": "supabase/migrations/20261030_018_hr_import_permissions.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000018_018_hr_import_permissions.sql",
       "localVersion": "20261030000018",
-      "sha256": "7d5874d2593e017a2b7d24c4df26f7fda020939bd26025ab8b75fd89152ffbc9",
+      "sha256": "6f5ee2a90bffb2636b170aed81b193aadb5be6ce7edbf7e4a10b492745c01e38",
       "dependencies": [
         "015: effective_manager_staff_id"
       ]
@@ -190,7 +190,7 @@
       "originalFile": "supabase/migrations/20261030_019_hr_role_import_mappings.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000019_019_hr_role_import_mappings.sql",
       "localVersion": "20261030000019",
-      "sha256": "f71a3662b92331c83eb2b26824a1c0ec5de4e3a3164afb052d63090c21300d19",
+      "sha256": "e9b3672c301c14cb28ead6842f89f43a4143cb93482d557c0724b363038f9cda",
       "dependencies": [
         "013/017: hr_roles and areas"
       ]
@@ -200,7 +200,7 @@
       "originalFile": "supabase/migrations/20261030_020_sales_operations_persistence.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000020_020_sales_operations_persistence.sql",
       "localVersion": "20261030000020",
-      "sha256": "190184eb06b4a62f1128ade417ace27fa0fbdde8497946dc5b5354ed0379ec2a",
+      "sha256": "abddaad71ceb52caa1493c5559155511a314c10478222ff221ba267b4eea590c",
       "dependencies": [
         "001: sales_operations"
       ]
@@ -210,7 +210,7 @@
       "originalFile": "supabase/migrations/20261030_021_wage_advance_review_notes.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000021_021_wage_advance_review_notes.sql",
       "localVersion": "20261030000021",
-      "sha256": "38354540ac5bcd25ef900aae743500a083049e755229d5e2a86950a42c3e55dc",
+      "sha256": "be3c34ad689b2e9f0807438e19ee8ce21722ebc7862a60396db49531dfc8da8b",
       "dependencies": [
         "001: wage_advances"
       ]
@@ -220,7 +220,7 @@
       "originalFile": "supabase/migrations/20261030_022_manual_schema_reconciliation.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000022_022_manual_schema_reconciliation.sql",
       "localVersion": "20261030000022",
-      "sha256": "1fa8273e477a04b22077178138989cef2e56a082bd2c8964671a06eb3742f1a8",
+      "sha256": "2a0a88d9e816b6c278bc9a141e5b105105aa8df4ee0b4ff684db72251aa22c1b",
       "dependencies": [
         "001/005/013/015/016/017/019: reconciliation of existing schema"
       ]
@@ -230,7 +230,7 @@
       "originalFile": "supabase/migrations/20261030_023_backfill_supervisor_teams.sql",
       "localFile": ".local-supabase/supabase/migrations/20261030000023_023_backfill_supervisor_teams.sql",
       "localVersion": "20261030000023",
-      "sha256": "2e5ec7b26c0db695a11bd89482c51f7f79949ecd23b3134c2004ffa881a99944",
+      "sha256": "6c5c8172f7e2d1a2f490f9eed46008a6b785ef0d337377eaa128c959e4a65aa1",
       "dependencies": [
         "013/015/017/022: derived supervisor teams"
       ]
@@ -240,7 +240,7 @@
       "originalFile": "supabase/migrations/20261031_024_staff_exit_history.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000024_024_staff_exit_history.sql",
       "localVersion": "20261031000024",
-      "sha256": "2cbb23f290e9efbb2aebcd65d2329158d69ed462e7c3e696347a145302e2b488",
+      "sha256": "b72c2293a4b5e81224358b63791b1bfc5f3b6e13c441da04ef89fc7a0f35bb98",
       "dependencies": [
         "005: staff_members"
       ]
@@ -250,7 +250,7 @@
       "originalFile": "supabase/migrations/20261031_025_preserve_manual_manager_override.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000025_025_preserve_manual_manager_override.sql",
       "localVersion": "20261031000025",
-      "sha256": "521c301c64db40a4ce2a0b6193a95c42e9582f94978d0879cb545c0a7ac307e6",
+      "sha256": "08fed6a8e1b78b131761592e4eea01d3ddcfb2ff2798c6f9065b8668581cd7ab",
       "dependencies": [
         "015: manager_assignment_source"
       ]
@@ -260,7 +260,7 @@
       "originalFile": "supabase/migrations/20261031_026_vendor_manager_inheritance.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000026_026_vendor_manager_inheritance.sql",
       "localVersion": "20261031000026",
-      "sha256": "fc1f006d2c41ccc581d5b19eea2094825ae93ebacfe262d1db98c6a99bd29be2",
+      "sha256": "16d29845e8f8e149b2f7c6ce6df426616c710b95eb0ca538aa3a2a437dbbfd28",
       "dependencies": [
         "025: manual override trigger"
       ]
@@ -270,7 +270,7 @@
       "originalFile": "supabase/migrations/20261031_027_fox_supervisor_context.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000027_027_fox_supervisor_context.sql",
       "localVersion": "20261031000027",
-      "sha256": "2e150543835f0b06a78143c84f1fb469c49fa6f87ae527fd344d06d3b107fa70",
+      "sha256": "cad6da174609dfe45d023eaa935324926aba6ff5867a91f1945153634db83c2b",
       "dependencies": [
         "007/013/023: Fox mappings and roster hierarchy"
       ]
@@ -280,7 +280,7 @@
       "originalFile": "supabase/migrations/20261031_028_fox_import_rpc.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000028_028_fox_import_rpc.sql",
       "localVersion": "20261031000028",
-      "sha256": "213a5d772e31fd024ea1ceb88b9296f7adbd971103eda854bac48f41e01fc1c0",
+      "sha256": "1991aa4079081f0c526fa9f0c9ca13ddcc90b8ecc22eeaa36a7515253b1a1848",
       "dependencies": [
         "007/027: Fox import tables and supervisor context"
       ]
@@ -290,7 +290,7 @@
       "originalFile": "supabase/migrations/20261031_029_fox_mapping_suggestions.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000029_029_fox_mapping_suggestions.sql",
       "localVersion": "20261031000029",
-      "sha256": "4be80019188e2bdb1f4f52c47ef0624599fd2b073bc458df4353bf36c2a6f385",
+      "sha256": "b0413fa9460a5c29089d9035e0bd102fd81919d66d3789031fab537cf6a5f70c",
       "dependencies": [
         "007/027: fox_user_mappings and staff_members"
       ]
@@ -300,7 +300,7 @@
       "originalFile": "supabase/migrations/20261031_030_reconcile_supervisor_team_projection.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000030_030_reconcile_supervisor_team_projection.sql",
       "localVersion": "20261031000030",
-      "sha256": "227e5cb48c2216af56a78eb1203f5966192e1cf37f71fdb6b35301f5d596fe9a",
+      "sha256": "76ad1ac42d2b8a785cc8522f0ff0f9cf099f6234177906b3ca52abbd9344d1a6",
       "dependencies": [
         "013/015/017/022/023: Legajos team projection"
       ]
@@ -310,7 +310,7 @@
       "originalFile": "supabase/migrations/20261031_031_rebuild_roster_projections_from_legajos.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000031_031_rebuild_roster_projections_from_legajos.sql",
       "localVersion": "20261031000031",
-      "sha256": "9d9692477e0c3488646beace9d17ecb58e2e8ff1b767958a73a9fcd9b0eb26d7",
+      "sha256": "ad2f11c0cd6faec89b5c33259d9da4205b8275bbf32da497023a29e16e1a5914",
       "dependencies": [
         "013/015/017/022/030: Legajos-derived projections"
       ]
@@ -320,7 +320,7 @@
       "originalFile": "supabase/migrations/20261031_032_legajos_atomic_roster_sync.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000032_032_legajos_atomic_roster_sync.sql",
       "localVersion": "20261031000032",
-      "sha256": "118da14130069264abcd18154d3dc20140c6a0eca4d6b9c69532f06c909c3914",
+      "sha256": "0a12166c0a767cb1e9b85da85440849b0c3920faeeab6b46c98733726f9df461",
       "dependencies": [
         "031: rebuild function; 025/026: manager inheritance"
       ]
@@ -330,7 +330,7 @@
       "originalFile": "supabase/migrations/20261031_033_price_lists_circulars.sql",
       "localFile": ".local-supabase/supabase/migrations/20261031000033_033_price_lists_circulars.sql",
       "localVersion": "20261031000033",
-      "sha256": "fbb49f47c2aa2458cee3130c4e12296cffc38a39b2bd7ea2f8465203a5f8bf5e",
+      "sha256": "2ddd7a9b1879ed4a0a7fc4b8036f6531ba7429c6ebb3f513cd815628c5fca8b1",
       "dependencies": [
         "001/004/013/015/022: profiles, roles and teams"
       ]
@@ -340,7 +340,7 @@
       "originalFile": "supabase/migrations/20261101_034_renault_upfront_stamp.sql",
       "localFile": ".local-supabase/supabase/migrations/20261101000034_034_renault_upfront_stamp.sql",
       "localVersion": "20261101000034",
-      "sha256": "c06d5241703782e4d5cb96aec3c442d75f6b72d9a97a68aa2fffbc0e14750d3f",
+      "sha256": "1691349e7e05610dbdff3a4f52aee6970a2a39abc7a424dfe60d9e434262d408",
       "dependencies": [
         "033: price_list_items"
       ]
@@ -350,7 +350,7 @@
       "originalFile": "supabase/migrations/20261101_035_backfill_renault_upfront_stamp.sql",
       "localFile": ".local-supabase/supabase/migrations/20261101000035_035_backfill_renault_upfront_stamp.sql",
       "localVersion": "20261101000035",
-      "sha256": "5ae629bbc66879fd5e1f319461e747f5b684769da41ababe9136d4957377d048",
+      "sha256": "66813d292a3ee2f7231ceb739da468d956ffa35c25a8bf78d07618db5b396da1",
       "dependencies": [
         "034: upfront_stamp_value"
       ]
@@ -360,9 +360,199 @@
       "originalFile": "supabase/migrations/20261101_036_require_complete_price_list_segments.sql",
       "localFile": ".local-supabase/supabase/migrations/20261101000036_036_require_complete_price_list_segments.sql",
       "localVersion": "20261101000036",
-      "sha256": "3ba6d4150eb63fc3d3ab734a301557796d04998d6d688bcfe74208ebea9baa39",
+      "sha256": "85f44ca17459e3c1b069b0d45837f896808708c0a478208c32b2ebcac482bbbe",
       "dependencies": [
         "033/034/035: price list publishing and segments"
+      ]
+    },
+    {
+      "order": 37,
+      "originalFile": "supabase/migrations/20261103_034_incorporation_requests_coaching.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261103000037_034_incorporation_requests_coaching.sql",
+      "localVersion": "20261103000037",
+      "sha256": "4b7bfd75ade181bf5748dfafad458d62e51800cd7041af986d6551c2e7001c80",
+      "dependencies": [
+        "032: Legajos roster projections; 006: private rrhh-legajos bucket"
+      ]
+    },
+    {
+      "order": 38,
+      "originalFile": "supabase/migrations/20261103_035_incorporation_access_hardening.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261103000038_035_incorporation_access_hardening.sql",
+      "localVersion": "20261103000038",
+      "sha256": "8abafe24c145b31c6499cb786fe5cb98e58d4ec51a9b120160da934fcc8309e1",
+      "dependencies": [
+        "034: incorporation requests and private documents"
+      ]
+    },
+    {
+      "order": 39,
+      "originalFile": "supabase/migrations/20261103_036_staff_departure_notices.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261103000039_036_staff_departure_notices.sql",
+      "localVersion": "20261103000039",
+      "sha256": "786f90caa5eab20b5b0b06a7250959aeec22f07a430546060b5caa77e381cb1a",
+      "dependencies": [
+        "024: staff exit history; 006: private rrhh-legajos bucket"
+      ]
+    },
+    {
+      "order": 40,
+      "originalFile": "supabase/migrations/20261103_037_incorporation_partial_drafts.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261103000040_037_incorporation_partial_drafts.sql",
+      "localVersion": "20261103000040",
+      "sha256": "1a982ccc9ccd145ee499c2d38c6a297dd88e00919bc44193a02cd542abd27d72",
+      "dependencies": [
+        "034/035: incorporation workflow and access"
+      ]
+    },
+    {
+      "order": 41,
+      "originalFile": "supabase/migrations/20261105_038_incorporation_private_drafts_and_hr_direct.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261105000041_038_incorporation_private_drafts_and_hr_direct.sql",
+      "localVersion": "20261105000041",
+      "sha256": "838d42229ce2a0481b94cb69d1f78a97e91cf8a013dbe96c7330c8113efe2e70",
+      "dependencies": [
+        "034/035/037: incorporation workflow, private storage and drafts"
+      ]
+    },
+    {
+      "order": 42,
+      "originalFile": "supabase/migrations/20261106_039_sprint5_production_reconciliation.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261106000042_039_sprint5_production_reconciliation.sql",
+      "localVersion": "20261106000042",
+      "sha256": "63a3b8edbe8f3892735b28d2c514b7c9374ef1f049e0c5b0f246533cc9f82db2",
+      "dependencies": [
+        "001 plus observed Legajos base: staff_members, profiles, hr_areas/hr_roles and current_app_role()"
+      ]
+    },
+    {
+      "order": 43,
+      "originalFile": "supabase/migrations/20261106_040_access_account_management.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261106000043_040_access_account_management.sql",
+      "localVersion": "20261106000043",
+      "sha256": "afe626de1d5b775c325e90b7c36c9378c58f093eb900c564f0e8bb9d34dc190d",
+      "dependencies": [
+        "001 plus observed Legajos/profile base and current_app_role(); adds the administrative account role and explicit capability grants"
+      ]
+    },
+    {
+      "order": 44,
+      "originalFile": "supabase/migrations/20261109_041_pending_access_invitation_audit.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261109000044_041_pending_access_invitation_audit.sql",
+      "localVersion": "20261109000044",
+      "sha256": "29d71cf0ec1c59874c377635e322fc36b10ca2ffb7d852f49b13b706a7ebd6f0",
+      "dependencies": [
+        "040: access_account_audit and account-management roles"
+      ]
+    },
+    {
+      "order": 45,
+      "originalFile": "supabase/migrations/20261110_042_organizational_access_context_self.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261110000045_042_organizational_access_context_self.sql",
+      "localVersion": "20261110000045",
+      "sha256": "0707d87b9ba840ebd08b5cf4486e4429a47afc41f830f604a67915a32f895581",
+      "dependencies": [
+        "032/040: Legajos authority, projections and explicit administrative capabilities"
+      ]
+    },
+    {
+      "order": 46,
+      "originalFile": "supabase/migrations/20261110_043_organizational_access_context_manager_scope.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261110000046_043_organizational_access_context_manager_scope.sql",
+      "localVersion": "20261110000046",
+      "sha256": "5adab6d9c94eefea220c6c39c751d61210e3108fa350703c1c4f709b2e2886a9",
+      "dependencies": [
+        "042: common organizational-access contract and its restricted owner/ACL"
+      ]
+    },
+    {
+      "order": 47,
+      "originalFile": "supabase/migrations/20261118_044_organizational_access_jwt_identity.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261118000047_044_organizational_access_jwt_identity.sql",
+      "localVersion": "20261118000047",
+      "sha256": "86b98d07ad2d27fccdc9a69e17e971468063523f7432eb510a6396c691adbbc5",
+      "dependencies": [
+        "042/043: organizational access context"
+      ]
+    },
+    {
+      "order": 48,
+      "originalFile": "supabase/migrations/20261119_047_account_roles.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000048_047_account_roles.sql",
+      "localVersion": "20261119000048",
+      "sha256": "14116e3d87d998d616fdcdede4632c80079da1fb8088f9f1dd9f8abafb42ff25",
+      "dependencies": [
+        "040/044: account management and JWT identity"
+      ]
+    },
+    {
+      "order": 49,
+      "originalFile": "supabase/migrations/20261119_048_platform_owner.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000049_048_platform_owner.sql",
+      "localVersion": "20261119000049",
+      "sha256": "50be0d0ca7d6d94f570348c57e2c7fe2145b221fdc2f4668895d966457480b0b",
+      "dependencies": [
+        "047: account roles"
+      ]
+    },
+    {
+      "order": 50,
+      "originalFile": "supabase/migrations/20261119_049_business_role_policies.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261119000050_049_business_role_policies.sql",
+      "localVersion": "20261119000050",
+      "sha256": "6a5b0fa3493d626ebdaa8691b0fc26a2626b5439554191bf9467c159597bf8b9",
+      "dependencies": [
+        "047/048: account roles and platform owner"
+      ]
+    },
+    {
+      "order": 51,
+      "originalFile": "supabase/migrations/20261122_050_incorporation_correction_audit.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261122000051_050_incorporation_correction_audit.sql",
+      "localVersion": "20261122000051",
+      "sha256": "c6bbe706bb86a02cb142ca3d5f4a33a74d5b45cab2616bc36388bdd34e395c97",
+      "dependencies": [
+        "037/038: incorporation drafts and access"
+      ]
+    },
+    {
+      "order": 52,
+      "originalFile": "supabase/migrations/20261123_051_roster_review_decisions.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261123000052_051_roster_review_decisions.sql",
+      "localVersion": "20261123000052",
+      "sha256": "e97d336e49e7efaefa4a3764029e71162cae40488a170ee7706f64272be60044",
+      "dependencies": [
+        "032/049: roster projection and business role policies"
+      ]
+    },
+    {
+      "order": 53,
+      "originalFile": "supabase/migrations/20261128_052_secure_price_list_factory_values.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261128000053_052_secure_price_list_factory_values.sql",
+      "localVersion": "20261128000053",
+      "sha256": "5b7b872da90884b26ae1c556ed5e00adcb8bccbc31926b9aac4af0a32d1a1ba6",
+      "dependencies": [
+        "033/036: price list versions, items, segments and confirmations"
+      ]
+    },
+    {
+      "order": 54,
+      "originalFile": "supabase/migrations/20261129_053_price_list_partial_updates.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261129000054_053_price_list_partial_updates.sql",
+      "localVersion": "20261129000054",
+      "sha256": "695ecc4230021518f082003c808294bd58a733ca224112e52005c8044cb7e14e",
+      "dependencies": [
+        "036: complete commercial segments; 052: restricted factory values and per-structure subscriptions"
+      ]
+    },
+    {
+      "order": 55,
+      "originalFile": "supabase/migrations/20261130_053_preserve_profiles_during_roster_batch.sql",
+      "localFile": ".local-supabase/supabase/migrations/20261130000055_053_preserve_profiles_during_roster_batch.sql",
+      "localVersion": "20261130000055",
+      "sha256": "096bea1bbce6f636cdd58ccc56cae4bd9c8d6d34d4b2b45c287acf96d19fa553",
+      "dependencies": [
+        "032: atomic Legajos projection"
       ]
     }
   ]

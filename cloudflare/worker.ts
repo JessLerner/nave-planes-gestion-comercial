@@ -22,6 +22,9 @@ type Environment = {
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   PUBLIC_APP_URL?: string;
+  SCORING_SHEETS_CONFIG?: string;
+  SCORING_GOOGLE_EMAIL?: string;
+  SCORING_GOOGLE_KEY?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -77,6 +80,9 @@ function configureLegacyEnvironment(environment: Environment) {
   }
   if (environment.SUPABASE_SERVICE_ROLE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = environment.SUPABASE_SERVICE_ROLE_KEY;
   if (environment.PUBLIC_APP_URL) process.env.PUBLIC_APP_URL = environment.PUBLIC_APP_URL;
+  process.env.SCORING_SHEETS_CONFIG = environment.SCORING_SHEETS_CONFIG ?? '';
+  process.env.SCORING_GOOGLE_EMAIL = environment.SCORING_GOOGLE_EMAIL ?? '';
+  process.env.SCORING_GOOGLE_KEY = environment.SCORING_GOOGLE_KEY ?? '';
 }
 
 async function bodyFor(request: Request) {

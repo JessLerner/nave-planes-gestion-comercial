@@ -10,6 +10,7 @@ const pool = databasePool(rawConnectionString);
 type Profile = { id: string; role: 'direccion' | 'admin' | 'gerente' | 'supervisor' | 'rrhh'; team_id: string | null; staff_member_id: string | null };
 
 const stringValue = (value: unknown, maximum = 240) => typeof value === 'string' && value.trim().length <= maximum ? value.trim() : '';
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const numericValue = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 const objectValue = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 
@@ -26,14 +27,6 @@ async function authenticatedUserId(request: Request) {
 async function profileFor(database: PoolClient, userId: string): Promise<Profile | null> {
   const result = await database.query<Profile>('select id, role, team_id, staff_member_id from public.profiles where id = $1 limit 1', [userId]);
   return result.rows[0] || null;
-}
-
-async function canAccessTeam(database: PoolClient, profile: Profile, teamId: string) {
-  if ((profile.role === 'admin' || profile.role === 'direccion') || profile.role === 'rrhh') return true;
-  if (profile.role === 'supervisor') return profile.team_id === teamId;
-  if (!profile.staff_member_id) return false;
-  const team = await database.query('select 1 from public.teams where id = $1 and manager_staff_id = $2 limit 1', [teamId, profile.staff_member_id]);
-  return Boolean(team.rowCount);
 }
 
 export default async function handler(request: Request, response: Response) {
@@ -56,25 +49,37 @@ export default async function handler(request: Request, response: Response) {
       const brand = stringValue(request.body?.brand, 80);
       const operationDate = stringValue(request.body?.operation_date, 10);
       const clientName = stringValue(request.body?.client_name, 240);
-      if (!sellerId || !teamId || !subscription || !brand || !clientName || !/^\d{4}-\d{2}-\d{2}$/.test(operationDate)) {
+      if (!uuid.test(sellerId) || !uuid.test(teamId) || !subscription || !brand || !clientName || !/^\d{4}-\d{2}-\d{2}$/.test(operationDate)) {
         return response.status(400).json({ success: false, message: 'La operación no contiene los datos obligatorios válidos.' });
       }
-      if (!(await canAccessTeam(database, profile, teamId))) return response.status(403).json({ success: false, message: 'No tenés permiso para registrar operaciones en este equipo.' });
-      const seller = await database.query('select 1 from public.sellers where id = $1 and team_id = $2 and active = true', [sellerId, teamId]);
-      if (!seller.rowCount) return response.status(400).json({ success: false, message: 'El vendedor no pertenece a ese equipo o no está activo.' });
+      const usedCarDetails = objectValue(request.body?.used_car_details);
       const created = await database.query(`
         insert into public.sales_operations (
           operation_date, client_name, client_dni, client_phone, subscription_number, brand, model, plan_type,
           cuota_1_value, total_collected, factory_account, used_car_flag, used_car_details, seller_id, team_id, lead_source
-        ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
+        )
+        select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,s.id,t.id,$16
+        from public.sellers s
+        join public.staff_members staff on staff.id = s.staff_member_id and staff.active
+        join public.teams t on t.id = s.team_id and t.active and t.is_sales_team
+        join public.profiles actor on actor.id = $17
+        where s.id = $14 and t.id = $15 and s.active and (
+          actor.role::text in ('admin', 'direccion', 'rrhh')
+          or (actor.role = 'supervisor' and actor.team_id = t.id and actor.staff_member_id = t.supervisor_staff_id)
+          or (actor.role = 'gerente' and actor.staff_member_id = t.manager_staff_id)
+        )
+        for share of s, staff, t, actor
         returning id, operation_date, subscription_number, brand, model, plan_type, cuota_1_value, total_collected,
           factory_account, used_car_flag, used_car_details, seller_id, team_id, lead_source, status, scoring_status, scoring_notes, audited_at
       `, [
         operationDate, clientName, stringValue(request.body?.client_dni, 40) || null, stringValue(request.body?.client_phone, 80) || null,
         subscription, brand, stringValue(request.body?.model) || null, stringValue(request.body?.plan_type, 40) || null,
         numericValue(request.body?.cuota_1_value), numericValue(request.body?.total_collected), stringValue(request.body?.factory_account) || null,
-        request.body?.used_car_flag === true, JSON.stringify(objectValue(request.body?.used_car_details)), sellerId, teamId, stringValue(request.body?.lead_source, 120) || null,
+        request.body?.used_car_flag === true, usedCarDetails ? JSON.stringify(usedCarDetails) : null, sellerId, teamId, stringValue(request.body?.lead_source, 120) || null, userId,
       ]);
+      if (!created.rowCount) return response.status(403).json({
+        success: false, message: 'El vendedor no pertenece a un equipo comercial autorizado para tu cuenta.',
+      });
       return response.status(201).json({ success: true, operation: created.rows[0] });
     }
 
@@ -100,7 +105,7 @@ export default async function handler(request: Request, response: Response) {
       `, [operationId, status, notes]);
       if (!updated.rowCount) throw new Error('No existe la operación indicada.');
       await database.query(`insert into public.scoring_records (operation_id, subscription_number, status, call_notes, rejection_reasons, audited_at, source_row)
-        select id, subscription_number, $2::public.scoring_status, $3, $4::jsonb, now(), jsonb_build_object('source', 'nave-planes-web', 'audited_by', $5)
+        select id, subscription_number, $2::public.scoring_status, $3, $4::jsonb, now(), jsonb_build_object('source', 'nave-planes-web', 'audited_by', $5::text)
         from public.sales_operations where id = $1`, [operationId, status, notes, JSON.stringify(reasons), userId]);
       await database.query('commit');
       return response.status(200).json({ success: true, operation: updated.rows[0] });
@@ -109,8 +114,11 @@ export default async function handler(request: Request, response: Response) {
     return response.status(400).json({ success: false, message: 'Acción operativa no reconocida.' });
   } catch (error) {
     await database.query('rollback').catch(() => undefined);
-    console.error('Operations mutation failed', error);
-    return response.status(400).json({ success: false, message: error instanceof Error ? error.message : 'No se pudo guardar la operación.' });
+    if ((error as { code?: string }).code === '23505') {
+      return response.status(400).json({ success: false, message: 'La operación ya existe con ese número de suscripción.' });
+    }
+    console.error('Operations mutation failed', (error as { code?: string }).code);
+    return response.status(400).json({ success: false, message: 'No se pudo guardar la operación.' });
   } finally {
     database.release();
   }

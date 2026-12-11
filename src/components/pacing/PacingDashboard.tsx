@@ -168,9 +168,6 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
               </select>
             </label>
           )}
-          <button type="button" className={field} onClick={() => {
-            setMonth('');
-          }}>Mes actual</button>
           <button type="button" className={field} onClick={() => setRefresh(value => value + 1)}>Actualizar</button>
         </div>
       </div>

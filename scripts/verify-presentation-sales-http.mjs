@@ -12,13 +12,14 @@ import {Miniflare,Log,LogLevel,convertV4MiniflareOptions} from 'miniflare';
 import pg from 'pg';
 
 const tag='rev17_'+randomUUID().replaceAll('-','');
-const postgres='supabase_db_naveplan_local_bootstrap';
-const network='supabase_network_naveplan_local_bootstrap';
+const isolated=process.argv.includes('--isolated-gateway');
+const postgres=isolated ? tag+'-pg' : 'supabase_db_naveplan_local_bootstrap';
+const network=isolated ? tag : 'supabase_network_naveplan_local_bootstrap';
 const secret=randomBytes(36).toString('hex');
 const docker=(...args)=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 const temp=mkdtempSync(join(tmpdir(),'nave-rev17-'));
 const containers=[];
-let db,worker,producer,created=false;
+let db,worker,producer,created=false,networkCreated=false;
 const read=(file)=>readFileSync(file,'utf8');
 function ddl(file,table){
   const match=read('supabase/migrations/'+file).match(new RegExp('create table (?:if not exists )?public\\.'+table+' \\(.*?\\n\\);','s'));
@@ -36,23 +37,32 @@ async function ready(url){
   for(let i=0;i<80;i++){try{if((await fetch(url)).ok)return;}catch{}await pause(250);}
   throw Error('Servicio local no disponible: '+url);
 }
-function serviceToken(){
+function serviceToken(role='service_role'){
   const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url');
-  const data=encode({alg:'HS256',typ:'JWT'})+'.'+encode({role:'service_role',exp:Math.floor(Date.now()/1000)+3000});
+  const data=encode({alg:'HS256',typ:'JWT'})+'.'+encode({role,exp:Math.floor(Date.now()/1000)+3000});
   return data+'.'+createHmac('sha256',secret).update(data).digest('base64url');
 }
 const ids={own:randomUUID(),other:randomUUID(),bad:randomUUID(),error:randomUUID()};
 try {
-  assert.equal(docker('port',postgres,'5432'),'127.0.0.1:54322');
+  if(isolated){
+    docker('network','create',network);networkCreated=true;
+    service('pg','postgres:17.12-alpine',5432,{POSTGRES_PASSWORD:secret});
+    for(let i=0;i<60;i++){
+      try {docker('exec',postgres,'pg_isready','-h','127.0.0.1','-U','postgres');break;} catch {await pause(250);}
+    }
+    docker('exec',postgres,'psql','-U','postgres','-v','ON_ERROR_STOP=1','-c','create role anon; create role authenticated; create role service_role bypassrls;');
+  }
+  const dbAddress=docker('port',postgres,'5432');
+  assert.match(dbAddress,isolated ? /^127\.0\.0\.1:\d+$/ : /^127\.0\.0\.1:54322$/);
   docker('exec',postgres,'createdb','-U','postgres','-T','template0',tag);created=true;
-  const pass=encodeURIComponent(docker('exec',postgres,'printenv','POSTGRES_PASSWORD'));
+  const pass=encodeURIComponent(isolated ? secret : docker('exec',postgres,'printenv','POSTGRES_PASSWORD'));
   const uri=host=>'postgres://postgres:'+pass+'@'+host+'/'+tag;
-  db=new pg.Client({connectionString:uri('127.0.0.1:54322')});await db.connect();
+  db=new pg.Client({connectionString:uri(dbAddress)});await db.connect();
   await db.query("create schema auth; create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$");
   const auth=service('auth','public.ecr.aws/supabase/gotrue:v2.197.0',9999,{
     GOTRUE_API_HOST:'0.0.0.0',PORT:'9999',API_EXTERNAL_URL:'http://localhost:9999',
     GOTRUE_SITE_URL:'http://localhost',GOTRUE_DB_DRIVER:'postgres',GOTRUE_DB_DATABASE_URL:uri(postgres)+ '?search_path=auth',
-    GOTRUE_JWT_SECRET:secret,GOTRUE_JWT_AUD:'authenticated',GOTRUE_EXTERNAL_EMAIL_ENABLED:'true',GOTRUE_MAILER_AUTOCONFIRM:'true'
+    GOTRUE_JWT_SECRET:secret,GOTRUE_JWT_AUD:'authenticated',GOTRUE_JWT_ISSUER:'http://gateway.test/auth/v1',GOTRUE_JWT_DEFAULT_GROUP_NAME:'authenticated',GOTRUE_EXTERNAL_EMAIL_ENABLED:'true',GOTRUE_MAILER_AUTOCONFIRM:'true'
   });
   await ready(auth+'/health');
   async function login(name){
@@ -110,6 +120,11 @@ try {
 globalThis.fetch=(input,init)=>{
   const u=String(input instanceof Request?input.url:input);
   if(u===${JSON.stringify(fixture)})return nativeFetch('http://host.docker.internal:${producer.address().port}',init);
+  const authPrefix='http://gateway.test/auth/v1/';
+  if(u.startsWith(authPrefix)){
+    const target='http://${tag}-auth:9999/'+u.slice(authPrefix.length);
+    return nativeFetch(input instanceof Request ? new Request(target,input) : target,init);
+  }
   const prefix='http://gateway.test/rest/v1/';
   if(u.startsWith(prefix))return nativeFetch('http://${tag}-rest:3000/'+u.slice(prefix.length),init);
   throw Error('Destino fuera de la prueba');
@@ -118,13 +133,15 @@ globalThis.fetch=(input,init)=>{
     plugins:[{name:'local-sdk',setup(b){b.onResolve({filter:/^https:\/\/esm\.sh\//},()=>({path:import.meta.resolve('@supabase/supabase-js').startsWith('file:') ? fileURLToPath(import.meta.resolve('@supabase/supabase-js')) : ''}));}}],banner:{js:prelude},outfile:join(temp,'index.ts')});
   const edgeEnv={
     INGEST_SHARED_SECRET:secret,NAVE_VENTAS_EXPORT_TOKEN:secret,APP_CONTROL_VENTAS_URL:fixture,
-    SUPABASE_URL:'http://gateway.test',SUPABASE_SERVICE_ROLE_KEY:serviceToken()
+    SUPABASE_URL:'http://gateway.test',SUPABASE_ANON_KEY:serviceToken('anon'),SUPABASE_SERVICE_ROLE_KEY:serviceToken(),
+    NAVE_VENTAS_INGEST_OPERATOR_ID:owner.user.id
   };
   const startEdge=(label,env)=>service(label,'public.ecr.aws/supabase/edge-runtime:v1.77.9',9000,env,
     ['start','--main-service','/test'],['-v',temp+':/test:ro']);
-  const post=async (url,body)=>{
+  const post=async (url,body,session=owner,sendSecret=true)=>{
     for(let i=0;i<60;i++){
-      try{return await fetch(url,{method:'POST',headers:{'x-ingest-secret':secret,
+      try{return await fetch(url,{method:'POST',headers:{...(sendSecret?{'x-ingest-secret':secret}:{}),
+        ...(session?{Authorization:'Bearer '+session.access_token}:{}),
         ...(body===undefined?{}:{'content-type':'application/json'})},body:JSON.stringify(body)});}
       catch{await pause(200);}
     }
@@ -139,6 +156,39 @@ globalThis.fetch=(input,init)=>{
   await assertError(disabled,undefined,503,'ingestion_disabled');
   await assertError(disabled,{saleIds:[ids.own]},503,'ingestion_disabled');
   const edge=startEdge('edge',{...edgeEnv,NAVE_VENTAS_INGEST_ENABLED:'true'});
+  if(isolated){
+    const issuer=JSON.parse(Buffer.from(owner.access_token.split('.')[1],'base64url')).iss;
+    const config={
+      _format_version:'2.1',
+      consumers:[{username:'fixture-auth',jwt_secrets:[{key:issuer,secret,algorithm:'HS256'}]}],
+      services:[
+        {name:'off',url:'http://'+tag+'-edge-off:9000',routes:[{paths:['/functions/v1/sync-app-control-sales']}]},
+        {name:'on',url:'http://'+tag+'-edge:9000',routes:[{paths:['/fixture-enabled']}]}
+      ],
+      plugins:[{name:'jwt',config:{key_claim_name:'iss',claims_to_verify:['exp']}}]
+    };
+    const configFile=join(temp,'kong.json');
+    writeFileSync(configFile,JSON.stringify(config));
+    const gateway=service('gateway','public.ecr.aws/supabase/kong:2.8.1',8000,{
+      KONG_DATABASE:'off',KONG_DECLARATIVE_CONFIG:'/test/kong.json',KONG_PLUGINS:'bundled'
+    },[],['-v',temp+':/test:ro']);
+    const url=gateway+'/functions/v1/sync-app-control-sales';
+    const anonymous=await post(url,undefined,null,false);
+    assert.equal(anonymous.status,401);
+    assert.match(anonymous.headers.get('server')??'',/kong/i);
+    const forbidden=await post(url,undefined,other,false);
+    assert.equal(forbidden.status,403,await forbidden.clone().text());
+    assert.deepEqual(await forbidden.json(),{error:'forbidden'});
+    const off=await post(url,undefined,owner,false);
+    assert.equal(off.status,503);
+    assert.deepEqual(await off.json(),{error:'ingestion_disabled'});
+    const noSecret=await post(gateway+'/fixture-enabled',undefined,owner,false);
+    assert.equal(noSecret.status,401);
+    assert.deepEqual(await noSecret.json(),{error:'unauthorized'});
+    assert.equal(n,0);
+    assert.equal((await db.query('select count(*) from public.source_sync_runs')).rows[0].count,'0');
+    console.log('Kong + Supabase Auth + Edge: 401 anónimo, 403 ajeno, 503 operador sin secreto, 401 habilitada sin secreto, cero corridas y consultas.');
+  }
   await assertError(edge,undefined,400,'invalid_sale_batch');
   await assertError(edge,{},400,'invalid_sale_batch');
   await assertError(edge,{saleIds:[ids.own,ids.own.toUpperCase()]},400,'invalid_sale_batch');
@@ -177,7 +227,7 @@ globalThis.fetch=(input,init)=>{
   });
   worker=new Miniflare(convertV4MiniflareOptions({modules:true,script:requires+workerBundle.outputFiles[0].text,host:'127.0.0.1',port:0,
     compatibilityDate:'2026-10-31',compatibilityFlags:['nodejs_compat','nodejs_compat_populate_process_env'],
-    log:new Log(LogLevel.ERROR),hyperdrives:{HYPERDRIVE:uri('127.0.0.1:54322')},
+    log:new Log(LogLevel.ERROR),hyperdrives:{HYPERDRIVE:uri(dbAddress)},
     serviceBindings:{ASSETS:req=>new URL(req.url).pathname==='/selector.js'
       ? new Response(view.outputFiles[0].text,{headers:{'Content-Type':'application/javascript'}})
       : new Response('<!doctype html><meta charset="utf-8"><div id="root"></div>',{headers:{'Content-Type':'text/html'}})},
@@ -287,9 +337,10 @@ globalThis.fetch=(input,init)=>{
 } finally {
   producer?.close();
   await worker?.dispose().catch(() => undefined);
+  if(created && !isolated)docker('exec',postgres,'dropdb','--force','-U','postgres',tag);
   for(const c of containers.reverse())docker('rm','-f',c);
+  if(networkCreated)docker('network','rm',network);
   await db?.end();
-  if(created)docker('exec',postgres,'dropdb','--force','-U','postgres',tag);
   assert.equal(dirname(resolve(temp)),resolve(tmpdir()));
   rmSync(temp,{recursive:true,force:true,maxRetries:10,retryDelay:250});
 }

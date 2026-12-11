@@ -3,11 +3,23 @@ import { parseSaleIds, prepare, readExport, selectSaleBatch, source } from './ex
 
 Deno.serve(async request => {
   if (request.method !== 'POST') return Response.json({error:'method_not_allowed'}, {status:405});
-  const secret = Deno.env.get('INGEST_SHARED_SECRET');
-  if (!secret || request.headers.get('x-ingest-secret') !== secret) return Response.json({error:'unauthorized'}, {status:401});
+  const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+  if (!bearer) return Response.json({error:'unauthorized'}, {status:401});
+  const operatorId = Deno.env.get('NAVE_VENTAS_INGEST_OPERATOR_ID');
+  const dbUrl = Deno.env.get('SUPABASE_URL');
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  if (!operatorId || !dbUrl || !anonKey) return Response.json({error:'operator_auth_unavailable'}, {status:503});
+  const auth = createClient(dbUrl, anonKey, {auth:{persistSession:false, autoRefreshToken:false}});
+  const {data:{user},error:authError} = await auth.auth.getUser(bearer);
+  if (authError || !user) return Response.json({error:'unauthorized'}, {status:401});
+  if (user.id !== operatorId || user.role !== 'authenticated' || user.is_anonymous) {
+    return Response.json({error:'forbidden'}, {status:403});
+  }
   if (Deno.env.get('NAVE_VENTAS_INGEST_ENABLED') !== 'true') {
     return Response.json({error:'ingestion_disabled'}, {status:503});
   }
+  const secret = Deno.env.get('INGEST_SHARED_SECRET');
+  if (!secret || request.headers.get('x-ingest-secret') !== secret) return Response.json({error:'unauthorized'}, {status:401});
   let saleIds: ReadonlySet<string>;
   try {
     const scope = await request.json();
@@ -19,7 +31,6 @@ Deno.serve(async request => {
   }
   const endpoint = Deno.env.get('APP_CONTROL_VENTAS_URL');
   const token = Deno.env.get('NAVE_VENTAS_EXPORT_TOKEN');
-  const dbUrl = Deno.env.get('SUPABASE_URL');
   const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!endpoint || !token || !dbUrl || !key) return Response.json({error:'missing_configuration'}, {status:503});
   const db = createClient(dbUrl,key);

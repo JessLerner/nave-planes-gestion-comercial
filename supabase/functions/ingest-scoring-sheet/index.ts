@@ -67,6 +67,11 @@ Deno.serve(async (request) => {
     return Response.json({ success: true, brand: prepared.batch.brand, runId: data.runId, stored: data.stored, replayed: data.replayed });
   }
 
+  // Candidate cutover barrier: refuse legacy requests before creating a run.
+  if (Deno.env.get('SCORING_REQUIRE_ATOMIC') === 'true') {
+    return Response.json({ error: 'Legacy scoring ingestion is unavailable' }, { status: 410 });
+  }
+
   const rawBrand = normalizeText(body.brand);
   const brand = canonicalBrand(body.brand);
   if (!rawBrand || rawBrand.length > 80 || !Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 5_000) {

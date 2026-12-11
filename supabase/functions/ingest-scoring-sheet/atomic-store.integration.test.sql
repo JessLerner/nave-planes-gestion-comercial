@@ -19,6 +19,11 @@ begin
     or not has_function_privilege('service_role', 'public.commit_scoring_batch_candidate(text,text,jsonb)', 'EXECUTE') then
     raise exception 'unexpected RPC permissions';
   end if;
+  if has_table_privilege('service_role', 'public.scoring_source_rows', 'INSERT')
+    or has_table_privilege('service_role', 'public.scoring_source_rows', 'UPDATE')
+    or has_table_privilege('service_role', 'public.scoring_source_rows', 'DELETE') then
+    raise exception 'legacy role can still directly write snapshots';
+  end if;
 
   first_result := public.commit_scoring_batch_candidate('synthetic-request-1', 'fiat', pg_temp.synthetic_record('PENDIENTE'));
   replay_result := public.commit_scoring_batch_candidate('synthetic-request-1', 'fiat', pg_temp.synthetic_record('PENDIENTE'));

@@ -22,6 +22,11 @@ create table scoring_private.row_history (
 );
 revoke all on all tables in schema scoring_private from public, anon, authenticated;
 
+-- CANDIDATE CUTOVER: el escritor heredado service_role no puede alterar el
+-- espejo directamente. Verificar consumidores y poner la barrera del handler
+-- antes de aplicar; service_role conserva ejecución de la función controlada.
+revoke insert, update, delete on table public.scoring_source_rows from public, anon, authenticated, service_role;
+
 -- Entry point reservado a service_role. Las verificaciones se repiten en la
 -- frontera de base; no confiar solamente en el validador del productor.
 create function public.commit_scoring_batch_candidate(p_request_id text, p_brand text, p_records jsonb)

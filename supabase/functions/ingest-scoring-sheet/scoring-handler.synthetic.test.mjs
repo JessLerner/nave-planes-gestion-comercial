@@ -9,7 +9,7 @@ import * as atomic from './atomic-batch.ts';
 
 // Execute the actual handler with synthetic in-memory dependencies. This does
 // not emulate PostgreSQL transactions, constraints, locking, RLS, or deployment.
-function harness({ atomicEnabled = false, rpcError = null, replaySimulation = false } = {}) {
+function harness({ atomicEnabled = false, requireAtomic = false, rpcError = null, replaySimulation = false } = {}) {
   const runs = [];
   const rows = new Map();
   const rpcCalls = [];
@@ -58,7 +58,7 @@ function harness({ atomicEnabled = false, rpcError = null, replaySimulation = fa
   let handle;
   vm.runInNewContext(js, {
     ...scoring, ...atomic, Response, createClient: () => database,
-    Deno: { env: { get: (name) => ({ INGEST_SHARED_SECRET: 'synthetic-secret', SUPABASE_URL: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic', SCORING_ATOMIC_ENABLED: atomicEnabled ? 'true' : undefined })[name] }, serve: (fn) => { handle = fn; } },
+    Deno: { env: { get: (name) => ({ INGEST_SHARED_SECRET: 'synthetic-secret', SUPABASE_URL: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic', SCORING_ATOMIC_ENABLED: atomicEnabled ? 'true' : undefined, SCORING_REQUIRE_ATOMIC: requireAtomic ? 'true' : undefined })[name] }, serve: (fn) => { handle = fn; } },
   });
   return {
     runs, rows, rpcCalls, committed, failNextUpsert: () => { failNextUpsert = true; },
@@ -87,6 +87,15 @@ test('candidate atomic mode defaults to unavailable and does not write', async (
   assert.equal((await h.send(atomicRequest())).status, 503);
   assert.equal(h.rpcCalls.length, 0);
   assert.equal(h.runs.length, 0);
+});
+
+test('candidate cutover refuses legacy before creating any run', async () => {
+  const h = harness({ requireAtomic: true });
+  const response = await h.send({ brand: 'Fiat', rows: [{ SX: 'synthetic-1' }] });
+  assert.equal(response.status, 410);
+  assert.equal(h.runs.length, 0);
+  assert.equal(h.rows.size, 0);
+  assert.equal(h.rpcCalls.length, 0);
 });
 
 test('candidate atomic mode sends the full validated batch to one RPC', async () => {

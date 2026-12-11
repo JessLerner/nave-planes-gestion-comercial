@@ -2,19 +2,28 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import { stripTypeScriptTypes } from 'node:module';
 import * as scoring from './scoring-utils.ts';
 import * as atomic from './atomic-batch.ts';
 
 // Execute the actual handler with synthetic in-memory dependencies. This does
 // not emulate PostgreSQL transactions, constraints, locking, RLS, or deployment.
-function harness({ atomicEnabled = false, rpcError = null } = {}) {
+function harness({ atomicEnabled = false, rpcError = null, replaySimulation = false } = {}) {
   const runs = [];
   const rows = new Map();
   const rpcCalls = [];
+  const committed = new Map();
   let failNextUpsert = false;
   const database = { async rpc(name, args) {
     rpcCalls.push({ name, args });
+    if (replaySimulation) {
+      const signature = JSON.stringify({ brand: args.p_brand, rows: args.p_records });
+      const previous = committed.get(args.p_request_id);
+      if (previous && previous !== signature) return { data: null, error: { code: '22023' } };
+      committed.set(args.p_request_id, signature);
+      return { data: { runId: 'synthetic-run', stored: args.p_records.length, replayed: Boolean(previous) }, error: null };
+    }
     return rpcError ? { data: null, error: rpcError } : { data: { runId: 'synthetic-run', stored: args.p_records.length, replayed: false }, error: null };
   }, from(table) {
     if (table === 'source_sync_runs') return { insert(payload) {
@@ -52,7 +61,7 @@ function harness({ atomicEnabled = false, rpcError = null } = {}) {
     Deno: { env: { get: (name) => ({ INGEST_SHARED_SECRET: 'synthetic-secret', SUPABASE_URL: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic', SCORING_ATOMIC_ENABLED: atomicEnabled ? 'true' : undefined })[name] }, serve: (fn) => { handle = fn; } },
   });
   return {
-    runs, rows, rpcCalls, failNextUpsert: () => { failNextUpsert = true; },
+    runs, rows, rpcCalls, committed, failNextUpsert: () => { failNextUpsert = true; },
     send: (data) => handle(new Request('https://example.invalid/scoring', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ingest-secret': 'synthetic-secret' }, body: JSON.stringify(data) })),
   };
 }
@@ -102,6 +111,34 @@ test('candidate rejects duplicates before RPC and never falls back on conflicts'
   assert.equal(response.status, 409);
   assert.equal((await response.text()).includes('synthetic private detail'), false);
   assert.equal(conflict.runs.length, 0);
+});
+
+test('producer to handler retries an uncertain response with the same request ID', async () => {
+  const properties = new Map();
+  let created = 0;
+  const producer = vm.createContext({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (key) => properties.get(key), setProperty: (key, value) => properties.set(key, value) }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (_algorithm, value) => createHash('sha256').update(value).digest(),
+      base64EncodeWebSafe: (value) => value.toString('base64url'), getUuid: () => `synthetic-${++created}`,
+    },
+  });
+  vm.runInContext(readFileSync(new URL('../../../apps-script/sync_scoring_peugeot.gs', import.meta.url), 'utf8'), producer);
+  const selected = [{ sheetName: 'A', rows: [{ SX: 'synthetic-1', FECHA: '01/12/2026', ESTADO: 'VENCIDA' }] }];
+  const suppliedVersions = [{ subscription: 'synthetic-1', version: null }]; // synthetic fixture, not a real authorized reader
+  const handler = harness({ atomicEnabled: true, replaySimulation: true });
+  const first = producer.naveScoringPrepareAtomicRequest_('Fiat', selected, suppliedVersions);
+  assert.equal((await handler.send(first)).status, 200); // response deliberately lost to producer
+  const retry = producer.naveScoringPrepareAtomicRequest_('Fiat', selected, suppliedVersions);
+  assert.equal(retry.requestId, first.requestId);
+  const response = await handler.send(retry);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).replayed, true);
+  assert.equal(handler.rpcCalls.length, 2);
+  assert.equal(handler.committed.size, 1); // mocked RPC behavior, not PostgreSQL evidence
+  assert.equal(handler.runs.length, 0); // legacy path not used
 });
 
 test('a failed synthetic upsert leaves a run and no matching snapshot', async () => {

@@ -58,20 +58,33 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
 
   const [scoringPeriod, setScoringPeriod] = useState('');
   const [scoringQuery, setScoringQuery] = useState(0);
+  const [scoringLoading, setScoringLoading] = useState(false);
   const [scoringResult, setScoringResult] = useState<{
-    reader: typeof readScoring; query: number; rows: ScoringSourceRow[]; failed: boolean;
+    reader: typeof readScoring; rows: ScoringSourceRow[]; failed: boolean; stale?: boolean; refreshedAt?: string;
   }>();
   React.useEffect(() => {
     if (view !== 'scoring') return;
     const controller = new AbortController();
-    readScoring(controller.signal).then(rows => {
-      if (!controller.signal.aborted) setScoringResult({ reader: readScoring, query: scoringQuery, rows, failed: false });
-    }).catch(() => {
-      if (!controller.signal.aborted) setScoringResult({ reader: readScoring, query: scoringQuery, rows: [], failed: true });
-    });
-    return () => controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        if (document.visibilityState !== 'visible') return;
+        setScoringLoading(true);
+        const result = await readScoring(controller.signal);
+        if (!controller.signal.aborted) setScoringResult({ reader: readScoring, ...result, failed: false });
+      } catch {
+        if (!controller.signal.aborted) setScoringResult({ reader: readScoring, rows: [], failed: true });
+      } finally {
+        if (!controller.signal.aborted) {
+          setScoringLoading(false);
+          timer = setTimeout(refresh, 5 * 60_000);
+        }
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [view, readScoring, scoringQuery]);
-  const currentScoring = scoringResult?.reader === readScoring && scoringResult.query === scoringQuery ? scoringResult : undefined;
+  const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const scoringSourceRows = currentScoring?.rows ?? [];
   const visibleScoringRows = scoringSourceRows.filter(row => {
     if (scoringPeriod && row.period !== scoringPeriod) return false;
@@ -282,9 +295,11 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-4">
           <div>
             <h3 className="text-sm font-semibold text-white">Consulta de Scoring</h3>
-            <button type="button" onClick={() => setScoringQuery(query => query + 1)} disabled={!currentScoring}
+            <button type="button" onClick={() => { setScoringLoading(true); setScoringQuery(query => query + 1); }} disabled={scoringLoading || !currentScoring}
               className="mr-3 text-xs underline disabled:opacity-50">Actualizar consulta</button>
-            {!currentScoring && <span role="status" className="text-xs">Consultando hojas…</span>}
+            {(!currentScoring || scoringLoading) && <span role="status" className="text-xs">Consultando hojas…</span>}
+            {currentScoring?.stale && <span role="status" className="text-xs">Datos de la última lectura válida
+              {currentScoring.refreshedAt ? ` (${new Date(currentScoring.refreshedAt).toLocaleString('es-AR')})` : ''}.</span>}
             {currentScoring?.failed && <span role="alert" className="text-xs">Scoring no disponible. Volvé a intentar.</span>}
             <label className="text-xs">Período{' '}
               <select value={scoringPeriod} onChange={event => setScoringPeriod(event.target.value)} className="bg-slate-900">

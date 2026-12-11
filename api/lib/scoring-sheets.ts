@@ -2,9 +2,13 @@ import { createSign } from 'node:crypto';
 
 const brands = ['fiat', 'jeep', 'leapmotor', 'renault', 'peugeot', 'citroën'];
 type Source = { brand: string; id: string; tabs: { sheetId: number; period: string }[] };
+class ScoringAccessDenied extends Error {}
 
 async function googleJson(url: string, init: RequestInit = {}) {
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+  if (response.status === 401 || response.status === 403 || (init.method === 'POST' && response.status === 400)) {
+    throw new ScoringAccessDenied('Scoring access denied');
+  }
   if (!response.ok) throw new Error('Scoring source unavailable');
   return response.json();
 }
@@ -43,9 +47,7 @@ export function scoringRows(brand: string, period: string, sheetId: number, valu
   });
 }
 
-export async function readScoringSheets() {
-  const raw = process.env.SCORING_SHEETS_CONFIG;
-  if (!raw) return { rows: [], status: 'unconfigured' as const };
+async function fetchScoringSheets(raw: string) {
   const sources = JSON.parse(raw) as Source[];
   if (!Array.isArray(sources) || sources.length !== brands.length || new Set(sources.map(source => source.id)).size !== brands.length
     || !brands.every(brand => sources.filter(source => source.brand === brand).length === 1)
@@ -79,5 +81,32 @@ export async function readScoringSheets() {
         ...(subscriptions.values ?? []).map((value: string[], index: number) => [value[0] ?? '', states.values?.[index]?.[0] ?? ''])]);
     }))).flat();
   }));
-  return { rows: list.flat(), status: 'available' as const };
+  return list.flat();
+}
+
+type Snapshot = { rows: Awaited<ReturnType<typeof fetchScoringSheets>>; refreshed_at: string };
+let cache: { config: string; email: string; key: string; latest?: Snapshot; pending?: Promise<Snapshot> } | undefined;
+
+export async function readScoringSheets() {
+  const config = process.env.SCORING_SHEETS_CONFIG;
+  const email = process.env.SCORING_GOOGLE_EMAIL;
+  const key = process.env.SCORING_GOOGLE_KEY;
+  if (!config || !email || !key) {
+    cache = undefined;
+    return { rows: [], status: 'unconfigured' as const };
+  }
+  if (!cache || cache.config !== config || cache.email !== email || cache.key !== key) cache = { config, email, key };
+  const entry = cache;
+  entry.pending ??= fetchScoringSheets(config)
+    .then(rows => entry.latest = { rows, refreshed_at: new Date().toISOString() })
+    .finally(() => { entry.pending = undefined; });
+  try {
+    return { ...await entry.pending, status: 'available' as const };
+  } catch (error) {
+    if (error instanceof ScoringAccessDenied) entry.latest = undefined;
+    if (entry.latest && Date.now() - Date.parse(entry.latest.refreshed_at) < 15 * 60_000) {
+      return { ...entry.latest, status: 'stale' as const };
+    }
+    return { rows: [], status: 'unavailable' as const };
+  }
 }

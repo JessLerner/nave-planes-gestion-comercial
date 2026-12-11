@@ -6,7 +6,7 @@ La consulta de Scoring lee las seis fuentes oficiales desde el backend al abrir 
 
 La consulta devuelve marca, período, SX y ESTADO literal. Administración (`admin`) tiene alcance global en esta vista. Gerencia y Supervisión sólo reciben filas con coincidencia única de marca y SX en operaciones y un vendedor vinculado a Legajos activos dentro de su equipo efectivo. Los demás roles no reciben filas. Confirmar la cobertura de este vínculo con sesiones de prueba antes de publicar. La vista no deduplica ni reclasifica observaciones.
 
-La vista consulta al abrir y al pulsar «Actualizar consulta». La actualización automática periódica queda pendiente de definir frecuencia y mecanismo de lectura y de contar con autorización de activación.
+La vista consulta al abrir, al pulsar «Actualizar consulta» y cinco minutos después de terminar cada lectura mientras la pestaña del navegador está visible. Al salir se cancela la consulta del navegador. El servidor comparte lecturas simultáneas y conserva en memoria la última lectura completa válida hasta 15 minutos para fallos temporales. Cada respuesta vuelve a comprobar el alcance por Legajos. La vista avisa cuando muestra datos desactualizados. Una denegación de Google descarta la copia. Esta recarga de consulta no ejecuta ingestas ni requiere un disparador programado.
 
 Para validar el corte, compartir los seis libros con la cuenta de servicio como lectora y cargar sus credenciales por el gestor de secretos del entorno autorizado. La configuración de libros y pestañas también se entrega por canal privado. No incluir credenciales, IDs privados ni filas en el PR.
 

@@ -74,14 +74,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           where ($3 = 'supervisor' and t.supervisor_staff_id = actor.id)
              or ($3 = 'gerente' and t.manager_staff_id = actor.id)
         `, [JSON.stringify(source.rows), profile.staff_member_id, profile.role]);
-        return { rows: result.rows, status: source.status };
+        return { ...source, rows: result.rows };
       } catch {
         return { rows: [], status: 'unavailable' };
       }
     };
     if (req.query?.view === 'scoring') {
       const scoring = await readScopedScoring();
-      return res.status(200).json({ success: true, data: { scoring_rows: scoring.rows, scoring_status: scoring.status } });
+      return res.status(200).json({ success: true, data: {
+        scoring_rows: scoring.rows, scoring_status: scoring.status,
+        scoring_refreshed_at: 'refreshed_at' in scoring ? scoring.refreshed_at : undefined,
+      } });
     }
 
     const [teamsResult, sellersResult, operationsResult, leadsResult, monthlyConfigResult, priceListsResult, advancesResult] = await Promise.all([

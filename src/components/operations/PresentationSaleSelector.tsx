@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { id: string; external_id: string; operation_date: string; brand: string };
-type Detail = Sale & { client_name: string; model: string | null; subscription_number: string | null };
+type Detail = Sale & { client_name: string; model: string | null; subscription_number: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -28,6 +28,64 @@ function useSaleRead<T>(url: string, token: string) {
 const endpoint = '/api/presentation-sales';
 const sourceId = (sale: Sale) => sale.external_id.slice('app_control_operaciones:id_ventas:'.length);
 
+const draftErrors: Record<number, string> = {
+  401: 'Tu sesión venció. Volvé a iniciar sesión.',
+  403: 'Tu cuenta no tiene permiso para crear el borrador.',
+  404: 'La cantada ya no está disponible para vincular.',
+  409: 'El Legajo del vínculo existente requiere revisión.',
+};
+
+function DraftLink({ sale, token }: { sale: Detail; token: string }) {
+  const [status, setStatus] = useState(sale.draft_status);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const inFlight = useRef<AbortController | null>(null);
+
+  useEffect(() => () => inFlight.current?.abort(), []);
+
+  async function createDraft() {
+    if (inFlight.current || status !== 'available') return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: sale.id }),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        const message = draftErrors[response.status];
+        if (message) setStatus('unavailable');
+        setError(message || 'No se pudo guardar el borrador. Volvé a intentar.');
+        return;
+      }
+      setStatus('linked');
+    } catch {
+      if (!controller.signal.aborted) setError('No se pudo confirmar el borrador. Volvé a intentar.');
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  return <div className="mt-4 space-y-2">
+    {status === 'available' && <button type="button" disabled={pending} onClick={() => void createDraft()}
+      className="rounded bg-blue-700 px-4 py-2 text-white hover:bg-blue-600 focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
+      {pending ? 'Guardando borrador…' : 'Crear borrador'}
+    </button>}
+    <div role="status">
+      {status === 'linked' && 'Borrador vinculado a la cantada.'}
+      {status === 'conflict' && 'El Legajo del vínculo existente requiere revisión.'}
+      {status === 'unavailable' && !error && 'La cantada requiere un Legajo activo para crear el borrador.'}
+      {error}
+    </div>
+  </div>;
+}
+
 function SaleDetail({ id, token }: { id: string; token: string }) {
   const { data, error } = useSaleRead<Detail>(endpoint + '?id=' + encodeURIComponent(id), token);
   if (!data) return <p role="status">{error || 'Cargando detalle…'}</p>;
@@ -37,6 +95,7 @@ function SaleDetail({ id, token }: { id: string; token: string }) {
     <p>Cliente: {data.client_name}</p>
     {data.model && <p>Modelo: {data.model}</p>}
     {data.subscription_number && <p>Suscripción: {data.subscription_number}</p>}
+    <DraftLink sale={data} token={token} />
   </section>;
 }
 

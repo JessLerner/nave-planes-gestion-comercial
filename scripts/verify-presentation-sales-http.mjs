@@ -241,6 +241,9 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'4');
   console.log('Conciliación HTTP: allowlist, UUID, recibos por corrida, rechazos y lote inválido verificados.');
   await openSelector(api.origin,owner,ids.own);
+  assert.deepEqual((await db.query('select operation_id from public.presentation_drafts')).rows,[{operation_id:own.id}]);
+  // Leave creation for the independent HTTP/concurrency case below.
+  await db.query('delete from public.presentation_drafts where operation_id=$1',[own.id]);
   assert.equal(await snapshot(),after);
 
   const create = (session, seller, team, subscription) => fetch(new URL('/api/operations',api), {
@@ -351,14 +354,44 @@ async function openSelector(origin,session,id) {
     }
     await waitFor("location.origin==="+JSON.stringify(origin)+" && !!document.querySelector('#root')");
     const credentials=JSON.stringify({user:{id:session.user.id},access_token:session.access_token});
-    const mounted=await command('Runtime.evaluate',{
-      expression:'window.name='+JSON.stringify(credentials)+";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true",
-      returnByValue:true
-    });
-    assert.equal(mounted.result?.result?.value,true);
-    await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
-    await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
-    console.log('Selector React: cantada encontrada y detalle abierto en Chrome aislado.');
+    const evaluate = expression => command('Runtime.evaluate',{expression,returnByValue:true});
+    const mount = async () => {
+      const mounted = await evaluate('window.name='+JSON.stringify(credentials)+
+        ";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true");
+      assert.equal(mounted.result?.result?.value,true);
+      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
+      await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
+    };
+    const draftButton = "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Crear borrador')";
+    await mount();
+    await waitFor(draftButton + ' !== undefined');
+    const intercepted = await evaluate(`
+      window.draftPosts=0;
+      window.nativeFetch=window.fetch.bind(window);
+      window.fetch=async (url,init)=>{
+        if(init?.method!=='POST') return window.nativeFetch(url,init);
+        if(++window.draftPosts===1) return new Response('{}',{status:503});
+        await new Promise(resolve=>{window.releaseDraft=resolve});
+        return window.nativeFetch(url,init);
+      };
+      true
+    `);
+    assert.equal(intercepted.result?.result?.value,true);
+    await evaluate(draftButton + '.click()');
+    await waitFor("document.body.textContent.includes('No se pudo guardar el borrador')");
+    await evaluate('(() => {const button='+draftButton+';button.click();button.click();return true})()');
+    await waitFor("window.draftPosts===2 && Array.from(document.querySelectorAll('button')).some(b=>b.disabled&&b.textContent.includes('Guardando borrador'))");
+    await evaluate('window.releaseDraft()');
+    await waitFor("document.body.textContent.includes('Borrador vinculado a la cantada.')");
+    const postCount = await evaluate('window.draftPosts');
+    assert.equal(postCount.result?.result?.value,2);
+    await command('Page.navigate',{url:origin+'/selector?reopened=1'});
+    await waitFor("location.search==='?reopened=1' && !!document.querySelector('#root')");
+    await mount();
+    await waitFor("document.body.textContent.includes('Borrador vinculado a la cantada.')");
+    const actionAfterReopen = await evaluate(draftButton + ' === undefined');
+    assert.equal(actionAfterReopen.result?.result?.value,true);
+    console.log('Selector React: error y reintento, doble clic y borrador recuperado en Chrome aislado.');
   } finally {
     ws?.close();chrome.kill();
     if(chrome.exitCode===null)await Promise.race([new Promise(ok=>chrome.once('exit',ok)),pause(3000)]);

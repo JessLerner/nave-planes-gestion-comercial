@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { id: string; external_id: string; operation_date: string; brand: string };
-type Detail = Sale & { client_name: string; model: string | null; subscription_number: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
+type Minute = { sales_method: string | null; sales_minute_revision: number };
+type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -35,8 +36,81 @@ const draftErrors: Record<number, string> = {
   409: 'El Legajo del vínculo existente requiere revisión.',
 };
 
+function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: string; initial: Minute }) {
+  const [saved, setSaved] = useState(initial);
+  const [method, setMethod] = useState(initial.sales_method ?? '');
+  const [feedback, setFeedback] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => () => inFlight.current?.abort(), []);
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || locked || !method || method === saved.sales_method) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setSaving(true);
+    setFeedback('');
+    try {
+      const response = await fetch(endpoint, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: saved.sales_minute_revision }),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        if ([401, 403, 404, 409].includes(response.status)) setLocked(true);
+        setFeedback(response.status === 409
+          ? 'La minuta cambió. Volvé a seleccionar la cantada para recuperar la revisión vigente.'
+          : draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
+        return;
+      }
+      const { data }: { data: Minute } = await response.json();
+      if (controller.signal.aborted) return;
+      setSaved(data);
+      setFeedback('Minuta guardada.');
+    } catch {
+      if (!controller.signal.aborted) setFeedback('No se pudo confirmar el guardado de la minuta.');
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
+
+  return <form method="post" action={endpoint} aria-labelledby="sales-minute-title" className="space-y-3 border-t border-slate-700 pt-3" onSubmit={save}>
+    <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
+    <dl className="grid gap-2 sm:grid-cols-2">
+      <div><dt>Fecha de la cantada</dt><dd>{sale.operation_date.slice(0, 10)}</dd></div>
+      <div><dt>Cliente de la cantada</dt><dd>{sale.client_name}</dd></div>
+      <div><dt>Marca</dt><dd>{sale.brand}</dd></div>
+      <div><dt>Modelo</dt><dd>{sale.model ?? 'Pendiente de confirmar'}</dd></div>
+    </dl>
+    <label htmlFor="sales-minute-method" className="block">Forma de venta</label>
+    <select id="sales-minute-method" name="salesMethod" required disabled={saving || locked} value={method}
+      onChange={event => { setMethod(event.target.value); setFeedback(''); }}
+      className="rounded border border-slate-600 bg-slate-900 p-2 text-white">
+      <option value="" disabled>Seleccioná la forma confirmada</option>
+      <option value="telefonica">Telefónica</option>
+      <option value="presencial">Presencial</option>
+      <option value="hogar">Hogar</option>
+    </select>
+    <p className="text-slate-300">Quedan por revisar los datos comerciales y del titular, usado, bonificaciones y campos de la plantilla oficial.</p>
+    <button type="submit" disabled={saving || locked || (saved.sales_method !== null && method === saved.sales_method)}
+      className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
+      {saving ? 'Guardando minuta…' : 'Guardar minuta'}
+    </button>
+    <p role="status">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
+  </form>;
+}
+
 function DraftLink({ sale, token }: { sale: Detail; token: string }) {
   const [status, setStatus] = useState(sale.draft_status);
+  const [minute, setMinute] = useState<Minute>({
+    sales_method: sale.sales_method ?? null,
+    sales_minute_revision: sale.sales_minute_revision ?? 0,
+  });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const inFlight = useRef<AbortController | null>(null);
@@ -63,6 +137,9 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
         setError(message || 'No se pudo guardar el borrador. Volvé a intentar.');
         return;
       }
+      const { data }: { data: Minute } = await response.json();
+      if (controller.signal.aborted) return;
+      setMinute(data);
       setStatus('linked');
     } catch {
       if (!controller.signal.aborted) setError('No se pudo confirmar el borrador. Volvé a intentar.');
@@ -83,6 +160,7 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
       {status === 'unavailable' && !error && 'La cantada requiere un Legajo activo para crear el borrador.'}
       {error}
     </div>
+    {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} />}
   </div>;
 }
 

@@ -1,0 +1,150 @@
+import { databasePool } from './lib/database';
+import type { ApiRequest, ApiResponse } from './lib/http';
+import { organizationalAccessContextSelf } from './lib/organizational-access';
+import { argentinaDate, commercialMonthBounds, resolveCommercialPeriod, type ConfiguredCommercialPeriod } from '../src/utils/commercialPeriod';
+
+const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
+
+export default async function handler(req: ApiRequest, res: ApiResponse) {
+  if (req.method !== 'GET') return res.status(405).json({ message: 'Método no permitido.' });
+  const authorization = req.headers?.authorization;
+  if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) {
+    return res.status(401).json({ message: 'Sesión no válida.' });
+  }
+  const today = argentinaDate();
+  const month = req.query?.month ?? today.slice(0, 7);
+  const bounds = typeof month === 'string' ? commercialMonthBounds(month) : null;
+  if (!bounds || typeof month !== 'string') return res.status(400).json({ message: 'Mes inválido.' });
+  const selection = req.query?.period;
+  if (selection !== undefined && (typeof selection !== 'string' ||
+    !/^(calendar|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(selection))) {
+    return res.status(400).json({ message: 'Período inválido.' });
+  }
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_ANON_KEY;
+  if (!url || !key || !(process.env.POSTGRES_URL || process.env.DATABASE_URL)) {
+    return res.status(503).json({ message: 'Conexión comercial no disponible.' });
+  }
+
+  try {
+    const context = await organizationalAccessContextSelf(async (name, params) => {
+      const response = await fetch(`${url}/rest/v1/rpc/${name}`, {
+        method: 'POST',
+        headers: { authorization, apikey: key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      return response.ok ? { data: await response.json(), error: null } : { data: null, error: response.status };
+    }, { operation: 'pacing.read', asOf: today });
+    if (!context.authorized || !context.actor) return res.status(403).json({ message: 'Sin acceso comercial.' });
+
+    const configured = await pool.query<ConfiguredCommercialPeriod>(`
+      select id, start_date::text as start, end_date::text as end, default_team_target_per_seller as target
+      from public.monthly_config
+      where start_date <= $2::date and end_date >= $1::date
+      order by start_date desc, id
+    `, [bounds.start, bounds.end]);
+    if (selection && selection !== 'calendar' && !configured.rows.some(period => period.id === selection)) {
+      return res.status(404).json({ message: 'El período ya no está disponible para este mes.' });
+    }
+    const period = resolveCommercialPeriod(month, today, configured.rows, selection);
+
+    const result = await pool.query(commercialPerformanceQuery, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
+      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open, !period.open && period.target === null && month === today.slice(0, 7)]);
+
+    return res.status(200).json({ ...result.rows[0], period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
+  } catch {
+    return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
+  }
+}
+
+export const commercialPerformanceQuery = `
+      with scoped_teams as (
+        select t.id, t.name,
+               case when $7::boolean then supervisor.full_name end as supervisor,
+               case when $7::boolean then manager.full_name end as manager,
+               case when $7::boolean then manager.id end as manager_id,
+               case when $7::boolean then t.target_override end as target_override
+        from public.teams t
+        join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id and supervisor.active
+        join public.hr_roles role on role.id = supervisor.role_id and role.app_role_mapping = 'supervisor'
+        left join public.staff_members manager on manager.id = supervisor.effective_manager_staff_id
+        where t.active and t.is_sales_team and t.id = any($1::uuid[])
+          and ($2::text <> 'gerente' or manager.id = $3::uuid)
+          and ($2::text <> 'supervisor' or supervisor.id = $3::uuid)
+        union
+        select t.id, t.name, null, null, null, null
+        from public.teams t
+        where not $7::boolean and $2::text in ('admin', 'rrhh', 'direccion') and t.is_sales_team
+          and exists (
+            select 1 from public.sales_operations o where o.team_id = t.id
+              and o.operation_date between $5::date and $6::date and o.status <> 'caido'
+          )
+      ), visible_sellers as (
+        select s.id, s.team_id, s.full_name as name, s.individual_target,
+               s.active and staff.active and staff.roster_incomplete_reason is null and job.active
+                 and case when job.app_role_mapping = 'supervisor' then
+                   staff.roster_sells_in_own_team and exists (
+                     select 1 from public.teams own_team
+                     where own_team.id = s.team_id and own_team.supervisor_staff_id = staff.id
+                   )
+                 else job.creates_seller_record end as eligible
+        from public.sellers s
+        join public.staff_members staff on staff.id = s.staff_member_id
+        left join public.hr_roles job on job.id = staff.role_id
+        where staff.id = any($4::uuid[])
+          and ($2::text <> 'gerente' or (
+            staff.active and staff.effective_manager_staff_id = $3::uuid
+          ))
+          and ($2::text in ('admin', 'rrhh', 'direccion') or staff.active and s.active)
+      ), current_sellers as (
+        select s.id, coalesce(t.id::text, 'exception') as team_id, s.name, s.individual_target
+        from visible_sellers s
+        left join scoped_teams t on t.id = s.team_id
+        where s.eligible and (t.id is not null or (
+          $7::boolean and $2::text = 'gerente'
+          and exists (select 1 from public.teams assigned where assigned.id = s.team_id
+            and assigned.active and assigned.is_sales_team)
+        ))
+      ), attributed_sales as (
+        select case when $7::boolean then seller.team_id else o.team_id end as team_id,
+               o.seller_id, o.brand,
+               ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
+        from public.sales_operations o
+        left join public.sellers seller on seller.id = o.seller_id and seller.active
+        left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
+        left join current_sellers visible on visible.id = o.seller_id
+        where o.operation_date between $5::date and $6::date and o.status <> 'caido'
+          and (not $7::boolean or (staff.id is not null and visible.id is not null))
+      ), sales as (
+        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, count(*)::integer as count
+        from attributed_sales a
+        left join scoped_teams t on t.id = a.team_id
+          and not exists (
+            select 1 from current_sellers cs
+            where $7::boolean and cs.id = a.seller_id and cs.team_id = 'exception'
+          )
+        where t.id is not null or a.manager_seller
+        group by coalesce(t.id::text, 'exception'), a.seller_id, a.brand
+      ), report_sellers as (
+        select * from current_sellers where $7::boolean
+        union all
+        select distinct s.id, sales.team_id, s.name, null::integer as individual_target
+        from sales
+        join visible_sellers s on s.id = sales.seller_id
+        where not $7::boolean
+      ), report_teams as (
+        select id::text as id, name, supervisor, manager, manager_id, target_override from scoped_teams
+        union all
+        select 'exception', 'Vendedores asignados a mi gerencia', null, null, null, null
+        where exists (select 1 from report_sellers where team_id = 'exception')
+          or exists (select 1 from sales where team_id = 'exception')
+      )
+      select coalesce((select jsonb_agg(t order by t.name, t.id) from report_teams t), '[]') as teams,
+             coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'team_id', s.team_id, 'name', s.name)
+               order by s.name, s.id) from current_sellers s
+               where $8::boolean and s.team_id <> 'exception'), '[]') as current_roster,
+             coalesce((select jsonb_agg(s order by s.name, s.id, s.team_id) from report_sellers s), '[]') as sellers,
+             coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
+               'seller_id', s.id, 'brand', sales.brand, 'count', sales.count))
+               from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id), '[]') as sales
+    `;

@@ -57,19 +57,34 @@ const dependencyNotes = {
   '20261109_041_pending_access_invitation_audit.sql': ['040: access_account_audit and account-management roles'],
   '20261110_042_organizational_access_context_self.sql': ['032/040: Legajos authority, projections and explicit administrative capabilities'],
   '20261110_043_organizational_access_context_manager_scope.sql': ['042: common organizational-access contract and its restricted owner/ACL'],
+  '20261118_044_organizational_access_jwt_identity.sql': ['042: organizational access owner and JWT identity'],
+  '20261119_047_account_roles.sql': ['001/040: application roles'],
+  '20261119_048_platform_owner.sql': ['047: Administration General and Dirección roles'],
+  '20261119_049_business_role_policies.sql': ['047/048: account roles and platform owner'],
+  '20261122_050_incorporation_correction_audit.sql': ['034/035/037: incorporation workflow'],
+  '20261123_051_roster_review_decisions.sql': ['032/048: personnel projections and private schema'],
+  '20261129180000_commercial_goal_revisions.sql': ['001/032/047/051: periods, commercial hierarchy, profile roles and private schema'],
+  '20261129190000_commercial_goal_stage_closures.sql': ['commercial_goal_revisions: revisions, period and immutable history'],
 };
 
+const candidateDependencyNotes = {
+  '20261130_053_preserve_profiles_during_roster_batch.sql': ['032/051: Legajos projection rebuild and roster review guards'],
+  '20261201190000_pacing_direction_read.sql': ['043/048: organizational access context for pacing.read'],
+  '20261114_045_app_control_sales_ingestion.sql': ['001/003: operational sales and synchronization runs'],
+  '20261124_051_atomic_app_control_sales.sql': ['045: source columns and row-level sync errors'],
+  '20261128_052_secure_price_list_factory_values.sql': ['price lists: authorized factory values'],
+  '20261128161215_fox_retire_partial_import_rpc.sql': ['028: legacy Fox partial import RPC'],
+};
 const sourceFiles = (await readdir(sourceDir))
-  .filter(name => /^\d{8}_\d{3}_.+\.sql$/.test(name))
+  .filter(name => /^(\d{8}_\d{3}|\d{14})_.+\.sql$/.test(name))
   .sort((left, right) => left.localeCompare(right));
 
-if (sourceFiles.length !== Object.keys(dependencyNotes).length) {
-  throw new Error(`El manifiesto de dependencias cubre ${Object.keys(dependencyNotes).length} migraciones, pero se encontraron ${sourceFiles.length}.`);
+for (const name of Object.keys(dependencyNotes)) {
+  if (!sourceFiles.includes(name)) throw new Error(`Falta la migración base ${name}.`);
 }
 for (const name of sourceFiles) {
-  if (!(name in dependencyNotes)) throw new Error(`Falta la dependencia declarada para ${name}.`);
+  if (!(name in dependencyNotes) && !(name in candidateDependencyNotes)) throw new Error(`Falta la dependencia declarada para ${name}.`);
 }
-
 await rm(localRoot, { recursive: true, force: true });
 await mkdir(localMigrationDir, { recursive: true });
 
@@ -77,10 +92,10 @@ const manifest = [];
 let sequence = 0;
 for (const originalName of sourceFiles) {
   const [, date, ordinal, description] = originalName.match(/^(\d{8})_(\d{3})_(.+)$/) || [];
-  if (!date || !ordinal || !description) throw new Error(`Nombre de migración inválido: ${originalName}`);
+  const nativeVersion = originalName.match(/^(\d{14})_/);
   sequence += 1;
-  const localVersion = `${date}${String(sequence).padStart(6, '0')}`;
-  const localName = `${localVersion}_${ordinal}_${description}`;
+  const localVersion = nativeVersion?.[1] ?? `${date}${String(sequence).padStart(6, '0')}`;
+  const localName = nativeVersion ? originalName : `${localVersion}_${ordinal}_${description}`;
   const sourcePath = resolve(sourceDir, originalName);
   const targetPath = resolve(localMigrationDir, localName);
   const content = await readFile(sourcePath);
@@ -91,7 +106,7 @@ for (const originalName of sourceFiles) {
     localFile: `.local-supabase/supabase/migrations/${localName}`,
     localVersion,
     sha256: createHash('sha256').update(content).digest('hex'),
-    dependencies: dependencyNotes[originalName],
+    dependencies: dependencyNotes[originalName] ?? candidateDependencyNotes[originalName],
   });
 }
 

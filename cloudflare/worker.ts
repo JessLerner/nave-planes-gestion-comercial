@@ -27,6 +27,7 @@ type Environment = {
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/fox-leads-import': () => import('../api/fox-leads-import'),
   '/api/fox-leads-metrics': () => import('../api/fox-leads-metrics'),
+  '/api/fox-monthly-history': () => import('../api/fox-monthly-history'),
   '/api/fox-user-mappings': () => import('../api/fox-user-mappings'),
   '/api/hr-import': () => import('../api/hr-import'),
   '/api/access-users': () => import('../api/access-users'),

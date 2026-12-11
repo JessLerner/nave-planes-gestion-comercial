@@ -12,6 +12,7 @@ export const FoxReportImportPanel: React.FC = () => {
   const [snapshotDate, setSnapshotDate] = useState(isoToday());
   const [periodStart, setPeriodStart] = useState(firstDayOfMonth());
   const [extractedAt, setExtractedAt] = useState('');
+  const [officialMonth, setOfficialMonth] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<FoxLeadReportPreview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -40,7 +41,7 @@ export const FoxReportImportPanel: React.FC = () => {
     setMessage(null);
     try {
       setMessage('Registrando corte Fox completo…');
-      const result = await submitFoxReport({ accessToken: session.access_token, snapshotDate, periodStart, extractedAt, fileName: file.name, preview });
+      const result = await submitFoxReport({ accessToken: session.access_token, snapshotDate, periodStart, extractedAt, fileName: file.name, preview, reportMode:officialMonth ? 'official_month' : undefined });
       setMessage(`Reporte registrado: ${result.stored || 0} IDs actualizados. ${result.unmappedRows || 0} filas aún no tienen vendedor asociado.`);
       setFile(null);
       setPreview(null);
@@ -56,9 +57,10 @@ export const FoxReportImportPanel: React.FC = () => {
       <div className="rounded-lg bg-orange-500/15 p-2 text-orange-300"><FileUp className="h-4 w-4" /></div>
       <div className="min-w-0 flex-1">
         <h3 className="text-sm font-bold text-white">Corte diario de Fox CRM</h3>
-        <p className="mt-1 text-xs leading-5 text-slate-400">Exportá el mes en curso desde el día 1 hasta hoy. El navegador toma sólo ID, fechas, estado, asignación y métricas; los datos personales del cliente no se suben.</p>
+        <p className="mt-1 text-xs leading-5 text-slate-400">Para incluirlo en el historial oficial, exportá desde el primer hasta el último día del mes. El navegador toma sólo ID, fechas, estado, asignación y métricas; los datos personales del cliente no se suben.</p>
       </div>
     </div>
+    <label className="mt-3 flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={officialMonth} onChange={event=>setOfficialMonth(event.target.checked)} /> Incluir como reporte oficial del mes completo en el historial.</label>
     <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <label className="text-xs font-semibold text-slate-300">Desde
         <input type="date" value={periodStart} max={snapshotDate} onChange={event => setPeriodStart(event.target.value)} className="mt-1.5 w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100" />

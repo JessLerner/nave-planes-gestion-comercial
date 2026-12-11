@@ -1,6 +1,7 @@
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { compareFoxImport } from '../src/services/fox/importFreshness';
+import { officialFoxMonth } from './lib/fox-monthly';
 
 type ImportedLead = {
   leadId?: unknown;
@@ -104,6 +105,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (periodStart > periodEnd || snapshotDate < periodStart || snapshotDate > periodEnd || !/^[a-f0-9]{64}$/i.test(fileHash)) {
     return res.status(400).json({ success: false, message: 'Las fechas o la firma del reporte no son válidas.' });
   }
+  let officialMonth: string | null;
+  try { officialMonth = officialFoxMonth(body?.reportMode, periodStart, periodEnd); }
+  catch { return res.status(400).json({success:false,message:'El reporte oficial debe comprender un mes completo.'}); }
 
   const rowsByLeadId = new Map<string, NonNullable<ReturnType<typeof cleanLead>>>();
   for (const sourceRow of sourceRows as ImportedLead[]) {
@@ -124,6 +128,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     // All full-report publications serialize, including replacements of the
     // same day. The delete and inserts remain invisible until commit.
     await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    if (officialMonth) {
+      const history = await db.query(`select to_regclass('public.fox_monthly_runs') as runs, to_regclass('public.fox_monthly_scopes') as scopes`);
+      if (!history.rows[0]?.runs || !history.rows[0]?.scopes) {
+        await db.query('rollback');
+        return res.status(503).json({success:false,message:'El historial mensual todavía no está disponible.'});
+      }
+    }
     const last = await db.query<{ id: string; extracted_at: string | null; source_file_sha256: string; stored_rows: number; unmapped_rows: number; period_start: string; period_end: string; snapshot_date: string }>(`select id, summary->>'extractedAt' as extracted_at, source_file_sha256, stored_rows, unmapped_rows, period_start::text, period_end::text, snapshot_date::text from public.fox_import_runs where status='completed' and summary->>'via'='full_report' order by created_at desc,id desc limit 1`);
     const previous = last.rows[0];
     const freshness = previous?.extracted_at ? compareFoxImport(
@@ -131,8 +142,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       { extractedAt: previous.extracted_at, hash: previous.source_file_sha256, periodStart: previous.period_start, periodEnd: previous.period_end, snapshotDate: previous.snapshot_date },
     ) : 'newer';
     if (freshness !== 'newer') {
+      let sameOfficialRun = true;
+      if (freshness === 'repeat' && previous && officialMonth) {
+        const recorded = await db.query(`select import_run_id from public.fox_monthly_runs where month_start=$1::date`,[officialMonth]);
+        sameOfficialRun = recorded.rows[0]?.import_run_id === previous.id;
+      }
       await db.query('rollback');
       if (freshness === 'repeat' && previous) {
+        if (!sameOfficialRun) return res.status(409).json({success:false,message:'Este reporte ya fue registrado sin historial oficial. Extraé un reporte nuevo para incluirlo.'});
         return res.status(200).json({ success: true, runId: previous.id, stored: previous.stored_rows, unmappedRows: previous.unmapped_rows, repeated: true });
       }
       return res.status(409).json({ success: false, message: 'El reporte no es más reciente que el último corte importado.' });
@@ -204,6 +221,27 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     const summary = { via: 'full_report', extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
+    if (officialMonth) {
+      await db.query(`
+        insert into public.fox_monthly_runs (month_start,period_start,period_end,extracted_at,imported_at,import_run_id)
+        select $1::date,$2::date,$3::date,$4::timestamptz,created_at,id from public.fox_import_runs where id=$5
+        on conflict (month_start) do update set period_start=excluded.period_start,period_end=excluded.period_end,
+          extracted_at=excluded.extracted_at,imported_at=excluded.imported_at,import_run_id=excluded.import_run_id
+      `,[officialMonth,periodStart,periodEnd,extractedAt,runId]);
+      // Replace only aggregate rows for this month; existing individual snapshots are untouched here.
+      await db.query(`delete from public.fox_monthly_scopes where month_start=$1::date`,[officialMonth]);
+      await db.query(`
+        insert into public.fox_monthly_scopes (month_start,seller_id,team_id,supervisor_staff_id,manager_staff_id,total_leads,sin_gestion,con_gestion,abiertos,cerrados,vendidos)
+        select $1::date,s.seller_id,s.team_id,t.supervisor_staff_id,t.manager_staff_id,count(*)::int,
+          count(*) filter (where lower(translate(trim(coalesce(s.lead_status,'')),'áéíóúü','aeiouu'))='sin gestion')::int,
+          count(*) filter (where lower(translate(trim(coalesce(s.lead_status,'')),'áéíóúü','aeiouu'))<>'sin gestion')::int,
+          count(*) filter (where lower(translate(trim(coalesce(s.lead_status,'')),'áéíóúü','aeiouu'))<>'cerrado')::int,
+          count(*) filter (where lower(translate(trim(coalesce(s.lead_status,'')),'áéíóúü','aeiouu'))='cerrado')::int,
+          count(*) filter (where s.sold is true)::int
+        from public.fox_lead_daily_snapshots s left join public.teams t on t.id=s.team_id
+        where s.import_run_id=$2 group by s.seller_id,s.team_id,t.supervisor_staff_id,t.manager_staff_id
+      `,[officialMonth,runId]);
+    }
     await db.query('commit');
     return res.status(200).json({ success: true, runId, ...summary });
   } catch (error) {

@@ -1,0 +1,57 @@
+name: Apply Fox monthly history migration
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  group: fox-production-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.ref == 'refs/heads/main' && github.repository == 'JessLerner/nave-planes-gestion-comercial'
+    runs-on: ubuntu-24.04
+    environment: fox-production
+    timeout-minutes: 10
+    steps:
+      - name: Stage approved SQL and install pinned CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=20261210171500
+          file=${version}_fox_monthly_aggregates.sql
+          stage="$RUNNER_TEMP/fox-migration"
+          mkdir -p "$stage/supabase/migrations"
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/JessLerner/nave-planes-gestion-comercial/ea6cbc84af1bc7993078f32d76bb2f9669e41482/supabase/migrations/$file" \
+            -o "$stage/$file"
+          test "$(git hash-object "$stage/$file")" = 89cf00244112de7b8a8f6333a69e643e88fe0296
+          cd "$stage"
+          npx --yes supabase@2.76.8 init
+          npx --yes supabase@2.76.8 migration fetch --help | grep -q -- '--db-url'
+      - name: Verify plan and apply only approved migration
+        shell: bash
+        env:
+          FOX_DB_URL: ${{ secrets.FOX_PROD_DB_URL }}
+          NO_COLOR: '1'
+        run: |
+          set -euo pipefail
+          test -n "$FOX_DB_URL"
+          cd "$RUNNER_TEMP/fox-migration"
+          file=20261210171500_fox_monthly_aggregates.sql
+          cli=(npx --offline --yes supabase@2.76.8)
+          "${cli[@]}" migration fetch --db-url "$FOX_DB_URL" --yes >fetch.log 2>&1
+          for forbidden in supabase/migrations/20261210171500_*.sql supabase/migrations/20261128161215_*.sql; do
+            if [[ -e "$forbidden" ]]; then
+              echo 'Unexpected migration in the remote ledger.'
+              exit 1
+            fi
+          done
+          cp "$file" "supabase/migrations/$file"
+          "${cli[@]}" db push --db-url "$FOX_DB_URL" --dry-run >plan.log 2>&1
+          mapfile -t pending < <(sed -nE 's/^[[:space:]]*• ([0-9]+_[^[:space:]]+\.sql)[[:space:]]*$/\1/p' plan.log)
+          if [[ ${#pending[@]} -ne 1 || "${pending[0]:-}" != "$file" ]]; then
+            echo 'Dry-run did not identify exactly the approved migration.'
+            exit 1
+          fi
+          "${cli[@]}" db push --db-url "$FOX_DB_URL" --yes >apply.log 2>&1
+          "${cli[@]}" migration list --db-url "$FOX_DB_URL" >ledger.log 2>&1
+          grep -Eq '^ *20261210171500 *\| *20261210171500 *\|' ledger.log
+          echo 'Remote ledger contains 20261210171500.'

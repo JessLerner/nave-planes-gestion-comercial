@@ -36,3 +36,18 @@ El extractor debe enviar solamente filas que haya leído de una hoja visible y a
 ```
 
 Debe incluir el encabezado `x-ingest-secret` con el secreto configurado en Supabase. La clave de servicio de Supabase nunca va en la extensión ni en el navegador.
+
+## Candidata REV-12 · Apps Script con identidad lectora
+
+El código de `apps-script/scoring-reader/` consulta seis libros por Google Sheets REST con scope de sólo lectura. Envía SX y ESTADO literal, marca y período al receptor autenticado del Worker cada cinco minutos. El receptor guarda una copia temporal en un KV dedicado y la consulta autenticada existente sigue aplicando el alcance por Legajos. KV puede tardar en reflejar una actualización entre regiones. La copia se marca desactualizada a los siete minutos y deja de servirse a los quince. Las contraseñas y el contenido de filas quedan fuera del registro de ejecución.
+
+**Preparar, con el envío deshabilitado**
+
+1. La persona que administra el proyecto Google confirma el código activo, el propietario y los disparadores anteriores. Validar primero en un proyecto candidato separado bajo la identidad lectora DEV para preservar el circuito Peugeot. Copiar el código y el manifiesto, y habilitar Google Sheets API en el proyecto de Google Cloud asociado si aún no está habilitada.
+2. En Propiedades del script, cargar `SCORING_READER_EMAIL` con la identidad DEV verificada, `SCORING_ENABLED=false`, y `SCORING_TABS` como objeto con las seis claves de marca del código. Cada valor tiene la forma `{id,tabs:[{sheetId,period}]}` con el ID del libro oficial, los gids visibles aprobados y mes AAAA-MM. Confirmar el período con la fuente si el título carece de año.
+3. Desde la cuenta lectora ejecutar `verificarMetadatosScoring` y autorizar los scopes del manifiesto. Debe devolver seis marcas, cantidad de pestañas y verificación de encabezados. Sólo lee metadatos y encabezados. No necesita receptor ni token compartido.
+4. En el entorno de prueba autorizado, enlazar un KV dedicado como `SCORING_SNAPSHOT_KV`. Generar un secreto de alta entropía y cargarlo como `SCORING_SNAPSHOT_SECRET` en el Worker y en las Propiedades del script por canal seguro. Restringir editores del proyecto. Configurar `SCORING_RECEIVER_URL` con la URL HTTPS de ese Worker terminada en `/api/internal/scoring-snapshot`. No crear despliegue de web app.
+
+**Activar sólo con autorización para el entorno**
+
+La misma cuenta DEV ejecuta `instalarTriggerScoring` con el envío aún deshabilitado y confirma un solo trigger de `refrescarScoring`. Luego cambia `SCORING_ENABLED` a `true`. Verificar recepción HTTP 204, marca de actualización y checklist anterior por rol. Para detener envíos cambiar la propiedad a `false`. Los disparadores legados requieren verificación de sus dueños, ya que cada cuenta sólo ve los que creó. Mantener el circuito legado fuera de esta prueba.

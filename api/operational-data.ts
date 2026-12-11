@@ -1,5 +1,6 @@
 import { databasePool } from './lib/database';
 import { readScoringSheets } from './lib/scoring-sheets';
+import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
 import type { ApiRequest, ApiResponse } from './lib/http';
 
 // This endpoint runs in the server-side API adapter. It keeps the database connection string
@@ -20,7 +21,7 @@ async function verifySupabaseAccessToken(req: ApiRequest) {
   return user.id ? { id: user.id } : null;
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
+export default async function handler(req: ApiRequest, res: ApiResponse, scoringStore?: ScoringSnapshotStore) {
   if (req.method !== 'GET') {
     return res.status(405).json({ success: false, message: 'Método no permitido.' });
   }
@@ -52,7 +53,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const readScopedScoring = async () => {
       if (!['admin', 'supervisor', 'gerente'].includes(profile.role)) return { rows: [], status: 'forbidden' };
       try {
-        const source = await readScoringSheets();
+        const source = await (scoringStore ? readScoringSnapshot(scoringStore) : readScoringSheets());
         if (profile.role === 'admin' || !source.rows.length) return source;
         const result = await pool.query(`
           select sr.* from jsonb_to_recordset($1::jsonb)

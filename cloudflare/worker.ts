@@ -10,7 +10,9 @@ type LegacyResponse = {
   json: (body: unknown) => LegacyResponse;
 };
 
-type LegacyHandler = (request: LegacyRequest, response: LegacyResponse) => unknown | Promise<unknown>;
+import { acceptScoringSnapshot, type ScoringSnapshotStore } from '../api/lib/scoring-snapshot';
+
+type LegacyHandler = (request: LegacyRequest, response: LegacyResponse, scoringStore?: ScoringSnapshotStore) => unknown | Promise<unknown>;
 
 type Environment = {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -22,6 +24,11 @@ type Environment = {
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   PUBLIC_APP_URL?: string;
+  SCORING_SHEETS_CONFIG?: string;
+  SCORING_GOOGLE_EMAIL?: string;
+  SCORING_GOOGLE_KEY?: string;
+  SCORING_SNAPSHOT_KV?: ScoringSnapshotStore;
+  SCORING_SNAPSHOT_SECRET?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -77,6 +84,9 @@ function configureLegacyEnvironment(environment: Environment) {
   }
   if (environment.SUPABASE_SERVICE_ROLE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = environment.SUPABASE_SERVICE_ROLE_KEY;
   if (environment.PUBLIC_APP_URL) process.env.PUBLIC_APP_URL = environment.PUBLIC_APP_URL;
+  process.env.SCORING_SHEETS_CONFIG = environment.SCORING_SHEETS_CONFIG ?? '';
+  process.env.SCORING_GOOGLE_EMAIL = environment.SCORING_GOOGLE_EMAIL ?? '';
+  process.env.SCORING_GOOGLE_KEY = environment.SCORING_GOOGLE_KEY ?? '';
 }
 
 async function bodyFor(request: Request) {
@@ -90,7 +100,7 @@ async function bodyFor(request: Request) {
   }
 }
 
-async function runLegacyHandler(request: Request, handler: LegacyHandler): Promise<Response> {
+async function runLegacyHandler(request: Request, handler: LegacyHandler, scoringStore?: ScoringSnapshotStore): Promise<Response> {
   const url = new URL(request.url);
   const query = Object.fromEntries(url.searchParams.entries());
   const headers = Object.fromEntries(request.headers.entries());
@@ -107,7 +117,7 @@ async function runLegacyHandler(request: Request, handler: LegacyHandler): Promi
       return response;
     },
   };
-  await handler(legacyRequest, response);
+  await handler(legacyRequest, response, scoringStore);
   return sent || new Response(JSON.stringify({ success: false, message: 'La API no emitió respuesta.' }), { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } });
 }
 
@@ -127,6 +137,13 @@ async function assetOrSpa(request: Request, environment: Environment) {
 export default {
   async fetch(request: Request, environment: Environment): Promise<Response> {
     const path = new URL(request.url).pathname.replace(/\/$/, '') || '/';
+    if (path === '/api/internal/scoring-snapshot') {
+      try {
+        return await acceptScoringSnapshot(request, environment.SCORING_SNAPSHOT_KV, environment.SCORING_SNAPSHOT_SECRET);
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
     if (isLegacyLocalEtlPath(path)) {
       return Response.json({ success: false, message: 'Esta ruta ETL sólo existe en el entorno local aislado.' }, { status: 404 });
     }
@@ -148,7 +165,8 @@ export default {
         }
       }
       const { default: handler } = await loader();
-      return await runLegacyHandler(request, handler as LegacyHandler);
+      return await runLegacyHandler(request, handler as LegacyHandler,
+        path === '/api/operational-data' ? environment.SCORING_SNAPSHOT_KV : undefined);
     } catch (error) {
       console.error(`Cloudflare API error at ${path}`, error);
       return Response.json({ success: false, message: 'No se pudo procesar la operación.' }, { status: 500 });

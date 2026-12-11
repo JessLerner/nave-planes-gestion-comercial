@@ -54,7 +54,7 @@ interface AppContextType {
   teams: Team[];
   sellers: Seller[];
   operations: SalesOperation[];
-  scoringSourceRows: ScoringSourceRow[];
+  readScoring: (signal: AbortSignal) => Promise<{ rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string }>;
   priceLists: PriceListItem[];
   wageAdvances: WageAdvance[];
   monthlyConfig: MonthlyConfig;
@@ -128,7 +128,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   const [teams, setTeams] = useState<Team[]>(EMPTY_TEAMS);
   const [sellers, setSellers] = useState<Seller[]>(EMPTY_SELLERS);
   const [operations, setOperations] = useState<SalesOperation[]>(EMPTY_OPERATIONS);
-  const [scoringSourceRows, setScoringSourceRows] = useState<ScoringSourceRow[]>([]);
+  const readScoring = React.useCallback(async (signal: AbortSignal) => {
+    const response = await fetch('/api/operational-data?view=scoring', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store', signal,
+    });
+    if (!response.ok) throw new Error('Consulta de Scoring no disponible.');
+    const { data } = await response.json();
+    if (!['available', 'stale'].includes(data?.scoring_status) || !Array.isArray(data.scoring_rows)) {
+      throw new Error('Consulta de Scoring no disponible.');
+    }
+    return { rows: data.scoring_rows as ScoringSourceRow[], stale: data.scoring_status === 'stale',
+      refreshedAt: typeof data.scoring_refreshed_at === 'string' ? data.scoring_refreshed_at : undefined };
+  }, [accessToken]);
   const [priceLists, setPriceLists] = useState<PriceListItem[]>(EMPTY_PRICE_LIST);
   const [wageAdvances, setWageAdvances] = useState<WageAdvance[]>(EMPTY_ADVANCES);
   const [monthlyConfig, setMonthlyConfig] = useState<MonthlyConfig>(DEFAULT_MONTHLY_CONFIG);
@@ -174,9 +186,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
               client_dni: '',
               client_phone: '',
             })));
-          }
-          if (d.scoring_rows) {
-            setScoringSourceRows(d.scoring_rows);
           }
           if (d.lead_distributions) {
             setLeadDistributions(d.lead_distributions.map((lead: any) => ({
@@ -730,7 +739,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         teams,
         sellers,
         operations,
-        scoringSourceRows,
+        readScoring,
         priceLists,
         wageAdvances,
         monthlyConfig,

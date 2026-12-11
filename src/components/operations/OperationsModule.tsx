@@ -20,6 +20,7 @@ import {
 import {
   SalesOperation,
   ScoringStatus,
+  ScoringSourceRow,
   BrandType,
   PlanType,
   LeadSource,
@@ -35,7 +36,7 @@ interface OperationsModuleProps {
 export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cantadas' }) => {
   const {
     operations,
-    scoringSourceRows,
+    readScoring,
     sellers,
     teams,
     priceLists,
@@ -55,39 +56,42 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     .trim()
     .toUpperCase();
 
-  const accessibleTeamIds = new Set(
-    (currentUser.role === 'admin' || currentUser.role === 'direccion') || currentUser.role === 'rrhh'
-      ? teams.map(team => team.id)
-      : currentUser.role === 'supervisor'
-        ? (currentUser.team_id ? [currentUser.team_id] : [])
-        : currentUser.role === 'gerente' && currentUser.staff_member_id
-          ? teams
-              .filter(team => team.manager_staff_id === currentUser.staff_member_id)
-              .map(team => team.id)
-          : []
-  );
-
-  const scoringRowTeamId = (supervisorName?: string) => {
-    const normalizedSupervisor = normalize(supervisorName);
-    return teams.find(team => normalize(team.supervisor_name) === normalizedSupervisor)?.id;
-  };
-
-  const scoringCategoryClass = (category?: string) => {
-    const normalized = normalize(category);
-    if (normalized.includes('RECHAZ')) return 'border-red-700 bg-red-950/80 text-red-200';
-    if (normalized.includes('APROB')) return 'border-emerald-700 bg-emerald-950/80 text-emerald-200';
-    if (normalized.includes('ANUL')) return 'border-black bg-black text-white';
-    return 'border-slate-700 bg-slate-800 text-slate-200';
-  };
-
+  const [scoringPeriod, setScoringPeriod] = useState('');
+  const [scoringQuery, setScoringQuery] = useState(0);
+  const [scoringLoading, setScoringLoading] = useState(false);
+  const [scoringResult, setScoringResult] = useState<{
+    reader: typeof readScoring; rows: ScoringSourceRow[]; failed: boolean; stale?: boolean; refreshedAt?: string;
+  }>();
+  React.useEffect(() => {
+    if (view !== 'scoring') return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        if (document.visibilityState !== 'visible') return;
+        setScoringLoading(true);
+        const result = await readScoring(controller.signal);
+        if (!controller.signal.aborted) setScoringResult({ reader: readScoring, ...result, failed: false });
+      } catch {
+        if (!controller.signal.aborted) setScoringResult({ reader: readScoring, rows: [], failed: true });
+      } finally {
+        if (!controller.signal.aborted) {
+          setScoringLoading(false);
+          timer = setTimeout(refresh, 5 * 60_000);
+        }
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [view, readScoring, scoringQuery]);
+  const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
+  const scoringSourceRows = currentScoring?.rows ?? [];
   const visibleScoringRows = scoringSourceRows.filter(row => {
-    const teamId = scoringRowTeamId(row.supervisor_name);
-    const hasGlobalScoringAccess = (currentUser.role === 'admin' || currentUser.role === 'direccion') || currentUser.role === 'rrhh';
-    if (!hasGlobalScoringAccess && (!teamId || !accessibleTeamIds.has(teamId))) return false;
+    if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
     if (!searchTerm) return true;
     const query = searchTerm.toLowerCase();
-    return [row.subscription_number, row.seller_name, row.supervisor_name, row.observed_category]
+    return [row.subscription_number, row.observed_category]
       .filter(Boolean)
       .some(value => value!.toLowerCase().includes(query));
   });
@@ -290,10 +294,20 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
       {view === 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-semibold text-white">Scoring sincronizado</h3>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Lectura directa de la planilla de Administración. La categoría y los motivos se muestran tal como fueron informados.
-            </p>
+            <h3 className="text-sm font-semibold text-white">Consulta de Scoring</h3>
+            <button type="button" onClick={() => { setScoringLoading(true); setScoringQuery(query => query + 1); }} disabled={scoringLoading || !currentScoring}
+              className="mr-3 text-xs underline disabled:opacity-50">Actualizar consulta</button>
+            {(!currentScoring || scoringLoading) && <span role="status" className="text-xs">Consultando hojas…</span>}
+            {currentScoring?.stale && <span role="status" className="text-xs">Datos de la última lectura válida
+              {currentScoring.refreshedAt ? ` (${new Date(currentScoring.refreshedAt).toLocaleString('es-AR')})` : ''}.</span>}
+            {currentScoring?.failed && <span role="alert" className="text-xs">Scoring no disponible. Volvé a intentar.</span>}
+            <label className="text-xs">Período{' '}
+              <select value={scoringPeriod} onChange={event => setScoringPeriod(event.target.value)} className="bg-slate-900">
+                <option value="">Todos</option>
+                {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
+                  .map(period => <option key={period}>{period}</option>)}
+              </select>
+            </label>
           </div>
           <span className="text-xs font-mono text-blue-300 bg-blue-950/40 border border-blue-900/60 rounded px-2 py-1">
             {visibleScoringRows.length} registros
@@ -303,41 +317,28 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-slate-950/95 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[10px]">
               <tr>
-                <th className="py-3 px-4">Fecha / Suscripción</th>
+                <th className="py-3 px-4">SX</th>
                 <th className="py-3 px-4">Marca</th>
-                <th className="py-3 px-4">Vendedor / Supervisor</th>
-                <th className="py-3 px-4">Categoría informada</th>
-                <th className="py-3 px-4">Motivos / observación</th>
+                <th className="py-3 px-4">Período</th>
+                <th className="py-3 px-4">Estado informado</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
               {visibleScoringRows.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 px-4 text-center text-slate-500">
-                    Todavía no hay registros de Scoring que coincidan con los filtros.
+                  <td colSpan={4} className="py-8 px-4 text-center text-slate-500">
+                    {currentScoring && !currentScoring.failed ? 'No hay registros para estos filtros.' : '—'}
                   </td>
                 </tr>
               ) : visibleScoringRows.map(row => {
-                const reasons = [row.rejection_reason_1, row.rejection_reason_2, row.approval_reason, row.cancellation_reason]
-                  .filter(Boolean)
-                  .join(' · ');
                 return (
                   <tr key={row.id} className="hover:bg-slate-800/40 transition-colors">
                     <td className="py-3 px-4">
                       <div className="font-mono font-semibold text-white">{row.subscription_number}</div>
-                      <div className="text-[11px] text-slate-400">{row.scoring_date || 'Sin fecha'}</div>
                     </td>
                     <td className="py-3 px-4 text-slate-200">{row.brand}</td>
-                    <td className="py-3 px-4">
-                      <div className="text-slate-200 font-medium">{row.seller_name || 'Sin vendedor informado'}</div>
-                      <div className="text-[11px] text-slate-400">{row.supervisor_name || 'Sin supervisor informado'}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-medium ${scoringCategoryClass(row.observed_category)}`}>
-                        {row.observed_category || 'Sin categoría'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-slate-300 max-w-sm">{reasons || '—'}</td>
+                    <td className="py-3 px-4">{row.period}</td>
+                    <td className="py-3 px-4 whitespace-pre-wrap">{row.observed_category || 'Sin estado informado'}</td>
                   </tr>
                 );
               })}

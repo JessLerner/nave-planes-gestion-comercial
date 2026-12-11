@@ -1,4 +1,6 @@
 import { databasePool } from './lib/database';
+import { readScoringSheets } from './lib/scoring-sheets';
+import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
 import type { ApiRequest, ApiResponse } from './lib/http';
 
 // This endpoint runs in the server-side API adapter. It keeps the database connection string
@@ -19,7 +21,7 @@ async function verifySupabaseAccessToken(req: ApiRequest) {
   return user.id ? { id: user.id } : null;
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
+export default async function handler(req: ApiRequest, res: ApiResponse, scoringStore?: ScoringSnapshotStore) {
   if (req.method !== 'GET') {
     return res.status(405).json({ success: false, message: 'Método no permitido.' });
   }
@@ -48,7 +50,45 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         ? { sql: 't.id = $1', params: [profile.team_id] }
         : { sql: 't.manager_staff_id = $1', params: [profile.staff_member_id] };
 
-    const [teamsResult, sellersResult, operationsResult, scoringRowsResult, leadsResult, monthlyConfigResult, priceListsResult, advancesResult] = await Promise.all([
+    const readScopedScoring = async () => {
+      if (!['admin', 'supervisor', 'gerente'].includes(profile.role)) return { rows: [], status: 'forbidden' };
+      try {
+        const source = await (scoringStore ? readScoringSnapshot(scoringStore) : readScoringSheets());
+        if (profile.role === 'admin' || !source.rows.length) return source;
+        const result = await pool.query(`
+          select sr.* from jsonb_to_recordset($1::jsonb)
+            as sr(id text, brand text, subscription_number text, observed_category text, period text)
+          join lateral (
+            select (array_agg(o.seller_id))[1] as seller_id
+            from public.sales_operations o
+            where lower(translate(trim(o.brand::text), 'Ëë', 'Ee')) =
+                  lower(translate(sr.brand, 'Ëë', 'Ee'))
+              and o.subscription_number = sr.subscription_number
+            having count(*) = 1
+          ) matched on true
+          join public.sellers s on s.id = matched.seller_id and s.active
+          join public.staff_members seller on seller.id = s.staff_member_id and seller.active
+          join public.teams t on t.id = s.team_id and t.active and t.is_sales_team
+          join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id and supervisor.active
+          join public.staff_members actor on actor.id = $2 and actor.active
+          join public.hr_roles role on role.id = actor.role_id and role.app_role_mapping::text = $3
+          where ($3 = 'supervisor' and t.supervisor_staff_id = actor.id)
+             or ($3 = 'gerente' and t.manager_staff_id = actor.id)
+        `, [JSON.stringify(source.rows), profile.staff_member_id, profile.role]);
+        return { ...source, rows: result.rows };
+      } catch {
+        return { rows: [], status: 'unavailable' };
+      }
+    };
+    if (req.query?.view === 'scoring') {
+      const scoring = await readScopedScoring();
+      return res.status(200).json({ success: true, data: {
+        scoring_rows: scoring.rows, scoring_status: scoring.status,
+        scoring_refreshed_at: 'refreshed_at' in scoring ? scoring.refreshed_at : undefined,
+      } });
+    }
+
+    const [teamsResult, sellersResult, operationsResult, leadsResult, monthlyConfigResult, priceListsResult, advancesResult] = await Promise.all([
       pool.query(`
         select
           t.id,
@@ -88,23 +128,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         order by operation_date desc
       `, scopedTeamFilter.params),
       pool.query(`
-        select id, brand, subscription_number, scoring_date, seller_name,
-               supervisor_name, observed_category, rejection_reason_1,
-               rejection_reason_2, approval_reason, cancellation_reason,
-               last_seen_at
-        from public.scoring_source_rows sr
-        where ${(profile.role === 'admin' || profile.role === 'direccion') || profile.role === 'rrhh'
-          ? 'true'
-          : `exists (
-              select 1 from public.teams t
-              left join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id
-              where ${scopedTeamFilter.sql}
-                and lower(trim(supervisor.full_name)) = lower(trim(sr.supervisor_name))
-            )`}
-        order by scoring_date desc nulls last, last_seen_at desc
-        limit 500
-      `, scopedTeamFilter.params),
-      pool.query(`
         select id, entry_date, seller_id, team_id, assigned_leads, contacted_leads,
                closed_leads, lost_leads, lead_source, loss_reasons
         from public.leads_distribution ld
@@ -142,7 +165,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         teams: teamsResult.rows,
         sellers: sellersResult.rows,
         operations: operationsResult.rows,
-        scoring_rows: scoringRowsResult.rows,
         lead_distributions: leadsResult.rows,
         monthly_config: monthlyConfigResult.rows[0] || null,
         price_lists: priceListsResult.rows,

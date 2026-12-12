@@ -81,7 +81,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -336,6 +336,9 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'4');
   console.log('Conciliación HTTP: allowlist, UUID, recibos por corrida, rechazos y lote inválido verificados.');
   await openSelector(api.origin,owner,ids.own);
+  assert.deepEqual((await db.query('select operation_id from public.presentation_drafts')).rows,[{operation_id:own.id}]);
+  // Leave creation for the independent HTTP/concurrency case below.
+  await db.query('delete from public.presentation_drafts where operation_id=$1',[own.id]);
   assert.equal(await snapshot(),after);
 
   const create = (session, seller, team, subscription) => fetch(new URL('/api/operations',api), {
@@ -364,6 +367,45 @@ globalThis.fetch=(input,init)=>{
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'5');
   const admin = await login('administracion');
   await db.query("insert into public.profiles(id,full_name,role) values($1,'Administración sintética','admin')",[admin.user.id]);
+  const link=(session,body)=>fetch(api,{
+    method:'POST',headers:{'content-type':'application/json',...(session?{Authorization:'Bearer '+session.access_token}:{})},
+    body:JSON.stringify(body)
+  });
+  const selection={operationId:own.id};
+  assert.equal((await link(null,selection)).status,401);
+  assert.equal((await link(admin,selection)).status,403);
+  assert.equal((await link(other,selection)).status,404);
+  assert.equal((await link(owner,{operationId:operation.id})).status,404);
+  assert.equal((await link(owner,{...selection,sellerStaffMemberId:randomUUID()})).status,400);
+  const sellerStaff=(await db.query('select staff_member_id from public.sellers where id=$1',[roster[0].seller_id])).rows[0].staff_member_id;
+  await db.query('update public.staff_members set active=false where id=$1',[sellerStaff]);
+  assert.equal((await link(owner,selection)).status,404);
+  await db.query('update public.staff_members set active=true where id=$1',[sellerStaff]);
+  const simultaneous = await Promise.all([link(owner,selection),link(owner,selection)]);
+  for(const response of simultaneous) assert.equal(response.status,200);
+  const [firstDraft,secondDraft]=await Promise.all(simultaneous.map(result=>result.json()));
+  assert.deepEqual(firstDraft,secondDraft);
+  assert.equal(firstDraft.data.operation_id,own.id);
+  assert.equal(firstDraft.data.seller_staff_member_id,sellerStaff);
+  assert.deepEqual((await db.query('select operation_id,seller_staff_member_id,created_by from public.presentation_drafts')).rows,[
+    {operation_id:own.id,seller_staff_member_id:sellerStaff,created_by:owner.user.id}
+  ]);
+  assert.equal((await link(other,selection)).status,404);
+  assert.equal((await db.query('select count(*) from public.scoring_records')).rows[0].count,'0');
+  assert.equal((await db.query("select has_table_privilege('authenticated','public.presentation_drafts','SELECT') as allowed")).rows[0].allowed,false);
+  const saveMinute=(session,body)=>fetch(api,{method:'PATCH',headers:{
+    'content-type':'application/json',...(session?{Authorization:'Bearer '+session.access_token}:{})
+  },body:JSON.stringify(body)});
+  const minute={operationId:own.id,salesMethod:'presencial',revision:0};
+  assert.equal((await saveMinute(null,minute)).status,401);
+  assert.equal((await saveMinute(admin,minute)).status,403);
+  assert.equal((await saveMinute(other,minute)).status,404);
+  assert.equal((await saveMinute(owner,{...minute,salesMethod:'otro'})).status,400);
+  assert.equal((await saveMinute(owner,minute)).status,200);
+  assert.equal((await saveMinute(owner,{...minute,salesMethod:'hogar'})).status,409);
+  assert.equal((await detail()).sales_method,'presencial');
+  assert.equal((await detail()).sales_minute_revision,1);
+  console.log('Borrador: vínculo a Legajo, autorizaciones e idempotencia concurrente verificados.');
   const auditOperation = session => fetch(new URL('/api/operations',api), {
     method:'POST',headers:{'content-type':'application/json',Authorization:'Bearer '+session.access_token},
     body:JSON.stringify({action:'audit',operation_id:operation.id,status:'approved',notes:'Auditoría sintética'})
@@ -420,12 +462,12 @@ async function openSelector(origin,session,id) {
     }
     await waitFor("location.origin==="+JSON.stringify(origin)+" && !!document.querySelector('#root')");
     const credentials=JSON.stringify({user:{id:session.user.id},access_token:session.access_token});
+    if(!id){
     const mounted=await command('Runtime.evaluate',{
       expression:'window.name='+JSON.stringify(credentials)+";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true",
       returnByValue:true
     });
     assert.equal(mounted.result?.result?.value,true);
-    if(!id){
       await waitFor("document.querySelector('button')?.textContent.includes('Verificar que la ingesta')");
       await command('Runtime.evaluate',{expression:"document.querySelector('button').click()"});
       await waitFor("document.querySelector('[role=status]')?.textContent==='HTTP 503 · ingestion_disabled'");
@@ -436,9 +478,55 @@ async function openSelector(origin,session,id) {
       assert.equal(visible.result?.result?.value,true);
       return;
     }
-    await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
-    await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
-    console.log('Selector React: cantada encontrada y detalle abierto en Chrome aislado.');
+    const evaluate = expression => command('Runtime.evaluate',{expression,returnByValue:true});
+    const mount = async () => {
+      const mounted = await evaluate('window.name='+JSON.stringify(credentials)+
+        ";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true");
+      assert.equal(mounted.result?.result?.value,true);
+      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
+      await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
+    };
+    const draftButton = "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Crear borrador')";
+    await mount();
+    await waitFor(draftButton + ' !== undefined');
+    const intercepted = await evaluate(`
+      window.draftPosts=0;
+      window.nativeFetch=window.fetch.bind(window);
+      window.fetch=async (url,init)=>{
+        if(init?.method!=='POST') return window.nativeFetch(url,init);
+        if(++window.draftPosts===1) return new Response('{}',{status:503});
+        await new Promise(resolve=>{window.releaseDraft=resolve});
+        return window.nativeFetch(url,init);
+      };
+      true
+    `);
+    assert.equal(intercepted.result?.result?.value,true);
+    await evaluate(draftButton + '.click()');
+    await waitFor("document.body.textContent.includes('No se pudo guardar el borrador')");
+    await evaluate('(() => {const button='+draftButton+';button.click();button.click();return true})()');
+    await waitFor("window.draftPosts===2 && Array.from(document.querySelectorAll('button')).some(b=>b.disabled&&b.textContent.includes('Guardando borrador'))");
+    await evaluate('window.releaseDraft()');
+    await waitFor("document.body.textContent.includes('Borrador vinculado a la cantada.')");
+    const postCount = await evaluate('window.draftPosts');
+    assert.equal(postCount.result?.result?.value,2);
+    await waitFor("document.getElementById('sales-minute-title')?.textContent.includes('Minuta de Ventas')");
+    await evaluate(`(() => {
+      const select=document.getElementById('sales-minute-method');
+      select.value='hogar';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    })()`);
+    await evaluate("document.querySelector('form[aria-labelledby=sales-minute-title]').requestSubmit()");
+    await waitFor("document.body.textContent.includes('Minuta guardada.')");
+    await command('Page.navigate',{url:origin+'/selector?reopened=1'});
+    await waitFor("location.search==='?reopened=1' && !!document.querySelector('#root')");
+    await mount();
+    await waitFor("document.body.textContent.includes('Borrador vinculado a la cantada.')");
+    await waitFor("document.getElementById('sales-minute-method')?.value==='hogar'");
+    await waitFor("document.body.textContent.includes('Revisión guardada.')");
+    const actionAfterReopen = await evaluate(draftButton + ' === undefined');
+    assert.equal(actionAfterReopen.result?.result?.value,true);
+    console.log('Selector React: error y reintento, doble clic y borrador recuperado en Chrome aislado.');
   } finally {
     ws?.close();chrome.kill();
     if(chrome.exitCode===null)await Promise.race([new Promise(ok=>chrome.once('exit',ok)),pause(3000)]);

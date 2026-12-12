@@ -26,7 +26,7 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       create table monthly_config (id uuid primary key default gen_random_uuid(), start_date date, end_date date,
         min_sales_for_advance integer, max_advance_amount numeric, advance_deadline date, default_team_target_per_seller integer);
       create table profiles (id uuid primary key, role text, staff_member_id uuid, team_id uuid, full_name text);
-      create table hr_roles (id int primary key, app_role_mapping text);
+      create table hr_roles (id int primary key, app_role_mapping text, active boolean default true, creates_seller_record boolean default false);
       create table staff_members (id uuid primary key, role_id int, active boolean, responsible_staff_id uuid, effective_manager_staff_id uuid);
       create table teams (id uuid primary key, name text, supervisor_staff_id uuid, active boolean, is_sales_team boolean);
       create table sellers (id uuid primary key, team_id uuid, full_name text, staff_member_id uuid, active boolean);
@@ -39,6 +39,8 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
     `);
     await db.query(await migration('20261129180000_commercial_goal_revisions.sql'));
     await db.query(await migration('20261129190000_commercial_goal_stage_closures.sql'));
+    await db.query("alter table staff_members add roster_incomplete_reason text, add roster_sells_in_own_team boolean default false; update hr_roles set creates_seller_record=true where id=2");
+    await db.query(await migration('20261211235000_commercial_goals_exclude_supervision.sql'));
     await db.query(`insert into monthly_config values
       ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
       [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
@@ -111,6 +113,16 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       await db.query('insert into source_sync_errors values ($1,$2)',[rejected,key(22)]);
       const counts=(await db.query(liveCantadasQuery,[supervisor,daysFrom(-3),daysFrom(0)])).rows;
       assert.deepEqual(counts,[{brand:'Fiat',team_id:team,seller_id:seller,count:1}]);
+
+      const supervisorSeller=id(23), supervisorSale=id(24);
+      await db.query('update staff_members set roster_sells_in_own_team=true where id=$1',[supervisorStaff]);
+      await db.query("insert into sellers values ($1,$2,'Supervisión comercial',$3,true)",[supervisorSeller,team,supervisorStaff]);
+      await db.query("insert into sales_operations values ($1,$2,$3,now(),$4,$5,'Fiat','pending_scoring',$6)",
+        [supervisorSale,key(24),run,supervisorSeller,team,daysFrom(0)]);
+      await db.query('insert into app_control_sale_receipts values ($1,$2,$3)',[run,supervisorSale,key(24)]);
+      const teamCounts=(await db.query(liveCantadasQuery,[supervisor,daysFrom(-3),daysFrom(0)])).rows;
+      assert.equal(teamCounts.length,2);
+      assert.deepEqual(teamCounts.find(row=>row.seller_id===null),{brand:'Fiat',team_id:team,seller_id:null,count:1});
 
       const { rows: [{ revision }] } = await db.query(`insert into naveplan_private.commercial_goal_revisions
         (period_id,period_end,kind,brand,recipient_id,recipient_name,value,actor_id)

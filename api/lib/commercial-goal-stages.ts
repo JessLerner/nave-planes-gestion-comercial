@@ -9,7 +9,7 @@ const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL |
 export const liveCantadasQuery = `
   with scope as materialized (select * from naveplan_private.commercial_goal_scope($1)),
   accepted as (
-    select o.external_id,o.brand,s.id as seller_id,
+    select o.external_id,o.brand, case when job.app_role_mapping::text is distinct from 'supervisor' then s.id end as seller_id,
       case when exists(select 1 from scope t where t.kind='ideal_team' and t.recipient_id=s.team_id)
         then s.team_id end as team_id
     from public.sales_operations o
@@ -18,12 +18,17 @@ export const liveCantadasQuery = `
       on receipt.run_id=r.id and receipt.operation_id=o.id and receipt.external_id=o.external_id
     join public.sellers s on s.id=o.seller_id and s.active
     join public.teams t on t.id=s.team_id and t.active and t.is_sales_team
+    join public.staff_members staff on staff.id=s.staff_member_id and staff.active and staff.roster_incomplete_reason is null
+    join public.hr_roles job on job.id=staff.role_id and job.active
     where o.operation_date between $2::date and $3::date and o.status <> 'caido'
       and r.source_key='app_control_operaciones:id_ventas' and r.source_sheet='ID Ventas'
       and r.imported_by='sync-app-control-sales' and r.run_status in ('completed','completed_with_errors')
       and r.completed_at is not null and o.source_updated_at is not null
       and o.external_id ~ '^app_control_operaciones:id_ventas:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-      and exists (select 1 from scope v where v.kind='assigned_seller' and v.recipient_id=s.id)
+      and (exists (select 1 from scope v where v.kind='assigned_seller' and v.recipient_id=s.id)
+        or (job.app_role_mapping::text = 'supervisor' and staff.roster_sells_in_own_team
+          and t.supervisor_staff_id=staff.id
+          and exists (select 1 from scope v where v.kind='ideal_team' and v.recipient_id=t.id)))
       and not exists (
         select 1 from public.source_sync_errors e join public.source_sync_runs rejected on rejected.id=e.run_id
         where e.source_key=o.external_id and rejected.source_key=r.source_key

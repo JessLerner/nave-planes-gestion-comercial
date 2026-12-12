@@ -41,7 +41,7 @@ export type CommercialStage = keyof typeof COMMERCIAL_STAGES;
 export type CommercialStageReport = {
   state: 'future' | 'open' | 'closed';
   cantadasError?: boolean;
-  cantadas: { brand: BrandType; team_id: string | null; seller_id: string; count: number }[] | null;
+  cantadas: { brand: BrandType; team_id: string | null; seller_id: string | null; count: number }[] | null;
   closed: { revision: string; stage: CommercialStage; result: number }[];
 };
 

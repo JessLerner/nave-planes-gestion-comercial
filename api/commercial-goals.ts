@@ -73,11 +73,22 @@ export const commercialGoalReadQuery = `
     ), visible_heads as (
       select r.id from revisions r cross join chosen c cross join actor a
       where r.id = r.head_id and exists(select 1 from scope) and (
-        r.kind = 'official_brand' or a.role in ('admin','direccion') or (
-          exists(select 1 from scope s where s.kind = r.kind and s.recipient_id = r.recipient_id)
-          and (c.open or (a.role = 'gerente' and r.manager_staff_id = a.staff_member_id)
-            or (a.role = 'supervisor' and r.supervisor_staff_id = a.staff_member_id))
-        )
+        r.kind = 'official_brand'
+        or (c.open and exists(select 1 from scope s where s.kind = r.kind and s.recipient_id = r.recipient_id))
+        or (not c.open and (
+          a.role in ('admin','direccion')
+          or (
+            (exists(select 1 from scope s where s.kind = r.kind and s.recipient_id = r.recipient_id)
+              or (r.kind in ('assigned_seller','suggested_seller') and exists (
+                select 1 from public.sellers seller
+                join public.staff_members staff on staff.id = seller.staff_member_id
+                join public.hr_roles job on job.id = staff.role_id
+                where seller.id = r.recipient_id and job.app_role_mapping::text = 'supervisor'
+              )))
+            and ((a.role = 'gerente' and r.manager_staff_id = a.staff_member_id)
+              or (a.role = 'supervisor' and r.supervisor_staff_id = a.staff_member_id))
+          )
+        ))
       )
     )
     select exists(select 1 from scope) as authorized,

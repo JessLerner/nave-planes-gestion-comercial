@@ -69,6 +69,7 @@ const dependencyNotes = {
 
 const candidateDependencyNotes = {
   '20261130_053_preserve_profiles_during_roster_batch.sql': ['032/051: Legajos projection rebuild and roster review guards'],
+  '20261211235000_commercial_goals_exclude_supervision.sql': ['053 and 20261129180000: roster eligibility and goal scope'],
   '20261201190000_pacing_direction_read.sql': ['043/048: organizational access context for pacing.read'],
   '20261114_045_app_control_sales_ingestion.sql': ['001/003: operational sales and synchronization runs'],
   '20261124_051_atomic_app_control_sales.sql': ['045: source columns and row-level sync errors'],

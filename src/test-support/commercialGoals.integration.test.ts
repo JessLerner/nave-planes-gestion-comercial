@@ -53,12 +53,24 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     const write = async (who: string, kind: string, recipient: string, value: number, rev: string|null = null, p = period) =>
       (await db.query('select naveplan_private.write_commercial_goal($1,$2,$3,$4,$5,$6,$7)::text id',
         [who,p,kind,'Fiat',recipient,value,rev])).rows[0].id as string;
+    const dualSeller = uuid(17);
+    await db.query("insert into sellers values ($1,$2,'Supervisión comercial',$3,true)",[dualSeller,team,supervisorStaff]);
+    const legacy = await write(supervisor,'assigned_seller',dualSeller,3);
+    await db.query(`
+      alter table hr_roles add active boolean default true, add creates_seller_record boolean default false;
+      update hr_roles set creates_seller_record=true where id=3;
+      alter table staff_members add roster_incomplete_reason text, add roster_sells_in_own_team boolean default false;
+      update staff_members set roster_sells_in_own_team=true where role_id=2;
+    `);
+    await db.query(await readFile(new URL('../../supabase/migrations/20261211235000_commercial_goals_exclude_supervision.sql', import.meta.url),'utf8'));
     const denied = async (execute: () => Promise<unknown>, code: string) => {
       await db.query('savepoint expected_failure');
       await assert.rejects(execute, { code });
       await db.query('rollback to savepoint expected_failure');
       await db.query('release savepoint expected_failure');
     };
+    await denied(() => write(supervisor,'assigned_seller',dualSeller,8,legacy), '42501');
+    await denied(() => write(manager,'suggested_seller',dualSeller,8), '42501');
     const official = await write(admin,'official_brand',uuid(0),35);
     await write(director,'official_brand',uuid(0),40,official);
     await write(manager,'ideal_team',team,10);
@@ -86,6 +98,8 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     const read = async (who: string) => (await db.query(commercialGoalReadQuery,[who,period])).rows[0];
     const supervisorReport = await read(supervisor);
     assert.equal(supervisorReport.authorized,true);
+    assert.ok(!supervisorReport.targets.some((row: {recipient_id:string}) => row.recipient_id===dualSeller));
+    assert.ok(!(await read(admin)).history.some((row: {recipient_id:string}) => row.recipient_id===dualSeller));
     assert.ok(supervisorReport.history.some((row: {kind: string; value: number}) => row.kind === 'official_brand' && row.value === 40));
     assert.ok(supervisorReport.history.some((row: {kind: string; value: number}) => row.kind === 'suggested_seller' && row.value === 5));
     assert.deepEqual(supervisorReport.targets.filter((row: {editable: boolean}) => row.editable).map((row: {kind: string}) => row.kind),
@@ -101,6 +115,7 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     await db.query(`update monthly_config set end_date=(now() at time zone 'America/Argentina/Buenos_Aires')::date-1 where id=$1`,[period]);
     await db.query('update staff_members set effective_manager_staff_id=$1 where id=$2',[otherStaff,teammate]);
     await denied(() => write(supervisor,'assigned_seller',seller,9,second),'55000');
+    assert.ok((await read(supervisor)).history.some((row: {id:string; value:number}) => row.id===legacy && row.value===3));
     const frozen = (await db.query(`select value, manager_staff_id from naveplan_private.commercial_goal_revisions
        where id=$1`,[second])).rows[0];
     assert.deepEqual(frozen,{value:4,manager_staff_id:managerStaff});

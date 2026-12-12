@@ -84,10 +84,17 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     const staff = [supervisorB, transferred, exception, support, disabledJob, incomplete, inactive];
     const mixed = () => read('gerente', managerB, [teamB], staff, true);
     assert.deepEqual((await mixed()).sellers.map((seller: { id: string }) => seller.id).sort(), [sellerA,sellerB].sort());
+    await db.query("insert into sales_operations values ($1,$2,'Fiat','2026-11-12','pending_scoring')",[teamB,dualSeller]);
+    assert.ok(!(await mixed()).sales.some((sale: { seller_id: string | null }) => sale.seller_id===null));
     await db.query('update staff_members set roster_sells_in_own_team=true where id=$1',[supervisorB]);
-    assert.deepEqual((await mixed()).sellers.map((seller: { id: string }) => seller.id).sort(), [sellerA,sellerB,dualSeller].sort());
+    assert.deepEqual((await mixed()).sellers.map((seller: { id: string }) => seller.id).sort(), [sellerA,sellerB].sort());
+    assert.deepEqual((await mixed()).sales.find((sale: { seller_id: string | null }) => sale.seller_id===null),
+      {team_id:teamB,seller_id:null,brand:'Fiat',count:1});
+    const withoutOfficialPeriod = await read('admin',null,[teamA,teamB],staff,false,true);
+    assert.ok(!withoutOfficialPeriod.current_roster.some((seller: { id: string }) => seller.id===dualSeller));
     await db.query('update sellers set team_id=$1 where id=$2',[teamA,dualSeller]);
-    assert.ok(!(await mixed()).sellers.some((seller: { id: string }) => seller.id===dualSeller));
+    assert.ok(!(await mixed()).sales.some((sale: { seller_id: string | null }) => sale.seller_id===null));
+    await db.query('delete from sales_operations where seller_id=$1',[dualSeller]);
     await db.query('update staff_members set role_id=4 where id=$1',[transferred]);
     const afterRoleChange = await mixed();
     assert.ok(!afterRoleChange.sellers.some((seller: { id: string }) => seller.id===sellerA));

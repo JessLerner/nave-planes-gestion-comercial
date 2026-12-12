@@ -81,13 +81,14 @@ export const commercialPerformanceQuery = `
           )
       ), visible_sellers as (
         select s.id, s.team_id, s.full_name as name, s.individual_target,
+               coalesce(job.app_role_mapping = 'supervisor', false) as is_supervision,
                s.active and staff.active and staff.roster_incomplete_reason is null and job.active
                  and case when job.app_role_mapping = 'supervisor' then
                    staff.roster_sells_in_own_team and exists (
                      select 1 from public.teams own_team
                      where own_team.id = s.team_id and own_team.supervisor_staff_id = staff.id
                    )
-                 else job.creates_seller_record end as eligible
+                 else job.creates_seller_record end as can_contribute
         from public.sellers s
         join public.staff_members staff on staff.id = s.staff_member_id
         left join public.hr_roles job on job.id = staff.role_id
@@ -96,15 +97,17 @@ export const commercialPerformanceQuery = `
             staff.active and staff.effective_manager_staff_id = $3::uuid
           ))
           and ($2::text in ('admin', 'rrhh', 'direccion') or staff.active and s.active)
-      ), current_sellers as (
-        select s.id, coalesce(t.id::text, 'exception') as team_id, s.name, s.individual_target
+      ), current_contributors as (
+        select s.id, coalesce(t.id::text, 'exception') as team_id, s.name, s.individual_target, s.is_supervision
         from visible_sellers s
         left join scoped_teams t on t.id = s.team_id
-        where s.eligible and (t.id is not null or (
+        where s.can_contribute and (t.id is not null or (
           $7::boolean and $2::text = 'gerente'
           and exists (select 1 from public.teams assigned where assigned.id = s.team_id
             and assigned.active and assigned.is_sales_team)
         ))
+      ), current_sellers as (
+        select id, team_id, name, individual_target from current_contributors where not is_supervision
       ), attributed_sales as (
         select case when $7::boolean then seller.team_id else o.team_id end as team_id,
                o.seller_id, o.brand,
@@ -112,7 +115,7 @@ export const commercialPerformanceQuery = `
         from public.sales_operations o
         left join public.sellers seller on seller.id = o.seller_id and seller.active
         left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
-        left join current_sellers visible on visible.id = o.seller_id
+        left join current_contributors visible on visible.id = o.seller_id
         where o.operation_date between $5::date and $6::date and o.status <> 'caido'
           and (not $7::boolean or (staff.id is not null and visible.id is not null))
       ), sales as (
@@ -120,7 +123,7 @@ export const commercialPerformanceQuery = `
         from attributed_sales a
         left join scoped_teams t on t.id = a.team_id
           and not exists (
-            select 1 from current_sellers cs
+            select 1 from current_contributors cs
             where $7::boolean and cs.id = a.seller_id and cs.team_id = 'exception'
           )
         where t.id is not null or a.manager_seller
@@ -131,7 +134,7 @@ export const commercialPerformanceQuery = `
         select distinct s.id, sales.team_id, s.name, null::integer as individual_target
         from sales
         join visible_sellers s on s.id = sales.seller_id
-        where not $7::boolean
+        where not $7::boolean and not s.is_supervision
       ), report_teams as (
         select id::text as id, name, supervisor, manager, manager_id, target_override from scoped_teams
         union all

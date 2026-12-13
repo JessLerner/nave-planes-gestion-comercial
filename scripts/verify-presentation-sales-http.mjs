@@ -81,7 +81,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -113,7 +113,8 @@ try {
     n++;
     const row=(id,team,sx=null)=>({'ID Venta':id,Fecha:'2026-11-24',Cliente:'Cliente sintético',Marca:'Prueba',Vendedor:aliases[team] ?? 'Identidad pendiente','Equipo de Venta':'Etiqueta externa '+team,'N° Suscripción':sx});
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({status:'success',data:{idVentas:[row(ids.own,0,n>=3?'SX-123':null),row(ids.other,1),row(ids.bad,0),row(ids.bad,0),row(ids.error,n===1?0:99),row(null,0)],filasSinId:[7]}}));
+    const otherSale = {...row(ids.other,1,'SX-123'), Cliente:'Otro cliente sintético'};
+    res.end(JSON.stringify({status:'success',data:{idVentas:[row(ids.own,0,n>=3?'SX-123':null),otherSale,row(ids.bad,0),row(ids.bad,0),row(ids.error,n===1?0:99),row(null,0)],filasSinId:[7]}}));
   });
   await new Promise(resolve=>producer.listen(0,'127.0.0.1',resolve));
   const prelude=`const nativeFetch=globalThis.fetch.bind(globalThis);
@@ -331,6 +332,11 @@ globalThis.fetch=(input,init)=>{
   assert.deepEqual(await receiptRows(invalidBatch),[]);
   assert.deepEqual(await errors(invalidBatch),[{error_code:'invalid_sale_batch',source_key:null,source_sheet_row:null}]);
   const after=await snapshot(); assert.equal((await detail()).subscription_number,'SX-123');
+  assert.equal((await get(owner,otherSale.id)).status,404);
+  const secondDetail = (await (await get(other,otherSale.id)).json()).data;
+  assert.equal(secondDetail.subscription_number,'SX-123');
+  assert.equal(secondDetail.client_name,'Otro cliente sintético');
+  assert.notEqual(otherSale.id,own.id);
   assert.equal((await list(owner))[0].id,own.id);
   assert.deepEqual(await persistedSale(own.id),expectedOwnSale);
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'4');
@@ -341,10 +347,10 @@ globalThis.fetch=(input,init)=>{
   await db.query('delete from public.presentation_drafts where operation_id=$1',[own.id]);
   assert.equal(await snapshot(),after);
 
-  const create = (session, seller, team, subscription) => fetch(new URL('/api/operations',api), {
+  const create = (session, seller, team, subscription, client='Alta sintética') => fetch(new URL('/api/operations',api), {
     method:'POST',headers:{'content-type':'application/json',...(session ? {Authorization:'Bearer '+session.access_token} : {})},
     body:JSON.stringify({action:'create',seller_id:seller,team_id:team,subscription_number:subscription,
-      operation_date:'2026-11-24',client_name:'Alta sintética',brand:'Prueba'})
+      operation_date:'2026-11-24',client_name:client,brand:'Prueba'})
   });
   assert.equal((await create(null,roster[0].seller_id,roster[0].team_id,'SX-NUEVA')).status,401);
   assert.equal((await create(owner,roster[1].seller_id,roster[1].team_id,'SX-NUEVA')).status,403);
@@ -362,7 +368,7 @@ globalThis.fetch=(input,init)=>{
   const { operation } = await manualResponse.json();
   assert.equal(operation.seller_id,roster[0].seller_id);
   assert.equal(operation.team_id,roster[0].team_id);
-  assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'SX-123')).status,400);
+  assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'SX-123',' CLIENTE   sintético ')).status,400);
   assert.equal((await create(owner,roster[0].seller_id,roster[0].team_id,'  sx-nueva  ')).status,400);
   assert.equal((await db.query('select count(*) from public.sales_operations')).rows[0].count,'5');
   const admin = await login('administracion');

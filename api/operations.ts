@@ -115,7 +115,7 @@ export default async function handler(request: Request, response: Response) {
   } catch (error) {
     await database.query('rollback').catch(() => undefined);
     if ((error as { code?: string }).code === '23505') {
-      return response.status(400).json({ success: false, message: 'La operación ya existe con ese número de suscripción.' });
+      return response.status(400).json({ success: false, message: 'Ya existe una operación con ese número de suscripción y ese cliente.' });
     }
     console.error('Operations mutation failed', (error as { code?: string }).code);
     return response.status(400).json({ success: false, message: 'No se pudo guardar la operación.' });

@@ -81,6 +81,18 @@ try {
   const contested=[]; for (let i=0;i<2;i++) contested.push(await batch([{...row,'ID Venta':randomUUID(),'N° Suscripción':'RACE'}]));
   assert.deepEqual((await Promise.all(contested.map(entries=>parallel(query(run(),entries))))).sort(),['0','1']);
   assert.equal(sql('select count(*) from public.sales_operations'),'5');
+  // Upgrade a populated snapshot. Keep the earlier checks for the old single-SX schema.
+  sql(migration('20261212220000_sales_subscription_client.sql'));
+  const shared = await batch([
+    {...row,'N° Suscripción':'SX-1'},
+    {...row,'ID Venta':randomUUID(),Cliente:'Otro cliente de prueba','N° Suscripción':'sx-1'},
+  ]);
+  assert.equal(finish(shared),0);
+  assert.equal(finish([...shared].reverse()),0);
+  assert.equal(existing(),original.replace('::',':SX-1:'));
+  assert.equal(sql("select count(distinct id) from public.sales_operations where lower(subscription_number)='sx-1'"),'2');
+  assert.equal(finish(await batch([{...row,'ID Venta':randomUUID(),Cliente:'  OTRO   cliente de prueba','N° Suscripción':' SX-1 '}])),1);
+  assert.equal(sql('select count(*) from public.sales_operations'),'6');
   payload={status:'error',message:'Error: Acceso denegado.'};
   await assert.rejects(read,/producer_auth/);
   sql(query(run(),[],'producer_auth'));

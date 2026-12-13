@@ -1,4 +1,4 @@
-import { parseSale, type SheetRow } from './sales-utils.ts';
+import { parseSale, text, valueFor, type SheetRow } from './sales-utils.ts';
 
 export const source = 'app_control_operaciones:id_ventas';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -30,21 +30,32 @@ export async function readExport(url: string, token: string, send = fetch) {
 
 export function prepare(rows: SheetRow[], legacy: number[]) {
   const ids = new Map<string, number>();
-  const subscriptions = new Map<string, number>();
-  for (const row of rows) {
-    for (const [field, counts] of [['ID Venta',ids],['N° Suscripción',subscriptions]] as const) {
-      const value = String(row[field] ?? '').trim().toLowerCase();
-      if (value) counts.set(value,(counts.get(value) || 0)+1);
-    }
-  }
-  let historical = 0;
-  return rows.map(row => {
+  // Compare the whole source, including historical rows outside the requested batch.
+  // Names disambiguate a shared number. Only the source UUID identifies an update.
+  const subscriptions = new Map<string, Map<string, number>>();
+  const indexed = rows.map(row => {
     const id = String(row['ID Venta'] ?? '').trim().toLowerCase();
+    if (id) ids.set(id, (ids.get(id) ?? 0) + 1);
+    const rawSubscription = String(valueFor(row, 'N° Suscripción', 'Nº Suscripción', 'Numero Suscripcion') ?? '').trim();
+    const sx = rawSubscription.toLowerCase();
+    const client = (text(valueFor(row, 'Cliente'), 240) ?? '').normalize('NFC').toLowerCase().replace(/\s+/gu, ' ');
+    if (sx) {
+      const clients = subscriptions.get(sx) ?? new Map<string, number>();
+      clients.set(client, (clients.get(client) ?? 0) + 1);
+      subscriptions.set(sx, clients);
+    }
+    return { row, id, sx, client, invalidSubscription: rawSubscription.length > 160 };
+  });
+  let historical = 0;
+  return indexed.map(({ row, id, sx, client, invalidSubscription }) => {
     if (row['ID Venta'] === null) return {code:'historical_missing_id', sheetRow:legacy[historical++]};
     if (!uuid.test(id)) return {code:'invalid_external_id'};
     if (ids.get(id)! > 1) return {id,code:'ambiguous_id'};
-    if ((subscriptions.get(String(row['N° Suscripción'] ?? '').trim().toLowerCase()) || 0) > 1) return {id,code:'ambiguous_subscription'};
-    if (String(row['N° Suscripción'] ?? '').trim().length > 160) return {id,code:'invalid_sale'};
+    if (invalidSubscription) return {id,code:'invalid_sale'};
+    const clients = subscriptions.get(sx);
+    if (clients && ((clients.get(client) ?? 0) > 1 || (clients.size > 1 && clients.has('')))) {
+      return {id,code:'ambiguous_subscription'};
+    }
     const parsed = parseSale(row);
     if (!parsed.sale) return {id,code:parsed.issue!.code};
     const sale = parsed.sale;

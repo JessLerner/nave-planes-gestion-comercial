@@ -46,6 +46,7 @@ const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/presentation-ingestion-diagnostic': () => import('../api/presentation-ingestion-diagnostic'),
   '/api/presentation-sales': () => import('../api/presentation-sales'),
   '/api/operations': () => import('../api/operations'),
+  '/api/seller-source-review': () => import('../api/seller-source-review'),
   '/api/price-lists': () => import('../api/price-lists'),
   '/api/public-config': () => import('../api/public-config'),
   '/api/resource-update': () => import('../api/resource-update'),

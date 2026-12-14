@@ -417,3 +417,6 @@ enabled = true
 
 [functions.sync-app-control-sales]
 verify_jwt = true
+
+[functions.parte-diario-sellers]
+verify_jwt = true

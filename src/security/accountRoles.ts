@@ -20,6 +20,7 @@ export function canInviteRole(actor: unknown, target: unknown): boolean {
 
 // Existing handlers check the operation, capabilities and organizational scope.
 export function canUseOperationalEndpoint(role: unknown, path: string): boolean {
+  if (path === '/api/seller-source-review') return role === 'admin';
   if (role === 'administrativo') return path === '/api/resources-directory' || path === '/api/resource-update';
   return role === 'admin' || role === 'direccion' || role === 'gerente' || role === 'supervisor' || role === 'rrhh';
 }

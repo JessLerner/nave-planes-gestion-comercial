@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
-import { foxCutRequest, selectFoxCommercialCut } from '../../utils/foxCommercialCut';
+import { foxCutRequest, selectFoxMonth } from '../../utils/foxCommercialCut';
 import { formatOperationalDate } from '../../utils/operationalCalendar';
 
 const number = new Intl.NumberFormat('es-AR');
 
-export function FoxCommercialCutPanel({ teamIds, sellerId, onOpenFox }: {
+export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, currentMonth, onOpenFox }: {
+  month: string; currentMonth: string; managerId: string;
   teamIds: readonly string[]; sellerId: string; onOpenFox: () => void;
 }) {
   const { session } = useAuth();
   const token = session?.access_token;
-  const url = foxCutRequest({ teamIds, sellerId });
+  const scope = { teamIds, sellerId, managerId };
+  const url = foxCutRequest(scope, month, currentMonth);
   const [result, setResult] = useState<{ token: string; url: string; payload?: unknown; error?: boolean }>();
 
   useEffect(() => {
@@ -28,7 +30,7 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, onOpenFox }: {
   }, [token, url]);
 
   const current = token && url && result?.token === token && result.url === url ? result : undefined;
-  const cut = selectFoxCommercialCut(current?.payload, { teamIds, sellerId });
+  const cut = selectFoxMonth(current?.payload, scope, month, currentMonth);
   const rows = cut ? [
     ['Leads', cut.counts.total_leads], ['Sin gestión', cut.counts.sin_gestion], ['Con gestión', cut.counts.con_gestion],
     ['Abiertos', cut.counts.abiertos], ['Cerrados', cut.counts.cerrados], ['Leads marcados vendidos', cut.counts.vendidos],
@@ -37,10 +39,10 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, onOpenFox }: {
   return <section aria-labelledby="fox-commercial-cut" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h3 id="fox-commercial-cut" className="font-semibold">Fox CRM · Último corte</h3>
+        <h3 id="fox-commercial-cut" className="font-semibold">Fox CRM · {month} · {month < currentMonth ? 'Historial oficial' : 'Corte mensual'}</h3>
         {cut && <p className="text-sm text-slate-400">Corte del {formatOperationalDate(cut.date)} · Equipos vinculados en tu alcance</p>}
       </div>
-      <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>
+      {month === currentMonth && <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>}
     </div>
     {cut ? <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
       {rows.map(([label, count]) => <div key={label}>
@@ -49,8 +51,7 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, onOpenFox }: {
       </div>)}
     </dl> : <p role="status" className="text-sm text-slate-300">
       {current?.error ? 'No se pudo consultar el último corte.' : token && url && !current
-        ? 'Consultando el último corte…' : 'Sin datos del último corte para esta selección.'}
+        ? 'Consultando el último corte…' : 'Sin corte disponible para este mes y selección.'}
     </p>}
-    <p className="text-sm text-slate-300">Medición mensual · Sin datos de cobertura</p>
   </section>;
 }

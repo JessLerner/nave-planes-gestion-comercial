@@ -173,13 +173,13 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
-      {report && <Results report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      {report && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
       </>}
     </div>
   );
 }
 
-function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
+function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox }: { foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
   const { period, today } = report;
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
@@ -237,7 +237,8 @@ function Results({ report, managerId, teamId, sellerId, onOpenFox }: { report: R
         <p className={`${section} p-3`}>Presentadas · Sin fuente de envíos fechados</p>
         <p className={`${section} p-3`}>Scoring · Observaciones fuera del conteo de ventas</p>
       </section>
-      <FoxCommercialCutPanel teamIds={[...new Set(foxTeams)]}
+      <FoxCommercialCutPanel month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
+        teamIds={foxScopeAvailable ? [...new Set(foxTeams)] : []}
         sellerId={sellerId} onOpenFox={onOpenFox} />
       {teams.length === 0 ? <p role="status">No hay equipos comerciales en tu alcance.</p> : (
         <>

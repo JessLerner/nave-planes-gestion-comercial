@@ -19,7 +19,8 @@ function byResponsible(rows:Team[], kind:'manager'|'supervisor') {
 }
 
 export function FoxMonthlyHistory({accessToken,teamId}:{accessToken:string | undefined; teamId:string}) {
-  const [months,setMonths] = useState<Month[]>([]);
+  const [selectedMonth,setSelectedMonth] = useState('');
+  const [available,setMonths] = useState<Month[]>([]);
   const [sellers,setSellers] = useState<Seller[]>([]);
   const [teams,setTeams] = useState<Team[]>([]);
   const [message,setMessage] = useState('Cargando historial…');
@@ -39,10 +40,16 @@ export function FoxMonthlyHistory({accessToken,teamId}:{accessToken:string | und
       .catch(error => { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'No se pudo consultar el historial.'); });
     return () => controller.abort();
   },[accessToken,teamId]);
+  const selected = selectedMonth || available[0]?.month || '';
+  const months = available.filter(row => row.month === selected);
   const fmt = (value:number) => Number(value).toLocaleString('es-AR');
   return <section className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-4">
     <h3 className="text-sm font-bold text-white">Historial mensual Fox</h3>
-    <p className="mt-1 text-xs text-slate-400">Último corte oficial de cada mes anterior; cifras agregadas según tu alcance.</p>
+    <p className="mt-1 text-xs text-slate-400">Último corte oficial del mes seleccionado según tu alcance.</p>
+    {available.length > 0 && <label className="mt-3 block text-sm text-slate-300">Mes
+      <input type="month" value={selected} onChange={e=>setSelectedMonth(e.target.value)} className="ml-2 rounded bg-slate-950 p-2" />
+    </label>}
+    {!message && !months.length && <p role="status" className="text-sm text-slate-300">Sin corte oficial para este mes y alcance.</p>}
     {message && <p role="status" className="mt-4 text-sm text-slate-400">{message}</p>}
     {months.length > 0 && <table className="mt-4 w-full text-left text-xs text-slate-200"><thead><tr><th>Mes</th><th>Cartera</th><th>Sin gestión</th><th>Con gestión</th><th>Abiertos</th><th>Cerrados</th><th>Vendidos</th></tr></thead><tbody>{months.map(m=><tr key={m.month} className="border-t border-slate-800"><td className="py-3">{m.month}</td><td>{fmt(m.total_leads)}</td><td>{fmt(m.sin_gestion)}</td><td>{fmt(m.con_gestion)}</td><td>{fmt(m.abiertos)}</td><td>{fmt(m.cerrados)}</td><td>{fmt(m.vendidos)}</td></tr>)}</tbody></table>}
     {months.map(m => {

@@ -8,7 +8,10 @@ const dbUrl = process.env.NAVE_TEST_DATABASE_URL;
 const url = process.env.NAVE_TEST_SUPABASE_URL;
 const anonKey = process.env.NAVE_TEST_SUPABASE_ANON_KEY;
 const serviceKey = process.env.NAVE_TEST_SUPABASE_SERVICE_ROLE_KEY;
-const enabled = Boolean(dbUrl && url && anonKey && serviceKey && process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED === '1');
+const enabled = Boolean(dbUrl && url && anonKey && serviceKey &&
+  (process.env.POSTGRES_URL || process.env.DATABASE_URL) === dbUrl &&
+  process.env.SUPABASE_URL === url && process.env.SUPABASE_ANON_KEY === anonKey &&
+  process.env.NAVE_TEST_DATABASE_ACKNOWLEDGE_ISOLATED === '1');
 function assertLocal(value: string, port: string) {
   const parsed = new URL(value);
   assert.ok(['127.0.0.1','localhost'].includes(parsed.hostname) && parsed.port === port, 'El destino debe ser exclusivamente local y aislado');

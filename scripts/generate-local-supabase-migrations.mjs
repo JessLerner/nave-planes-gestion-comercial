@@ -75,6 +75,7 @@ const candidateDependencyNotes = {
   '20261114_045_app_control_sales_ingestion.sql': ['001/003: operational sales and synchronization runs'],
   '20261124_051_atomic_app_control_sales.sql': ['045: source columns and row-level sync errors'],
   '20261128_052_secure_price_list_factory_values.sql': ['price lists: authorized factory values'],
+  '20261217180000_staff_departure_notice_drafts.sql': ['036/039: staff departure notices, access policies and private rrhh-legajos bucket'],
   '20261128161215_fox_retire_partial_import_rpc.sql': ['028: legacy Fox partial import RPC'],
 };
 const sourceFiles = (await readdir(sourceDir))

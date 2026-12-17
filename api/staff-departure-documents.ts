@@ -22,7 +22,26 @@ export default async function handler(req: Req, res: Res) {
     if (!id || !await allowed(db, id, user)) return res.status(403).json({ success: false, message: 'No autorizado.' });
     if (req.method === 'GET') {
       const rows = await db.query('select original_filename,content_type,size_bytes,storage_path,uploaded_at from public.staff_departure_notice_documents where notice_id=$1', [id]);
-      return res.status(200).json({ success: true, data: rows.rows });
+      // A failed registration can outlive the browser. Only the draft author
+      // may recover their own latest upload, never a superseded attachment.
+      const pending = await db.query(`select o.name storage_path, o.metadata->>'mimetype' content_type,
+          o.metadata->>'size' size_bytes
+        from public.staff_departure_notices n
+        join storage.objects o on o.bucket_id='rrhh-legajos'
+          and o.name like 'departures/' || n.id::text || '/telegrama-%'
+        left join public.staff_departure_notice_documents d on d.notice_id=n.id
+        where n.id=$1 and n.reported_by=$2 and n.status::text='BORRADOR'
+          and o.owner_id=$2::uuid::text
+          and (d.notice_id is null or (o.created_at>d.uploaded_at and o.name<>d.storage_path))
+        order by o.created_at desc, o.name desc limit 1`, [id,user]);
+      const item = pending.rows[0];
+      const filename = item?.storage_path.split('/')[2]?.match(/^telegrama-[0-9]+-([a-zA-Z0-9._-]+)$/)?.[1];
+      const size = Number(item?.size_bytes);
+      const recoverable = filename && item.storage_path.split('/').length===3 &&
+        ['application/pdf','image/jpeg','image/png'].includes(item.content_type) &&
+        Number.isInteger(size) && size>0 && size<=10485760;
+      return res.status(200).json({ success: true, data: rows.rows,
+        pending: recoverable ? {...item,original_filename:filename,size_bytes:size} : undefined });
     }
     if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Método no permitido.' });
     const path = text(req.body?.storage_path), name = text(req.body?.original_filename), type = text(req.body?.content_type), size = Number(req.body?.size_bytes);

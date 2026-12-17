@@ -1,13 +1,14 @@
-﻿import {build} from 'esbuild';
+import {build} from 'esbuild';
 import {mkdtempSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 
-const attachment=process.argv.includes('--attachment');
+const reopen=process.argv.includes('--reopen');
+const attachment=reopen || process.argv.includes('--attachment');
 const bundle=await build({
-  write:false,bundle:true,define:{'process.env.NODE_ENV':'"production"'},
+  write:false,bundle:true,define:{REOPEN:JSON.stringify(reopen),'process.env.NODE_ENV':'"production"'},
   plugins:[{name:'synthetic-auth',setup(b){
     b.onResolve({filter:/auth\/(AuthProvider|supabase)$/},args=>({path:args.path,namespace:'fixture'}));
     b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
@@ -30,10 +31,12 @@ const bundle=await build({
       if(path.startsWith('/api/resources-directory?'))
         return ok({page:1,total:1,rows:[{id:'staff',full_name:'Demo',legajo:'1'}]});
       if(path==='/api/staff-departure-notices'){
-        if(!body)return ok([]);
+        if(!body)return ok(saves.length?[{...saves[0],id:'draft',status:'BORRADOR',staff_member_name:'Demo'}]:[]);
         saves.push(body);
         return ok({id:'draft'});
       }
+      if(path==='/api/staff-departure-documents?notice_id=draft')
+        return Response.json({success:true,data:[],pending:records[0]});
       if(path==='/api/staff-departure-documents'){
         records.push(body);
         return records.length===1?Response.json({success:false},{status:503}):ok({});
@@ -62,6 +65,16 @@ const bundle=await build({
         setTimeout(()=>save.click(),0);
       }else if(phase===1 && root.textContent.includes('Volvé a guardar el borrador') &&
           file.disabled && button('Enviar aviso').disabled && records.length===1 && uploads.length===1){
+        if(REOPEN){
+          phase=3;
+          app.unmount();
+          app=createRoot(root);
+          app.render(<DepartureNoticesPanel/>);
+        }else{phase=2;save.click();}
+      }else if(phase===3 && root.querySelector('article button')){
+        phase=4;
+        root.querySelector('article button').click();
+      }else if(phase===4 && root.textContent.includes('Carga recuperada: demo.pdf') && !file.files.length){
         phase=2;
         save.click();
       }else if(phase===2 && root.textContent.includes('Borrador guardado.') &&
@@ -76,7 +89,7 @@ const bundle=await build({
       }
     });
     watch.observe(root,{childList:true,subtree:true,attributes:true,characterData:true});
-    createRoot(root).render(<DepartureNoticesPanel/>);
+    let app=createRoot(root); app.render(<DepartureNoticesPanel/>);
   ` : `
     import React from 'react';
     import {createRoot} from 'react-dom/client';
@@ -125,7 +138,7 @@ const file=join(dir,'index.html');
 writeFileSync(file,'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src '+ "'none'; script-src 'unsafe-inline'"+'"><body><main></main><script>'+bundle.outputFiles[0].text.replaceAll('</script','<\\/script')+'</script>');
 const run=spawnSync(process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',[
  '--headless','--no-first-run','--disable-background-networking','--disable-sync','--disable-extensions','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND','--user-data-dir='+join(dir,'profile'),'--virtual-time-budget=4000','--dump-dom',pathToFileURL(file).href
-],{encoding:'utf8',windowsHide:true,timeout:20000,maxBuffer:5000000});
+],{encoding:'utf8',windowsHide:true,timeout:60000,maxBuffer:5000000});
 if(run.error)throw run.error;
 if(!run.stdout.includes('<body data-result="passed">'))console.error(run.status,run.signal,run.stderr.slice(-350),run.stdout.slice(0,400));
 assert.ok(run.stdout.includes('<body data-result="passed">'));

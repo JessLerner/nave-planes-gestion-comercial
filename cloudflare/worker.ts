@@ -1,3 +1,4 @@
+import { checkScoringSession } from '../api/lib/scoring-auth';
 type LegacyRequest = {
   method?: string;
   headers?: Record<string, string | string[] | undefined>;
@@ -163,7 +164,14 @@ export default {
     try {
       if (path !== '/api/session' && path !== '/api/public-config') {
         const { verifySupabaseAccessToken, getOperationalRole } = await import('../api/session');
-        const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') || '' } });
+        const authRequest = { headers: { authorization: request.headers.get('authorization') || '' } };
+        const scoringView = path === '/api/operational-data' &&
+          new URL(request.url).searchParams.getAll('view').at(-1) === 'scoring';
+        const checked = scoringView ? await checkScoringSession(authRequest) : undefined;
+        if (checked && checked.status !== 200) {
+          return Response.json({ success: false }, { status: checked.status });
+        }
+        const actor = checked?.status === 200 ? checked : await verifySupabaseAccessToken(authRequest);
         if (!actor) return Response.json({ success: false }, { status: 401 });
         const { canUseOperationalEndpoint } = await import('../src/security/accountRoles');
         if (!canUseOperationalEndpoint(await getOperationalRole(actor.id), path)) {

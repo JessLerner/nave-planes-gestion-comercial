@@ -51,3 +51,21 @@ El código de `apps-script/scoring-reader/` consulta seis libros por Google Shee
 **Activar sólo con autorización para el entorno**
 
 La misma cuenta DEV ejecuta `instalarTriggerScoring` con el envío aún deshabilitado y confirma un solo trigger de `refrescarScoring`. Luego cambia `SCORING_ENABLED` a `true`. Verificar recepción HTTP 204, marca de actualización y checklist anterior por rol. Para detener envíos cambiar la propiedad a `false`. Los disparadores legados requieren verificación de sus dueños, ya que cada cuenta sólo ve los que creó. Mantener el circuito legado fuera de esta prueba.
+
+### Vigencia de sesión al entregar Scoring
+
+Para view=scoring el Worker y el handler consultan Auth con el token recibido.
+Cuando hay filas, el handler vuelve a consultar /auth/v1/user justo antes de
+responder y exige la misma identidad. Esto agrega una petición secuencial
+por respuesta con filas (tres en total vía Worker), con latencia y consumo
+de cuota adicionales. Cada llamada tiene un límite de cinco segundos.
+401/403 deniegan acceso. Un cambio de identidad produce 401. Ante fallo de
+red, timeout, 429, respuesta inválida o error del servicio se devuelve 503
+sin datos. No hay reintentos ni cambios en permisos.
+
+La comprobación refleja la respuesta de Auth en ese instante. No garantiza
+detección inmediata de una revocación silenciosa, no relee el rol ni elimina
+filas ya visibles sin evento o nueva consulta. Validar con sesiones de prueba
+la revocación con JWT aún vigente y el tiempo hasta el rechazo efectivo.
+Prueba local con Auth, PostgreSQL y KV simulados mediante
+`node --import tsx --test api/lib/scoring-final-auth.test.ts`.

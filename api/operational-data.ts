@@ -1,3 +1,4 @@
+import { checkScoringSession } from './lib/scoring-auth';
 import { databasePool } from './lib/database';
 import { readScoringSheets } from './lib/scoring-sheets';
 import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
@@ -33,7 +34,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
     });
   }
 
-  const identity = await verifySupabaseAccessToken(req);
+  const scoringView = req.query?.view === 'scoring';
+  const initial = scoringView ? await checkScoringSession(req) : undefined;
+  if (initial && initial.status !== 200) return res.status(initial.status).json({ success: false });
+  const identity = initial?.status === 200 ? initial : await verifySupabaseAccessToken(req);
   if (!identity) return res.status(401).json({ success: false, message: 'Sesión no válida o vencida.' });
 
   try {
@@ -80,8 +84,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         return { rows: [], status: 'unavailable' };
       }
     };
-    if (req.query?.view === 'scoring') {
+    if (scoringView) {
       const scoring = await readScopedScoring();
+      if (scoring.rows.length) {
+        const final = await checkScoringSession(req);
+        if (final.status !== 200) return res.status(final.status).json({ success: false });
+        if (final.id !== identity.id) return res.status(401).json({ success: false });
+      }
       return res.status(200).json({ success: true, data: {
         scoring_rows: scoring.rows, scoring_status: scoring.status,
         scoring_refreshed_at: 'refreshed_at' in scoring ? scoring.refreshed_at : undefined,

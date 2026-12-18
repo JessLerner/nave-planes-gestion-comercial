@@ -29,7 +29,7 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       create temporary table sellers (id uuid primary key, team_id uuid, full_name text,
         individual_target integer, active boolean, staff_member_id uuid);
       create temporary table sales_operations (team_id uuid, seller_id uuid, brand text,
-        operation_date date, status text, total_collected numeric);
+        operation_date date, status text, total_collected numeric, scoring_status text, scoring_notes text);
       insert into hr_roles values (1, 'gerente',true,false), (2, 'supervisor',true,false), (3, null,true,true), (4,null,true,false), (5,null,false,true);
       update hr_roles set name='Vendedor' where id=3;
     `);

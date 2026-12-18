@@ -1,3 +1,4 @@
+import { LevelMetrics } from './LevelMetrics';
 import { AdministrativeOverview } from './AdministrativeOverview';
 import { selectCommercialPeriod } from '../../utils/commercialPeriod';
 import { useEffect, useState } from 'react';
@@ -12,6 +13,7 @@ type Team = { id: string; name: string; supervisor: string | null; manager: stri
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
+  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; canceled:number; replacements:number}[];
   overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
@@ -179,6 +181,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
+      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
       {report && overview && <>
         <AdministrativeOverview report={report} officialId={official?.id} />
         <FoxCommercialCutPanel month={report.month} currentMonth={report.today.slice(0, 7)}
@@ -213,7 +216,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   });
   const target = sellerId
     ? configuredTarget(sellers[0]?.individual_target)
-    : teams.length === 1 ? teamRows[0].target : null;
+    : teamRows.some(row => row.target !== null) ? teamRows.reduce((sum, row) => sum + (row.target ?? 0), 0) : null;
   const totalSales = count(sales);
   const pace = period.open && elapsed > 0
     ? commercialIndicators(totalSales, target, elapsed, days.totalWorkingDays)

@@ -1,7 +1,4 @@
-import { useEffect, useState } from 'react';
-import { useAuth } from '../../auth/AuthProvider';
-import { COMMERCIAL_GOAL_BRANDS, type CommercialGoalsReport } from '../../utils/commercialGoals';
-import { officialTarget, overviewMetrics } from '../../utils/administrativeOverview';
+import { overviewMetrics } from '../../utils/administrativeOverview';
 import { formatOperationalDate } from '../../utils/operationalCalendar';
 import type { Report } from './PacingDashboard';
 
@@ -18,37 +15,15 @@ function Metric({ label, value, hint }: { label: string; value: string; hint: st
   </div>;
 }
 
-function useTarget(id?: string) {
-  const { session } = useAuth();
-  const token = session?.access_token;
-  const [data, setData] = useState<ReturnType<typeof officialTarget> & { id: string; token: string }>();
-  useEffect(() => {
-    if (!token || !id) return;
-    const controller = new AbortController();
-    fetch('/api/commercial-goals?period=' + encodeURIComponent(id), {
-      headers: { Authorization: 'Bearer ' + token }, signal: controller.signal, cache: 'no-store',
-    }).then(async response => {
-      if (!response.ok) throw new Error();
-      const report: CommercialGoalsReport = await response.json();
-      if (report.periodId !== id) throw new Error();
-      if (!controller.signal.aborted) setData({ id, token, ...officialTarget(report.history) });
-    }).catch(() => {
-      if (!controller.signal.aborted) setData({ id, token, target: null, coverage: -1 });
-    });
-    return () => controller.abort();
-  }, [token, id]);
-  return data && data.id === id && data.token === token ? data : undefined;
-}
 
 export function AdministrativeOverview({ report, officialId }: { report: Report; officialId?: string }) {
-  const result = useTarget(officialId);
-  const target = result?.target ?? null;
+
+  const declared = report.teams.filter(team => team.id !== 'exception' && team.target_override != null);
+  const target = declared.length ? declared.reduce((sum, team) => sum + (team.target_override ?? 0), 0) : null;
   const { period, today, overview } = report;
   const roster = overview?.roster;
   const m = overviewMetrics(period, today, target, report.sales);
-  const hint = !officialId ? 'Sin período oficial' : !result ? 'Consultando objetivos…'
-    : result.coverage < 0 ? 'Objetivos no disponibles'
-    : result.coverage + ' de ' + COMMERCIAL_GOAL_BRANDS.length + ' marcas con meta oficial';
+  const hint = declared.length + ' equipos con objetivo declarado';
   const difference = m.projected != null && target ? m.projected - target : null;
   const daily = overview?.daily ?? [];
   const max = Math.max(1, ...daily.map(row => row.units));

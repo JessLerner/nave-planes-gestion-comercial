@@ -1,4 +1,4 @@
-import { overviewMetrics } from '../../utils/administrativeOverview';
+import { overviewMetrics, sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { formatOperationalDate } from '../../utils/operationalCalendar';
 import type { Report } from './PacingDashboard';
 
@@ -60,7 +60,7 @@ export function AdministrativeOverview({ report, officialId }: { report: Report;
       <Metric label="Vendedores activos" value={fmt(roster?.active ?? null)} hint={roster
         ? roster.covered + ' con equipo válido · ' + roster.uncovered + ' sin equipo válido · ' + roster.incomplete + ' incompletos'
         : 'Sin padrón de Legajos disponible'} />
-      <Metric label="Vendedores con cero planes" value={fmt(m.zero)} hint="Cobertura de ventas sin certificar" />
+      <Metric label="Vendedores con cero planes" value={fmt(sellersWithZeroPlans(report.sales_coverage_certified === true, report.sellers.map(row => row.id), report.sales))} hint={report.sales_coverage_certified ? 'Padrón del período' : 'Cobertura de ventas sin certificar'} />
       <Metric label="Ticket promedio" value={overview?.ticket != null ? money.format(overview.ticket) : '—'} hint={overview?.priced ? 'Total cobrado positivo · ' + overview.priced + ' de ' + m.total + ' ventas' : 'Sin importes válidos'} />
     </dl>
     {daily.length > 1 && <figure className={panel}>

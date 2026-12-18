@@ -13,6 +13,7 @@ type Team = { id: string; name: string; supervisor: string | null; manager: stri
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
+  sales_coverage_certified?: boolean;
   operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; canceled:number; replacements:number}[];
   overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];

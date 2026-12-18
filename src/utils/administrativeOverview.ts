@@ -40,3 +40,9 @@ export function overviewMetrics(
       : !average ? 'Sin ritmo disponible' : average * days.totalWorkingDays >= goal ? 'En ritmo' : 'Ritmo insuficiente',
   };
 }
+
+export function sellersWithZeroPlans(certified: boolean, sellerIds: Iterable<string>, sales: { seller_id: string | null; count: number }[]) {
+  if (!certified) return null;
+  const withSales = new Set(sales.filter(row => row.count > 0).map(row => row.seller_id));
+  return [...new Set(sellerIds)].filter(id => !withSales.has(id)).length;
+}

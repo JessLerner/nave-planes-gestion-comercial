@@ -1,3 +1,4 @@
+import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
 
@@ -42,7 +43,7 @@ export function LevelMetrics({ report, manager, team, seller }: {
     ['Cumplimiento', total && goal ? format.format(100 * total / goal) + '% · ' + total + ' de ' + goal : null],
     ['Proyectado', total && days.elapsedWorkingDays ? Math.round(total * days.totalWorkingDays / days.elapsedWorkingDays) : null],
     ['Días hábiles transcurridos / totales', days.elapsedWorkingDays + ' / ' + days.totalWorkingDays],
-    ['Vendedores con 0 planes', null],
+    ['Vendedores con 0 planes', sellersWithZeroPlans(report.sales_coverage_certified === true, roster, sales)],
     ['Vendedores con 1 plan registrado', total && roster.size ? [...roster].filter(id => bySeller.get(id) === 1).length : null],
     ['Equipos con menos de 10 planes registrados', !seller && total ? teams.filter(t => t.id !== 'exception' && (byTeam.get(t.id) ?? 0) < 10).length : null],
     ['Operaciones con cobro total', null], ['Operaciones con seña', null], ['Operaciones con descuento', null],

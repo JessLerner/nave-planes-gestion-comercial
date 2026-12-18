@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { officialTarget, overviewMetrics } from './administrativeOverview';
+import { officialTarget, overviewMetrics, sellersWithZeroPlans } from './administrativeOverview';
 import { COMMERCIAL_GOAL_BRANDS } from './commercialGoals';
 
 test('Empresa conserva sólo la revisión más reciente por marca y evita metas parciales', () => {
@@ -19,4 +19,11 @@ test('Ritmo del calendario, aporte grupal único, cobertura sin certificar y aus
   assert.equal(result.days.totalWorkingDays, 6);
   const missing = overviewMetrics(period, '2026-12-09', null, []);
   assert.deepEqual([missing.total, missing.zero, missing.percent, missing.projected], [null,null,null,null]);
+});
+
+test('Cero planes distingue cobertura, cero observado y casos sin ventas', () => {
+  const sales = [{seller_id:'a', count:1}, {seller_id:null, count:2}];
+  assert.equal(sellersWithZeroPlans(true, ['a'], sales), 0);
+  assert.equal(sellersWithZeroPlans(true, ['a','b','b'], sales), 1);
+  assert.equal(sellersWithZeroPlans(false, ['a','b'], sales), null);
 });

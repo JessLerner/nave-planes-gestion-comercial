@@ -7,8 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'rev12-session-'));
 const file = join(dir, 'test.html');
+const denial = process.argv.includes('--denial');
 const js = buildSync({
-  entryPoints:['scripts/rev12-session.jsx'], bundle:true, write:false,
+  entryPoints:[denial ? 'scripts/rev12-denial.jsx' : 'scripts/rev12-session.jsx'], bundle:true, write:false,
   define:{'process.env.NODE_ENV':'"production"'}
 }).outputFiles[0].text;
 writeFileSync(file, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
@@ -21,4 +22,4 @@ const html = execFileSync(chrome, ['--headless','--disable-background-networking
 });
 const status = html.match(/<output>([^<]*)<\/output>/)?.[1];
 if (status !== 'PASS') throw Error(status || 'Missing browser result');
-console.log('PASS: late role, account, refresh and expired Scoring responses');
+console.log(denial ? 'PASS: 401, 403, forbidden, empty scope and late responses' : 'PASS: late role, account, refresh and expired Scoring responses');

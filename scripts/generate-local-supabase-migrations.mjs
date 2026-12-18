@@ -68,6 +68,7 @@ const dependencyNotes = {
 };
 
 const candidateDependencyNotes = {
+  '20261217183000_incorporation_storage_scope_guard.sql': ['038/039: private incorporation requests and Storage policies'],
   '20261212220000_sales_subscription_client.sql': ['001 and 20261130170000: replace subscription-only uniqueness with subscription and client'],
   '20261130_053_preserve_profiles_during_roster_batch.sql': ['032/051: Legajos projection rebuild and roster review guards'],
   '20261211235000_commercial_goals_exclude_supervision.sql': ['053 and 20261129180000: roster eligibility and goal scope'],

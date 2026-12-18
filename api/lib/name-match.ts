@@ -51,3 +51,20 @@ export function matchesSupervisorContext(foxSupervisor: string | null | undefine
   if (!source.length || !target.length) return false;
   return source.every((token) => target.some((other) => sameToken(token, other)));
 }
+
+/**
+ * Identifies review candidates without treating approximate spelling or a
+ * current team assignment as proof of identity at the operation date.
+ */
+export function sellerNameCandidates<T extends NameCandidate>(sourceName: string, candidates: readonly T[]) {
+  const tokens = (name: string) => new Set(normalizeName(name).split(' ').filter(token => token.length > 1));
+  const source = tokens(sourceName);
+  if (source.size < 2) return [];
+
+  return candidates.flatMap(candidate => {
+    const target = tokens(candidate.full_name);
+    if (![...source].every(token => target.has(token))) return [];
+    const match = source.size === target.size ? 'full_name' as const : 'omitted_names' as const;
+    return [{ candidate, match }];
+  });
+}

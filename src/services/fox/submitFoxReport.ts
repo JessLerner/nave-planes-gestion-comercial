@@ -10,6 +10,7 @@ export async function submitFoxReport(input: {
   extractedAt: string;
   fileName: string;
   preview: FoxLeadReportPreview;
+  reportMode?: 'official_month' | 'custom';
 }): Promise<FoxImportResult> {
   const { accessToken, snapshotDate, periodStart, extractedAt, fileName, preview } = input;
   if (!accessToken || !snapshotDate || !periodStart || periodStart > snapshotDate || !extractedAt || preview.invalidRows > 0 || preview.rows.length === 0 || preview.rows.length > 20000) {
@@ -18,7 +19,7 @@ export async function submitFoxReport(input: {
   const response = await fetch('/api/fox-leads-import', {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName, fileHash: preview.sha256, leads: preview.rows }),
+    body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName, fileHash: preview.sha256, leads: preview.rows, reportMode:input.reportMode }),
   });
   const result = await response.json() as FoxImportResult;
   if (!response.ok || !result.success) throw new Error(result.message || 'La importación fue rechazada.');

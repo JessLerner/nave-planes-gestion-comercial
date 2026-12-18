@@ -10,7 +10,7 @@ chrome.runtime.onConnectExternal.addListener(port => {
   navePorts.set(tabId, port);
   port.onMessage.addListener(message => {
     const request = naveRequests.get(message?.id);
-    if (!request || request.port !== port || message.type !== 'navefox:import-result') return;
+    if (!request || request.port !== port || message.type !== request.responseType) return;
     naveRequests.delete(message.id);
     clearTimeout(request.timer);
     request.resolve(message);
@@ -23,14 +23,17 @@ chrome.runtime.onConnectExternal.addListener(port => {
   });
 });
 function hasNaveConnection() { return navePorts.size > 0; }
-function sendNaveReport(report) {
+function requestNave(type, responseType, payload = {}, timeout = 120000) {
   const port = navePorts.values().next().value;
   if (!port) return Promise.resolve(null);
   const id = crypto.randomUUID();
   return new Promise(resolve => {
-    const timer = setTimeout(() => { naveRequests.delete(id); resolve(null); }, 120000);
-    naveRequests.set(id, {port,resolve,timer});
-    try { port.postMessage({type:'navefox:import-report',id,...report}); }
+    const timer = setTimeout(() => { naveRequests.delete(id); resolve(null); }, timeout);
+    naveRequests.set(id, {port,resolve,timer,responseType});
+    try { port.postMessage({type,id,...payload}); }
     catch { clearTimeout(timer); naveRequests.delete(id); resolve(null); }
   });
 }
+function sendNaveReport(report) { return requestNave('navefox:import-report', 'navefox:import-result', report); }
+function checkNaveSession() { return requestNave('navefox:health', 'navefox:health-result', {}, 5000); }
+function checkPersistedReport(pending) { return requestNave('navefox:check-persisted', 'navefox:persisted-result', pending, 15000); }

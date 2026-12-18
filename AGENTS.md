@@ -45,7 +45,7 @@ Trabajar sólo sobre el alcance pedido. Preservar los circuitos existentes y no 
 ## Integraciones: estado verificable
 
 - **Supabase:** implementado en código para autenticación, datos operativos, migraciones, RLS y Edge Functions. Aplicación remota, políticas actuales y datos reales deben verificarse en el entorno correspondiente.
-- **Cloudflare:** Worker y configuración existen en el repositorio; no constituyen prueba de despliegue ni de que la revisión local esté activa.
+- **Cloudflare:** NAVE.Plan se sirve desde el Worker `gestioncomercial`. GitHub Pages publica un artefacto distinto y su resultado no acredita la publicación del Worker.
 - **FoxCRM:** existen parser de reportes, endpoints, migraciones de snapshots/mapeos y RPC de importación. El mapeo y las sugerencias respetan la estructura; no afirmar sincronización automática o datos actuales sin evidencia del entorno.
 - **Google Sheets / Drive:** el extractor solicita scopes de sólo lectura. La Edge Function de scoring guarda una corrida y espejo de filas; la fuente no debe modificarse y sus categorías no se traducen automáticamente a aprobación/rechazo.
 - **App Control Operaciones:** existe una Edge Function de lectura que exige vendedores `{ name, active }` y no modifica Parte Diario. La disponibilidad de Apps Script, sus secretos y su programación no están verificados por el repositorio.
@@ -55,13 +55,13 @@ Trabajar sólo sobre el alcance pedido. Preservar los circuitos existentes y no 
 
 - Crear migraciones incrementales, ordenadas y revisables en `supabase/migrations/`; no editar ni reordenar migraciones históricas aplicadas.
 - No ejecutar migraciones remotas, `supabase link`, `db push`, SQL en producción ni reinicios sin autorización explícita. Nunca ejecutar en producción `20261030_012_reset_roster_foundation.sql`: su propósito histórico es destructivo para la nómina/proyecciones.
-- Para pruebas locales aisladas, `scripts/generate-local-supabase-migrations.mjs` copia las migraciones a `.local-supabase/` y genera un manifiesto. `supabase/migrations/` sigue siendo la fuente de verdad. No versionar valores de `supabase status --output env`.
+- Cuando una validación de migración requiera una base local, `scripts/generate-local-supabase-migrations.mjs` copia las migraciones a `.local-supabase/` y genera un manifiesto. `supabase/migrations/` sigue siendo la fuente de verdad. No versionar valores de `supabase status --output env`.
 - Antes de utilizar `NAVE_TEST_DATABASE_URL`, verificar que apunte sólo a `127.0.0.1:54322` o `localhost:54322`. Las pruebas locales deben usar datos sintéticos y revertir sus transacciones.
 - No iniciar, detener, reiniciar ni resetear Supabase/Docker salvo que la tarea lo autorice expresamente.
 
 ## Comandos disponibles
 
-No instalar dependencias ni iniciar servicios salvo autorización. Los scripts declarados actualmente son:
+Usar los comandos correspondientes al cambio. El entorno local y sus servicios son opcionales para una entrega normal.
 
 ```powershell
 npm run lint                 # tsc --noEmit
@@ -79,42 +79,23 @@ node scripts/run-local-resource-update-integration.mjs
 
 Los comandos de Supabase local y su secuencia documentada están en `docs/LOCAL_SUPABASE_BOOTSTRAP.md`; no ejecutarlos por defecto. Los glob de pruebas pueden depender del shell: confirmar los archivos ejecutados y reportar cualquier limitación.
 
-## Política de cambios y entrega
+## Entrega y publicación de NAVE.Plan
 
-- Antes de editar, revisar estado de Git y los archivos involucrados. Puede haber trabajo simultáneo: no modificar, formatear, restaurar ni incluir cambios ajenos.
-- Modificar lo mínimo necesario. Mantener compatibilidad de contratos, datos históricos, autorizaciones y proyecciones; añadir o actualizar pruebas proporcionadas cuando corresponda.
-- Prohibido hacer `commit`, `push`, despliegue, publicación, cambio de secretos o cualquier operación sobre producción sin autorización explícita.
-- No declarar éxito por la mera presencia de código, una migración o un contenedor. Informar separadamente: **implementado**, **probado** (con comando/entorno), **pendiente** y **bloqueado**.
-- Una funcionalidad está terminada sólo si: cumple el alcance y criterios acordados; preserva flujos existentes; valida autorización y datos sensibles; tiene pruebas pertinentes ejecutadas o una limitación explicada; y su estado de migración/despliegue se comunica sin inferencias.
-- Cada funcionalidad debe incluir una revisión del código directamente relacionado para identificar simplificaciones seguras.
-- Sólo se elimina código cuando se comprueba que no tiene consumidores y existen pruebas suficientes.
-- Se actualiza documentación existente antes de crear nuevos archivos.
-- El Panel es la fuente operativa de tareas y seguimiento.
-- El repositorio no debe acumular informes repetidos ni transcripciones de conversaciones como documentación vigente.
-- No se realizan auditorías generales salvo necesidad técnica concreta y autorizada.
-- Cuando haya ajustes visuales junto con una función operativa pendiente, priorizar la función autorizada. La visibilidad de una opción no concede permisos: la autorización del backend y RLS sigue siendo obligatoria.
+1. Leer el `AGENTS.md` raíz de `origin/main` al iniciar o retomar y revisar estado de Git, rama y HEAD. Consultar la tarea del Panel una vez y reutilizar su evidencia vigente. Preservar el trabajo ajeno. Acotar el cambio al circuito pedido.
+2. Resolver el fallo en el punto donde ocurre y verificar el circuito afectado. Para código del Worker o frontend, usar la compilación real de entrega (`npm run build:cloudflare`) o su resultado en CI para la misma revisión. Para documentación, revisar el diff. Usar pruebas aisladas únicamente si un fallo concreto o una migración de riesgo lo requiere. Evitar repetir validaciones acreditadas para la misma revisión y el mismo entorno.
+3. Cuando Jesica autorice publicar un cambio identificado, llevar esa revisión a `main` por el flujo del repositorio y completar su publicación en el Worker `gestioncomercial`. La autorización de publicación cubre el commit, push, integración y despliegue necesarios para esa entrega. Confirmar qué revisión y mecanismo están activos en Cloudflare. Si Workers Builds publica desde `main`, seguir esa ejecución hasta su resultado y evitar ejecutar además `npm run cf:deploy`. Si el despliegue es manual, usar ese comando desde la revisión autorizada y limpia. Las migraciones remotas, los cambios de secretos y las operaciones irreversibles requieren autorización específica.
+4. Confirmar en Cloudflare la revisión con tráfico y verificar la acción afectada en https://gestioncomercial.naveplan.workers.dev/. Usar comprobaciones de lectura cuando alcancen. Si el circuito requiere una sesión o una escritura real, identificar la validación exacta que falta y usar el acceso y los datos autorizados. La portada o una respuesta HTTP 200 sólo acreditan disponibilidad de esa ruta.
+5. Si falla una etapa, identificar el error de compilación, despliegue o ejecución y corregirlo dentro del alcance. Avisar enseguida si falta un acceso o decisión de Jesica y continuar el trabajo independiente. Cerrar la entrega con la revisión activa y el resultado del circuito, o con el bloqueo concreto.
 
-## Coordinación entre agentes, sesiones y fuentes de verdad
+## Panel y continuidad
 
-- El Panel de seguimiento es la fuente central de tareas, estados, decisiones, bloqueos y evidencias; `AGENTS.md` contiene las instrucciones operativas; Git conserva la trazabilidad del código.
-- El único archivo de instrucciones versionado es el AGENTS.md de la raíz. Los worktrees deben tomar su contenido de main. Toda modificación de reglas se propone en una revisión del archivo raíz.
-- Al comenzar o retomar una tarea, todo agente debe consultar estas tres fuentes, identificar la rama, HEAD, worktree y cambios ajenos, y reconstruir el contexto desde ellas sin depender de conversaciones previas.
-- Al cambiar de agente, sesión o cuenta se aplica el mismo procedimiento. Al finalizar una fase verificable, el agente actualiza la tarea existente del Panel con la evidencia real, manteniendo separadas las señales de código, pruebas, validación externa y publicación.
-
-## PaginaSeguimientoNave
-
-- El seguimiento operativo de NAVE.Plan se realiza exclusivamente mediante el plugin [PaginaSeguimientoNave](plugin://dev-6b087f2b5e58819187d06adefb6d0ee5@created-by-me-remote). Usar `project_instructions`, `list_tasks`, `get_task` y `update_task`.
-- Antes de comenzar y antes de modificar, consultar el Panel; al comenzar o retomar, consultar `project_instructions` y `list_tasks`, leer la tarea con `get_task` y registrar rama, HEAD, worktree y cambios ajenos relevantes. Al cambiar de cuenta, sesión o entorno, reconstruir el contexto desde `AGENTS.md`, Git y el Panel.
-- Usar `create_task` sólo cuando no exista una tarea correspondiente y se haya justificado su creación.
-- Antes de actualizar, releer con `get_task` y enviar a `update_task` el cambio mínimo con `expectedRevision` obtenido de esa lectura vigente. Ante un conflicto, releer, conciliar y reintentar sin sobrescribir cambios ajenos; confirmar con `get_task`.
-- Si falla el acceso al Panel, registrar el bloqueo en la documentación disponible y detener sólo las acciones que dependan de esa trazabilidad.
-- Al cerrar cada fase verificable, actualizar la tarea existente con hechos y próximo paso único. Mantener cuatro señales independientes: `code`, `test`, `external` y `publication`, con fecha y evidencia concreta. Código, commits, migraciones y pruebas locales no acreditan aplicación, despliegue ni validación externa.
-- Sólo usar `Completada` cuando todos los criterios de aceptación estén satisfechos con evidencia. Si falta validación, usar `Para probar`; si depende de una autorización, ambiente o decisión real, usar `Bloqueada` con causa y acción siguiente.
-- La disponibilidad del Panel no concede autorización productiva ni autoriza cambios de código, secretos, migraciones remotas o servicios externos. Registrar commits, migraciones, pruebas y despliegues únicamente cuando estén acreditados. Mantener Scoring aislado, Parte Diario externo hasta migración validada, hojas privadas sólo desde backend y Mora/cobranza fuera de alcance salvo decisión explícita de Jesica.
+- El `AGENTS.md` raíz de `main` contiene las reglas vigentes, Git registra el código y PaginaSeguimientoNave registra decisiones, tareas y evidencia. El Panel está en https://nave-plan-seguimiento.dotingsloth1.chatgpt.site/.
+- Usar `project_instructions`, `list_tasks` y `get_task` para ubicar el trabajo. Al cierre o ante un bloqueo que requiera intervención, releer la tarea y enviar a `update_task` sólo el cambio necesario con `expectedRevision`. Ante un conflicto, releer y conciliar. Mantener `code`, `test`, `external` y `publication` con evidencia real. Si el Panel falla, continuar el trabajo autorizado y registrar la evidencia cuando vuelva.
+- Usar `Completada` con la aceptación verificada, `Para probar` si falta comprobar el circuito y `Bloqueada` si falta una dependencia real. Mantener Scoring independiente, Parte Diario externo hasta su migración validada, hojas privadas sólo desde backend y Mora/cobranza fuera de alcance salvo decisión de Jesica.
 
 ## Prioridad de entrega y política de resguardos — decisión 27/11/2026
 
-- **Meta operativa:** terminar el código de los módulos prioritarios de NAVE.Plan en tres días, con horizonte de trabajo hasta el 30/11/2026. Priorizar implementaciones concretas, integración y publicación de funciones ya aprobadas. No prometer que la totalidad de la plataforma quedará operativa si existen dependencias reales; informar inmediatamente el alcance realizable.
+- **Meta operativa:** priorizar la corrección y publicación de los circuitos autorizados, con verificación en la plataforma real.
 - **No repetir trabajo acreditado:** reutilizar pruebas, decisiones y evidencias registradas en Git y el Panel. No abrir auditorías generales, nuevos planes extensos ni rondas adicionales de pruebas sin un cambio funcional o riesgo concreto que lo justifique. Resolver bloqueos puntuales y continuar los frentes independientes.
 - **Datos actuales:** la responsable del proyecto declara que, por ahora, los datos actuales de las tablas productivas son reconstruibles o reemplazables y que muchos están desactualizados. No asumir que constituyen una base definitiva ni detener reiteradamente el desarrollo por su conservación. Esto **no** autoriza borrar datos reales, historiales, identidades o secretos sin identificar los efectos y recibir autorización específica.
 - **Supabase Free:** el proyecto no dispone de un servicio de respaldo administrado utilizable para esta publicación. No exigir recuperación puntual ni respaldo administrado inexistente como condición de avance. El respaldo lógico del 24/11 ya se generó y se restauró aisladamente con éxito: conservar esa evidencia, sin volver a respaldar el respaldo ni repetir su restauración por rutina.

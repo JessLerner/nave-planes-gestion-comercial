@@ -37,6 +37,23 @@ import {
   validateAdvanceEligibility,
 } from '../utils/businessLogic';
 
+function normalizeMonthlyConfig(config?: {
+  id: string; start_date: string; end_date: string; min_sales_for_advance: number;
+  max_advance_amount: number; advance_deadline: string; default_team_target_per_seller: number;
+} | null): MonthlyConfig {
+  if (!config) return DEFAULT_MONTHLY_CONFIG;
+  const start = new Date(config.start_date + 'T12:00:00');
+  return {
+    id: config.id, year: start.getFullYear(), month: start.getMonth() + 1,
+    month_name: start.toLocaleDateString('es-AR', { month: 'long' }),
+    start_date: config.start_date, end_date: config.end_date,
+    working_days: calculateWorkingDays(config.start_date, config.end_date).totalWorkingDays,
+    min_sales_for_advance: Number(config.min_sales_for_advance),
+    max_advance_amount: Number(config.max_advance_amount),
+    advance_deadline_day: new Date(config.advance_deadline + 'T12:00:00').getDate(),
+    default_team_target_per_seller: Number(config.default_team_target_per_seller),
+  };
+}
 interface AppContextType {
   currentUser: User;
   setCurrentUser: (user: User) => void;
@@ -66,8 +83,6 @@ interface AppContextType {
   // Selected filters
   selectedTeamId: string;
   setSelectedTeamId: (id: string) => void;
-  selectedMonth: string;
-  setSelectedMonth: (month: string) => void;
 
   // Sync state
   isSyncingDataExtractor: boolean;
@@ -80,7 +95,6 @@ interface AppContextType {
   requestAdvance: (sellerId: string, amount: number, reason: string) => Promise<{ success: boolean; message: string }>;
   reviewAdvance: (advanceId: string, status: 'approved' | 'rejected', notes?: string) => Promise<{ success: boolean; message: string }>;
   distributeLeads: (sellerId: string, count: number, source: any) => void;
-  updateMonthlyConfig: (config: Partial<MonthlyConfig>) => void;
   updatePriceListItem: (item: PriceListItem) => void;
   addPriceListItem: (item: Omit<PriceListItem, 'id' | 'updated_at'>) => void;
   updateCandidateStage: (candidateId: string, stage: Candidate['stage']) => void;
@@ -137,11 +151,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   const [leadDistributions, setLeadDistributions] = useState<LeadDistribution[]>(EMPTY_LEADS);
 
   const [selectedTeamId, setSelectedTeamId] = useState<string>('all');
-  const [selectedMonth, setSelectedMonth] = useState<string>('2026-10');
   const [isSyncingDataExtractor, setIsSyncingDataExtractor] = useState<boolean>(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>('Sin sincronización previa');
 
-  // Load from backend on start
+  useEffect(() => {
+    let active = true;
+    const reload = () => {
+      fetch('/api/operational-data', { headers: { Authorization: `Bearer ${accessToken}` } })
+        .then(res => res.json()).then(res => {
+          if (active && res.success && res.data) setMonthlyConfig(normalizeMonthlyConfig(res.data.monthly_config));
+        }).catch(() => undefined);
+    };
+    window.addEventListener('naveplan:calendar-updated', reload);
+    return () => {
+      active = false;
+      window.removeEventListener('naveplan:calendar-updated', reload);
+    };
+  }, [accessToken]);
+
+  // Load from backend on start.
   useEffect(() => {
     fetch('/api/operational-data', { headers: { Authorization: `Bearer ${accessToken}` } })
       .then(res => res.json())
@@ -185,20 +213,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
               loss_reasons: lead.loss_reasons || {},
             })));
           }
-          if (d.monthly_config) {
-            const config = d.monthly_config;
-            const start = new Date(`${config.start_date}T12:00:00`);
-            setMonthlyConfig({
-              id: config.id,
-              year: start.getFullYear(), month: start.getMonth() + 1,
-              month_name: start.toLocaleDateString('es-AR', { month: 'long' }),
-              start_date: config.start_date, end_date: config.end_date,
-              working_days: calculateWorkingDays(config.start_date, config.end_date).totalWorkingDays,
-              min_sales_for_advance: Number(config.min_sales_for_advance), max_advance_amount: Number(config.max_advance_amount),
-              advance_deadline_day: new Date(`${config.advance_deadline}T12:00:00`).getDate(),
-              default_team_target_per_seller: Number(config.default_team_target_per_seller),
-            });
-          }
+          setMonthlyConfig(normalizeMonthlyConfig(d.monthly_config));
           if (d.price_lists) setPriceLists(d.price_lists.map((item: any) => ({ ...item, cuota_1_value: Number(item.cuota_1_value || 0), factory_quota_value: Number(item.factory_quota_value || 0), car_value: Number(item.car_value || 0), bonus_discount: Number(item.bonus_discount || 0), active: true })));
           if (d.wage_advances) setWageAdvances(d.wage_advances.map((advance: any) => ({ ...advance, amount: Number(advance.amount), min_sales_required: Number(advance.min_sales_for_advance) })));
           setLastSyncTime(new Date().toLocaleString('es-AR'));
@@ -586,13 +601,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     });
   };
 
-  const updateMonthlyConfig = (newConf: Partial<MonthlyConfig>) => {
-    setMonthlyConfig(prev => {
-      const next = { ...prev, ...newConf };
-      syncToBackend({ monthlyConfig: next });
-      return next;
-    });
-  };
 
   const updatePriceListItem = (item: PriceListItem) => {
     if ((currentUser.role !== 'admin' && currentUser.role !== 'direccion')) return;
@@ -740,8 +748,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         recommendations,
         selectedTeamId,
         setSelectedTeamId,
-        selectedMonth,
-        setSelectedMonth,
         isSyncingDataExtractor,
         syncDataExtractor,
         lastSyncTime,
@@ -750,7 +756,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         requestAdvance,
         reviewAdvance,
         distributeLeads,
-        updateMonthlyConfig,
         updatePriceListItem,
         addPriceListItem,
         updateCandidateStage,

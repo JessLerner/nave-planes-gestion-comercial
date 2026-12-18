@@ -112,10 +112,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         order by entry_date desc
       `, scopedTeamFilter.params),
       pool.query(`
-        select id, start_date, end_date, min_sales_for_advance, max_advance_amount, advance_deadline,
+        select id, start_date::text, end_date::text, min_sales_for_advance, max_advance_amount, advance_deadline::text,
                default_team_target_per_seller
         from public.monthly_config
-        where current_date between start_date and end_date
+        where (now() at time zone 'America/Argentina/Buenos_Aires')::date between start_date and end_date
         order by start_date desc limit 1
       `),
       pool.query(`

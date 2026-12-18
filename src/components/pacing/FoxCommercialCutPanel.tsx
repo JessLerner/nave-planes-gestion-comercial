@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
-import { foxCutRequest, selectFoxMonth } from '../../utils/foxCommercialCut';
+import { foxExtractionDate, foxCutRequest, selectFoxMonth } from '../../utils/foxCommercialCut';
+import { argentinaDate } from '../../utils/commercialPeriod';
 import { formatOperationalDate } from '../../utils/operationalCalendar';
 
 const number = new Intl.NumberFormat('es-AR');
@@ -31,6 +32,7 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, cur
 
   const current = token && url && result?.token === token && result.url === url ? result : undefined;
   const cut = selectFoxMonth(current?.payload, scope, month, currentMonth);
+  const extracted = foxExtractionDate(current?.payload, argentinaDate());
   const rows = cut ? [
     ['Leads', cut.counts.total_leads], ['Sin gestión', cut.counts.sin_gestion], ['Con gestión', cut.counts.con_gestion],
     ['Abiertos', cut.counts.abiertos], ['Cerrados', cut.counts.cerrados], ['Leads marcados vendidos', cut.counts.vendidos],
@@ -40,7 +42,10 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, cur
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
         <h3 id="fox-commercial-cut" className="font-semibold">Fox CRM · {month} · {month < currentMonth ? 'Historial oficial' : 'Corte mensual'}</h3>
-        {cut && <p className="text-sm text-slate-400">Corte del {formatOperationalDate(cut.date)} · Equipos vinculados en tu alcance</p>}
+        {cut && <p className="text-sm text-slate-400">{month === currentMonth
+          ? (extracted ? 'Extracción del ' + formatOperationalDate(extracted) + ' (ART)' : 'Fecha de extracción sin acreditar')
+            + ' · Fecha nominal ' + formatOperationalDate(cut.date)
+          : 'Cierre del ' + formatOperationalDate(cut.date)} · Equipos vinculados en tu alcance</p>}
       </div>
       {month === currentMonth && <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>}
     </div>

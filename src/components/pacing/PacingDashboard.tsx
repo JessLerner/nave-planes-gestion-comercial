@@ -12,7 +12,7 @@ type Team = { id: string; name: string; supervisor: string | null; manager: stri
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
-  overview?: { ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
+  overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];

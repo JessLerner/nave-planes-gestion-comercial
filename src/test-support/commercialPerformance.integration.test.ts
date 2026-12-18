@@ -21,7 +21,7 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
   try {
     await db.query('begin');
     await db.query(`
-      create temporary table hr_roles (id integer primary key, app_role_mapping text, active boolean, creates_seller_record boolean);
+      create temporary table hr_roles (id integer primary key, app_role_mapping text, active boolean, creates_seller_record boolean, name text);
       create temporary table staff_members (id uuid primary key, role_id integer, full_name text,
         active boolean, effective_manager_staff_id uuid, roster_incomplete_reason text, roster_sells_in_own_team boolean default false);
       create temporary table teams (id uuid primary key, name text, active boolean,
@@ -31,6 +31,7 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       create temporary table sales_operations (team_id uuid, seller_id uuid, brand text,
         operation_date date, status text, total_collected numeric);
       insert into hr_roles values (1, 'gerente',true,false), (2, 'supervisor',true,false), (3, null,true,true), (4,null,true,false), (5,null,false,true);
+      update hr_roles set name='Vendedor' where id=3;
     `);
     await db.query(`
       insert into staff_members (id,role_id,full_name,active,effective_manager_staff_id) values ($1,1,'Gerencia A',true,null), ($2,1,'Gerencia B',true,null),
@@ -93,6 +94,7 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     assert.equal((await mixed()).overview, null);
     await db.query('update sales_operations set total_collected=case when seller_id=$1 then 100 when seller_id=$2 then 200 else 0 end', [dualSeller, sellerA]);
     const summary = (await read('admin', null, [teamA, teamB], staff, true)).overview;
+    assert.deepEqual(summary.roster, {active:3, covered:2, incomplete:1, uncovered:0});
     assert.equal(summary.ticket, 150);
     assert.equal(summary.priced, 2);
     assert.deepEqual(summary.daily.map((row: { units: number }) => row.units), [1, 1, 1]);

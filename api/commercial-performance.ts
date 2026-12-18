@@ -137,6 +137,16 @@ export const commercialPerformanceQuery = `
         from sales
         join visible_sellers s on s.id = sales.seller_id
         where not $7::boolean and not s.is_supervision
+      ), active_vendor_staff as (
+        select staff.id, staff.roster_incomplete_reason is not null as incomplete,
+          exists (
+            select 1 from current_sellers c join public.sellers s on s.id = c.id
+            where s.staff_member_id = staff.id and c.team_id <> 'exception'
+          ) as covered
+        from public.staff_members staff
+        join public.hr_roles job on job.id = staff.role_id
+        where $2::text in ('admin','direccion') and staff.id = any($4::uuid[])
+          and staff.active and job.name = 'Vendedor'
       ), report_teams as (
         select id::text as id, name, supervisor, manager, manager_id, target_override from scoped_teams
         union all
@@ -146,6 +156,11 @@ export const commercialPerformanceQuery = `
       )
       select case when $2::text in ('admin','direccion') then (
                select jsonb_build_object(
+                 'roster', (select jsonb_build_object(
+                   'active', count(*), 'covered', count(*) filter (where covered),
+                   'incomplete', count(*) filter (where incomplete),
+                   'uncovered', count(*) filter (where not covered and not incomplete)
+                 ) from active_vendor_staff),
                  'ticket', round(avg(total_collected) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric), 2),
                  'priced', count(*) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric),
                  'daily', (select jsonb_agg(d order by d.day) from (

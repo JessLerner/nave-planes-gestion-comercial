@@ -44,8 +44,8 @@ export function AdministrativeOverview({ report, officialId }: { report: Report;
   const result = useTarget(officialId);
   const target = result?.target ?? null;
   const { period, today, overview } = report;
-  const roster = period.open ? report.sellers : !officialId && report.month === today.slice(0, 7) ? report.current_roster : null;
-  const m = overviewMetrics(period, today, target, roster, report.sales);
+  const roster = overview?.roster;
+  const m = overviewMetrics(period, today, target, report.sales);
   const hint = !officialId ? 'Sin período oficial' : !result ? 'Consultando objetivos…'
     : result.coverage < 0 ? 'Objetivos no disponibles'
     : result.coverage + ' de ' + COMMERCIAL_GOAL_BRANDS.length + ' marcas con meta oficial';
@@ -82,8 +82,10 @@ export function AdministrativeOverview({ report, officialId }: { report: Report;
       <Metric label="Promedio diario" value={fmt(m.average)} hint="Planes por día hábil transcurrido" />
       <Metric label="Proyección al cierre" value={fmt(m.projected)} hint={difference == null ? 'Al ritmo actual · sin comparación' : difference === 0 ? 'En línea con la meta' : fmt(Math.abs(difference)) + (difference > 0 ? ' por encima de la meta' : ' por debajo de la meta')} />
       <Metric label="Ritmo necesario" value={fmt(m.required)} hint={'Planes por día hábil · quedan ' + m.days.remainingWorkingDays} />
-      <Metric label="Vendedores activos" value={fmt(m.active)} hint={m.active ? 'Padrón actual sin Supervisión' : 'Sin padrón disponible'} />
-      <Metric label="Vendedores con cero planes" value={fmt(m.zero)} hint={m.zero == null ? 'Sin cruce de padrón y ventas' : 'Del padrón activo en Operaciones'} />
+      <Metric label="Vendedores activos" value={fmt(roster?.active ?? null)} hint={roster
+        ? roster.covered + ' con equipo válido · ' + roster.uncovered + ' sin equipo válido · ' + roster.incomplete + ' incompletos'
+        : 'Sin padrón de Legajos disponible'} />
+      <Metric label="Vendedores con cero planes" value={fmt(m.zero)} hint="Cobertura de ventas sin certificar" />
       <Metric label="Ticket promedio" value={overview?.ticket != null ? money.format(overview.ticket) : '—'} hint={overview?.priced ? 'Total cobrado positivo · ' + overview.priced + ' de ' + m.total + ' ventas' : 'Sin importes válidos'} />
     </dl>
     {daily.length > 1 && <figure className={panel}>

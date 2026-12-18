@@ -22,12 +22,10 @@ export function officialTarget(history: Goal[]) {
 
 export function overviewMetrics(
   period: { start: string; end: string }, today: string, target: number | null,
-  roster: { id: string }[] | null, sales: { seller_id: string | null; count: number }[],
+  sales: { seller_id: string | null; count: number }[],
 ) {
   const days = calculateWorkingDays(period.start, period.end, today);
   const total = sales.reduce((sum, row) => sum + row.count, 0) || null;
-  const sellers = new Set(roster?.map(row => row.id));
-  const contributors = new Set(sales.filter(row => row.count > 0).map(row => row.seller_id));
   const average = total && days.elapsedWorkingDays ? total / days.elapsedWorkingDays : null;
   const projected = average && today <= period.end ? Math.round(average * days.totalWorkingDays) : null;
   const goal = target && target > 0 ? target : null;
@@ -35,8 +33,8 @@ export function overviewMetrics(
   const required = total && goal && days.remainingWorkingDays
     ? Math.max(0, goal - total) / days.remainingWorkingDays : null;
   return { days, total, average, projected, required, percent,
-    active: roster?.length ? sellers.size : null,
-    zero: total && sellers.size ? [...sellers].filter(id => !contributors.has(id)).length : null,
+    // Neither a partial roster nor the presence of sales certifies complete coverage.
+    zero: null,
     status: !total ? 'Sin operaciones informadas' : !goal ? 'Sin meta comparable'
       : total >= goal ? 'Objetivo alcanzado' : !days.remainingWorkingDays ? 'Por debajo de la meta'
       : !average ? 'Sin ritmo disponible' : average * days.totalWorkingDays >= goal ? 'En ritmo' : 'Ritmo insuficiente',

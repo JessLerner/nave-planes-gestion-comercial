@@ -10,14 +10,13 @@ test('Empresa conserva sólo la revisión más reciente por marca y evita metas 
     { ...goals[0], id: '11', kind: 'ideal_team', value: 80 }]).target, 62);
 });
 
-test('Ritmo del calendario, aporte grupal único, padrón sin duplicados y ausencia de datos', () => {
+test('Ritmo del calendario, aporte grupal único, cobertura sin certificar y ausencia de datos', () => {
   const period = { start: '2026-12-07', end: '2026-12-13' };
-  const roster = [{ id: 'a' }, { id: 'b' }, { id: 'a' }];
-  const result = overviewMetrics(period, '2026-12-09', 12, roster, [
+  const result = overviewMetrics(period, '2026-12-09', 12, [
     { seller_id: 'a', count: 3 }, { seller_id: null, count: 1 },
   ]);
-  assert.deepEqual([result.total, result.active, result.zero, result.projected, result.required], [4, 2, 1, 8, 8/3]);
+  assert.deepEqual([result.total, result.zero, result.projected, result.required], [4, null, 8, 8/3]);
   assert.equal(result.days.totalWorkingDays, 6);
-  const missing = overviewMetrics(period, '2026-12-09', null, roster, []);
+  const missing = overviewMetrics(period, '2026-12-09', null, []);
   assert.deepEqual([missing.total, missing.zero, missing.percent, missing.projected], [null,null,null,null]);
 });

@@ -220,7 +220,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   for (const sale of sales) brands.set(sale.brand, (brands.get(sale.brand) ?? 0) + sale.count);
   const unassigned = count(sales.filter(sale => sale.seller_id === null));
   const stats = [
-    ['Ventas acumuladas', totalSales],
+    ['Ventas de Operaciones', totalSales],
     ['Objetivo', target ?? 'Sin meta disponible'],
     ['Cumplimiento', pace?.achievement != null ? `${pace.achievement}%` : '—'],
     ['Proyección al cierre', pace?.projectedSales ?? '—'],
@@ -250,7 +250,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               </div>
             ))}
           </dl>
-          {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. La cobertura de fuentes externas se informa por separado.</p>}
+          {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. Los leads marcados como vendidos en Fox se muestran por separado y no se suman a Operaciones.</p>}
           {pace && <p className="text-sm text-slate-300">
             Ritmo actual: {pace.dailyPace} ventas por día hábil
             {pace.requiredDailyPace !== null && ` · Ritmo necesario: ${pace.requiredDailyPace}`}
@@ -264,7 +264,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <table className="w-full text-sm">
                 <thead className="bg-slate-800 text-slate-300">
                   <tr><th scope="col" className="px-4 py-3 text-left">{period.open ? 'Equipo y responsables' : 'Equipo registrado'}</th>
-                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', 'Ventas', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
+                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {teamRows.map(team => (
@@ -311,7 +311,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-slate-300">
-                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas</th><th scope="col" className={cell}>Meta individual</th></tr>
+                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>Meta individual</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {sellers.map(seller => (

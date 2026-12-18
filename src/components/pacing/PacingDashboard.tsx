@@ -1,3 +1,5 @@
+import { AdministrativeOverview } from './AdministrativeOverview';
+import { selectCommercialPeriod } from '../../utils/commercialPeriod';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
@@ -9,7 +11,8 @@ import { configuredCommercialTarget, commercialIndicators } from '../../utils/co
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
-type Report = {
+export type Report = {
+  overview?: { ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
@@ -97,6 +100,9 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
     }
   }
   const selectedSeller = sellers.has(sellerId) ? sellerId : '';
+  const overview = (user?.role === 'admin' || user?.role === 'direccion')
+    && !selectedManager && !selectedTeam && !selectedSeller;
+  const official = report && selectCommercialPeriod(report.month, report.today, report.periods, periodId || undefined);
 
   return (
     <div className="space-y-5">
@@ -110,8 +116,8 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
           <p className="text-sm text-slate-400">Ventas registradas en Operaciones, excluidas las caídas</p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="grid gap-1 text-sm text-slate-300">
+        <div className="flex min-w-0 max-w-full flex-wrap items-end gap-3">
+          <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
             Mes
             <input type="month" className={field} value={month} min="2000-01" max="2099-12"
               onChange={event => {
@@ -122,7 +128,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             <button type="button" className={field} onClick={() => setMonth('')}>Mes actual</button>
           )}
           {periods.length > 0 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Período
               <select className={field} value={periodId} onChange={event => {
                 setPeriodId(event.target.value);
@@ -138,7 +144,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {managers.size > 1 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Gerencia
               <select className={field} value={selectedManager} onChange={event => {
                 setManagerId(event.target.value);
@@ -151,7 +157,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {teams.length > 1 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Equipo
               <select className={field} value={selectedTeam} onChange={event => { setTeamId(event.target.value); setSellerId(''); }}>
                 <option value="">Todos mis equipos</option>
@@ -160,7 +166,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {sellers.size > 0 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Vendedor
               <select className={field} value={selectedSeller} onChange={event => setSellerId(event.target.value)}>
                 <option value="">Todos los visibles</option>
@@ -173,7 +179,13 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
-      {report && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      {report && overview && <>
+        <AdministrativeOverview report={report} officialId={official?.id} />
+        <FoxCommercialCutPanel month={report.month} currentMonth={report.today.slice(0, 7)}
+          teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
+          managerId="" sellerId="" onOpenFox={onOpenFox} />
+      </>}
+      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
       </>}
     </div>
   );

@@ -72,6 +72,23 @@ Es un DOCX A4 vertical, con once tablas de ancho fijo centradas, cinco secciones
 | 04 Forma de venta | Telefónica / Presencial / Hogar. | Dato confirmado, no inferido. |
 | 05 Bonificaciones | Chequera oficial / Patentamiento 8% / Sin bonificaciones; descuento en suscripción Sí/No; importe/descuento autorizado y autorizado por. | Fuente comercial/autorización verificable. |
 
+#### Matriz de la Minuta de Ventas para revisión
+
+El DOCX aprobado confirma los rótulos y opciones. La obligatoriedad indicada a continuación corresponde al borrador revisable. La validación de la minuta definitiva depende de las reglas de llenado que faltan confirmar.
+
+| Campo | Fuente y responsable | Obligatoriedad y alcance |
+| --- | --- | --- |
+| Fecha de la cantada | Fecha original de ID Ventas, por la operación vinculada. | Visible, de sólo lectura. Pendiente confirmar si alimenta «Fecha de venta» del DOCX. |
+| Cliente de la cantada | Nombre de cliente de ID Ventas, por la operación vinculada. | Visible, de sólo lectura. Pendiente acreditar el titular y su documentación. |
+| Marca | Marca de ID Ventas, por la operación vinculada. | Visible, de sólo lectura. |
+| Modelo de la cantada | Modelo de ID Ventas, por la operación vinculada. | Visible cuando existe. Pendiente confirmar equivalencia con «Modelo de ahorro». |
+| Forma de venta | Telefónica, Presencial u Hogar. Supervisión confirma el valor. | Obligatoria al guardar esta sección del borrador. |
+| Vínculo con el vendedor | UUID oficial del Legajo activo, resuelto por el servidor a partir de la operación elegible. | Obligatorio para crear o recuperar el vínculo. Pendiente definir la fuente y el momento de captura del nombre impreso. |
+| Sucursal, supervisor, monto abonado y tipo de consumidor | La especificación propone Cantada, Legajos y comprobantes. | Pendiente definir atribución de sucursal y supervisor, conciliación del monto, fuente fiscal y obligatoriedad por campo. |
+| Solicitud, financiación, datos del titular, GO, débito, plan y franja de contacto | La especificación propone Parte Diario y documentación confirmada por Supervisión. | Pendiente confirmar fuente prioritaria y cuándo son obligatorios, editables o no aplican. |
+| Auto usado | La especificación propone Parte Diario y documentación, con cédula y tasación cuando corresponda. | Pendiente confirmar condiciones de aplicación y campos exigidos por caso. |
+| Bonificaciones y descuento | La especificación propone autorización comercial verificable. | Pendiente confirmar valores autorizados, quién los registra y cuándo es obligatoria la evidencia. |
+
 ### B — Minuta de Licitaciones
 
 Es un DOCX vertical de 8,5 × 11 pulgadas, con seis tablas de ancho fijo centradas, una imagen interna y advertencia expresa de no presentar como garantizadas condiciones dependientes de plan/autorización. Se genera siempre.

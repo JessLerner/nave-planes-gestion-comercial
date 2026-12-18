@@ -1,3 +1,6 @@
+import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
+import { SellerSourceReview } from './SellerSourceReview';
+import { PresentationSaleSelector } from './PresentationSaleSelector';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -46,6 +49,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     addOperation,
   } = useApp();
 
+  const [showSellerReview, setShowSellerReview] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBrand, setFilterBrand] = useState<string>('all');
   const [filterScoring, setFilterScoring] = useState<string>('all');
@@ -56,7 +60,27 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     .trim()
     .toUpperCase();
 
-  const [scoringPeriod, setScoringPeriod] = useState('');
+  const accessibleTeamIds = new Set(
+    (currentUser.role === 'admin' || currentUser.role === 'direccion') || currentUser.role === 'rrhh'
+      ? teams.map(team => team.id)
+      : currentUser.role === 'supervisor'
+        ? (currentUser.team_id ? [currentUser.team_id] : [])
+        : currentUser.role === 'gerente' && currentUser.staff_member_id
+          ? teams
+              .filter(team => team.manager_staff_id === currentUser.staff_member_id)
+              .map(team => team.id)
+          : []
+  );
+
+  const eligibleSaleTeams = new Set(teams
+    .filter(team => team.is_sales_team && accessibleTeamIds.has(team.id) &&
+      (currentUser.role !== 'supervisor' || team.supervisor_staff_id === currentUser.staff_member_id))
+    .map(team => team.id));
+  const eligibleSaleSellers = sellers.filter(seller =>
+    seller.active && seller.staff_member_id && eligibleSaleTeams.has(seller.team_id));
+
+  const [periodSelection, setPeriodSelection] = useState<{ reader: typeof readScoring; period: string }>();
+  const scoringPeriod = periodSelection?.reader === readScoring ? periodSelection.period : '';
   const [scoringQuery, setScoringQuery] = useState(0);
   const [scoringLoading, setScoringLoading] = useState(false);
   const [scoringResult, setScoringResult] = useState<{
@@ -123,7 +147,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     used_car_km: 75000,
     used_car_appraisal: 11500000,
     used_car_plate: 'AA 332 KK',
-    seller_id: sellers[0]?.id || 'seller-1',
+    seller_id: '',
     lead_source: 'Run One' as LeadSource,
   });
 
@@ -174,15 +198,15 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
 
   const handleCreateOperation = async (e: React.FormEvent) => {
     e.preventDefault();
-    const seller = sellers.find(s => s.id === newOpForm.seller_id);
-    const teamId = seller?.team_id || 'team-1';
+    const seller = eligibleSaleSellers.find(s => s.id === newOpForm.seller_id);
+    if (!seller) return;
 
     const opPayload: Omit<SalesOperation, 'id' | 'status' | 'scoring_status'> = {
       date: new Date().toISOString().slice(0, 10),
       client_name: newOpForm.client_name,
       client_dni: newOpForm.client_dni,
       client_phone: newOpForm.client_phone,
-      subscription_number: newOpForm.subscription_number || `SUB-${newOpForm.brand.slice(0, 4).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
+      subscription_number: newOpForm.subscription_number.trim(),
       brand: newOpForm.brand,
       model: newOpForm.model,
       plan_type: newOpForm.plan_type,
@@ -201,8 +225,8 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             license_plate: newOpForm.used_car_plate,
           }
         : undefined,
-      seller_id: newOpForm.seller_id,
-      team_id: teamId,
+      seller_id: seller.id,
+      team_id: seller.team_id,
       lead_source: newOpForm.lead_source,
     };
 
@@ -241,14 +265,21 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
         </div>
       </div>
 
+      {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
+
       {view === 'presentations' ? (
-        <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h3 className="text-sm font-semibold text-white">Circuito de Presentaciones pendiente</h3>
-          <p className="mt-1 text-xs text-slate-400">
-            Esta vista no habilita formularios ni acciones hasta que se implemente el circuito aprobado de expedientes, documentos y devoluciones administrativas.
-          </p>
-        </div>
+        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={currentUser.team_id} /> : <p>El selector está disponible para Supervisión.</p>
       ) : <>
+      {view === 'cantadas' && currentUser.role === 'admin' && (
+        <div className="space-y-3">
+          <button type="button" aria-expanded={showSellerReview} onClick={() => setShowSellerReview(open => !open)}
+            className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-100 hover:bg-slate-800">
+            Revisar equivalencias de Parte Diario
+          </button>
+          {showSellerReview && <SellerSourceReview />}
+        </div>
+      )}
+
       {/* 2. Search & Filter Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="relative flex-1 max-w-sm">
@@ -302,7 +333,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
               {currentScoring.refreshedAt ? ` (${new Date(currentScoring.refreshedAt).toLocaleString('es-AR')})` : ''}.</span>}
             {currentScoring?.failed && <span role="alert" className="text-xs">Scoring no disponible. Volvé a intentar.</span>}
             <label className="text-xs">Período{' '}
-              <select value={scoringPeriod} onChange={event => setScoringPeriod(event.target.value)} className="bg-slate-900">
+              <select value={scoringPeriod} onChange={event => setPeriodSelection({ reader: readScoring, period: event.target.value })} className="bg-slate-900">
                 <option value="">Todos</option>
                 {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
                   .map(period => <option key={period}>{period}</option>)}
@@ -715,19 +746,35 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">Vendedor a Cargo</label>
+                  <label htmlFor="new-sale-seller" className="block text-slate-300 font-medium mb-1">Vendedor a cargo (obligatorio)</label>
                   <select
-                    value={newOpForm.seller_id}
+                    id="new-sale-seller"
+                    name="seller_id"
+                    required
+                    value={eligibleSaleSellers.some(seller => seller.id === newOpForm.seller_id) ? newOpForm.seller_id : ''}
                     onChange={e => setNewOpForm({ ...newOpForm, seller_id: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200"
                   >
-                    {sellers.filter(s => s.active).map(s => (
+                    <option value="" disabled>
+                      {eligibleSaleSellers.length ? 'Seleccioná un vendedor' : 'No hay vendedores autorizados'}
+                    </option>
+                    {eligibleSaleSellers.map(s => (
                       <option key={s.id} value={s.id}>
                         {s.name}
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label htmlFor="new-sale-subscription" className="block text-slate-300 font-medium mb-1">
+                  Número de suscripción (obligatorio)
+                </label>
+                <input id="new-sale-subscription" name="subscription_number" required maxLength={160}
+                  value={newOpForm.subscription_number}
+                  onChange={event => setNewOpForm({ ...newOpForm, subscription_number: event.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-slate-200" />
               </div>
 
               <div className="grid grid-cols-3 gap-3">

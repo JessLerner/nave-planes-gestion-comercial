@@ -42,11 +42,6 @@ export function calculateWorkingDays(
   const end = parseCalendarDate(endDateStr);
   const current = currentDateStr ? parseCalendarDate(currentDateStr) : new Date();
 
-  // Clamp current to [start, end]
-  const clampedCurrent = new Date(
-    Math.min(Math.max(current.getTime(), start.getTime()), end.getTime())
-  );
-
   let total = 0;
   let elapsed = 0;
 
@@ -55,7 +50,7 @@ export function calculateWorkingDays(
     const dayOfWeek = temp.getDay(); // 0 is Sunday
     if (dayOfWeek !== 0) {
       total++;
-      if (temp <= clampedCurrent) {
+      if (temp <= current) {
         elapsed++;
       }
     }

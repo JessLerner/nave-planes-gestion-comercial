@@ -1,62 +1,85 @@
 importScripts('period.js', 'secure-channel.js', 'sync-core.js');
 
 const alarmName = 'navefox-daily';
-// Keep scheduled runs disabled until the full connector is validated.
-const automationValidated = false;
-// A separate authorization is required before a production import is sent.
-const productionImportAuthorized = false;
 const dayKey = date => argentinaDay(date);
+const preferenceKeys = ['auto','time','periodMode'];
+function confirmedPreferences(settings) {
+  return typeof settings.auto === 'boolean' && settings.periodMode === 'current-month'
+    && typeof settings.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(settings.time);
+}
+function automaticEnabled(settings) {
+  return settings.auto === true && confirmedPreferences(settings);
+}
 async function schedule() {
-  const {time,auto,pendingScheduledDay,lastScheduledSuccess} = await chrome.storage.local.get(['time','auto','pendingScheduledDay','lastScheduledSuccess']);
-  if (!automationValidated || auto !== true || !/^\d{2}:\d{2}$/.test(time || '')) { await chrome.alarms.clear(alarmName); return; }
-  const [hours,minutes] = time.split(':').map(Number);
-  if (hours > 23 || minutes > 59) return;
-  const next = pendingScheduledDay && pendingScheduledDay !== lastScheduledSuccess ? Date.now() + 15 * 60 * 1000 : nextArgentinaTime(new Date(),time);
+  const settings = await chrome.storage.local.get([...preferenceKeys,'pendingScheduledDay','lastScheduledSuccess']);
+  if (!automaticEnabled(settings)) {
+    await chrome.alarms.clear(alarmName);
+    return;
+  }
+  const {time,pendingScheduledDay,lastScheduledSuccess} = settings;
+  const next = pendingScheduledDay && lastScheduledSuccess !== dayKey(new Date()) ? Date.now() + 15 * 60 * 1000 : nextArgentinaTime(new Date(),time);
   await chrome.storage.local.set({nextScheduledAt:next});
-  await chrome.alarms.create(alarmName,{when:next});
+  await chrome.alarms.create(alarmName,{when:next,periodInMinutes:15});
 }
 async function runScheduled() {
   const today = dayKey(new Date());
-  const {lastScheduledSuccess,auto,pendingScheduledDay,pendingImport,lastNotice} = await chrome.storage.local.get(['lastScheduledSuccess','auto','pendingScheduledDay','pendingImport','lastNotice']);
-  if (!automationValidated || auto !== true || lastScheduledSuccess === today) return;
-  const dueDay = pendingScheduledDay || today;
-  await chrome.storage.local.set({pendingScheduledDay:dueDay});
-  const result = pendingImport ? await resolvePendingImport() : await syncFoxNow('scheduled',dueDay);
+  const settings = await chrome.storage.local.get([...preferenceKeys,'lastScheduledSuccess','pendingScheduledDay','pendingImport','lastNotice']);
+  const {lastScheduledSuccess,pendingImport,lastNotice} = settings;
+  if (!automaticEnabled(settings) || lastScheduledSuccess === today) return;
+
+  await chrome.storage.local.set({pendingScheduledDay:today});
+  const result = pendingImport ? await resolvePendingImport() : await syncFoxNow('scheduled',today);
   if (!result.success) {
-    const notice = `${dueDay}:${result.message}`;
+    const notice = `${today}:${result.message}`;
     if (lastNotice !== notice) {
       await chrome.notifications.create({type:'basic',iconUrl:'icon.png',title:'NAVE.Plan Fox',message:result.message || 'No se pudo sincronizar Fox.'});
       await chrome.storage.local.set({lastNotice:notice});
     }
   }
 }
-async function recover() {
-  const {time,auto,lastScheduledSuccess,pendingScheduledDay,nextScheduledAt} = await chrome.storage.local.get(['time','auto','lastScheduledSuccess','pendingScheduledDay','nextScheduledAt']);
-  if (automationValidated && auto === true && /^\d{2}:\d{2}$/.test(time || '')) {
-    const [hours,minutes] = time.split(':').map(Number);
-    const now = new Date();
-    if (hours < 24 && minutes < 60 && (pendingScheduledDay || (Number.isFinite(nextScheduledAt) && nextScheduledAt <= now.getTime())) && lastScheduledSuccess !== dayKey(now)) {
-      if (Number.isFinite(nextScheduledAt) && nextScheduledAt < now.getTime() - 60000 && !pendingScheduledDay) {
-        await chrome.notifications.create({type:'basic',iconUrl:'icon.png',title:'NAVE.Plan Fox',message:'Se recuperó una sincronización pendiente mientras Chrome estuvo cerrado.'});
+let recovery;
+function recover() {
+  if (!recovery) recovery = recoverOnce().finally(() => { recovery = null; });
+  return recovery;
+}
+async function recoverOnce() {
+  try {
+    const settings = await chrome.storage.local.get([...preferenceKeys,'lastScheduledSuccess','pendingScheduledDay','nextScheduledAt']);
+    if (automaticEnabled(settings)) {
+      const {lastScheduledSuccess,pendingScheduledDay,nextScheduledAt} = settings;
+      const now = new Date();
+      if ((pendingScheduledDay || (Number.isFinite(nextScheduledAt) && nextScheduledAt <= now.getTime())) && lastScheduledSuccess !== dayKey(now)) {
+        if (Number.isFinite(nextScheduledAt) && nextScheduledAt < now.getTime() - 60000 && !pendingScheduledDay) {
+          await chrome.notifications.create({type:'basic',iconUrl:'icon.png',title:'NAVE.Plan Fox',message:'Comprobando una sincronización pendiente.'}).catch(() => {});
+        }
+        await runScheduled();
       }
-      await runScheduled();
     }
-  }
-  await schedule();
+  } finally { await schedule(); }
 }
 async function initializeSchedule() {
-  const {dailyActivationV1} = await chrome.storage.local.get(['dailyActivationV1']);
-  if (!dailyActivationV1) await chrome.storage.local.set({dailyActivationV1:true,auto:false,time:'08:00',periodMode:'current-month'});
-  await recover();
+  const {dailyActivationV2} = await chrome.storage.local.get(['dailyActivationV2']);
+  // Sólo evita la inicialización heredada al volver. No acredita consentimiento.
+  if (dailyActivationV2 !== true) await chrome.storage.local.set({dailyActivationV2:true});
+  await schedule();
 }
 chrome.runtime.onInstalled.addListener(() => { void initializeSchedule(); });
 chrome.runtime.onStartup.addListener(() => { void recover(); });
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === alarmName) void runScheduled().finally(schedule); });
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === alarmName) void recover(); });
 chrome.runtime.onMessage.addListener((message,_sender,respond) => {
-  if (message?.type === 'navefox:check-nave') { respond({ready:hasNaveConnection()}); return; }
+  if (message?.type === 'navefox:manual-availability') {
+    chrome.storage.local.get([...preferenceKeys,'pendingImport', 'lastScheduledSuccess']).then(state => {
+      respond({allowed: confirmedPreferences(state) && !state.pendingImport && state.lastScheduledSuccess !== dayKey(new Date())});
+    }, () => respond({allowed: false}));
+    return true;
+  }
+  if (message?.type === 'navefox:check-nave') { checkNaveSession().then(result => respond({ready:result?.ready === true})); return true; }
   if (message?.type === 'navefox:sync-now') {
-    if (!productionImportAuthorized) { respond({success:false,message:'Envío productivo desactivado: falta autorización y validación completa.'}); return; }
-    syncFoxNow().then(respond); return true;
+    chrome.storage.local.get(preferenceKeys).then(settings => confirmedPreferences(settings)
+      ? syncFoxNow('manual',dayKey(new Date()))
+      : {success:false,message:'Confirmá la configuración del mes vigente antes de sincronizar.'}
+    ).then(respond, () => respond({success:false,message:'No se pudo comprobar la configuración.'}));
+    return true;
   }
   if (message?.type === 'navefox:reschedule') { schedule().then(() => respond({ok:true})); return true; }
   if (message?.type === 'navefox:verify-pending') { resolvePendingImport().then(respond); return true; }

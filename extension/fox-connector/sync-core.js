@@ -1,3 +1,19 @@
+// Sólo confirmaciones observadas desde esta versión. No inferir el modo del día de agenda.
+function automaticEvidence(previous, attempt, confirmedAt) {
+  if (attempt.mode !== 'scheduled' || !attempt.scheduledDay ||
+      !Number.isFinite(Date.parse(attempt.extractedAt)) || !Number.isFinite(Date.parse(confirmedAt)) ||
+      !/^\d{4}-\d\d-\d\d$/.test(attempt.periodStart) || !/^\d{4}-\d\d-\d\d$/.test(attempt.periodEnd)) return {};
+  const record = {
+    extractedAt: new Date(attempt.extractedAt).toISOString(),
+    confirmedAt: new Date(confirmedAt).toISOString(),
+    start: attempt.periodStart, end: attempt.periodEnd,
+    version: attempt.connectorVersion ?? null,
+  };
+  // La conciliación puede volver a confirmar el mismo intento tras un reinicio.
+  const last = previous?.last;
+  if (last && last.extractedAt === record.extractedAt && last.start === record.start && last.end === record.end) return {};
+  return {automaticHistory: {first: previous?.first ?? record, last: record}};
+}
 let foxSyncRunning = false;
 async function reloadFoxTab(tabId) {
   let listener, timer;
@@ -13,11 +29,12 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
   if (foxSyncRunning) return {success:false, message:'Ya hay una sincronización en curso.'};
   foxSyncRunning = true;
   try {
-    const settings = await chrome.storage.local.get(['start','end','periodMode','pendingImport','manualImportUsed']);
+    const settings = await chrome.storage.local.get(['start','end','periodMode','pendingImport','lastScheduledSuccess','automaticHistory']);
     if (settings.pendingImport) return {success:false, message:'Hay una importación sin confirmar. Revisá el último corte antes de habilitar otro intento.'};
-    if (mode === 'manual' && settings.manualImportUsed) return {success:false, message:'La única importación manual autorizada ya fue enviada.'};
-    const period = foxPeriod(settings);
-    const reportMode = settings.periodMode === 'custom' ? 'custom' : 'official_month';
+    if (scheduledDay && settings.lastScheduledSuccess === scheduledDay) return {success:false,message:'Ya se confirmó el corte de hoy.'};
+    if (mode === 'manual' && settings.periodMode === 'custom') return {success:false,message:'Seleccioná Mes vigente para sincronizar.'};
+    const period = foxPeriod({...settings,periodMode:'current-month'});
+    const reportMode = 'official_month';
     if (!period.start || !period.end || period.start > period.end) return {success:false, message:'Configurá un período válido.'};
     const tabs = await chrome.tabs.query({});
     const foxCandidates = tabs.filter(tab => { try { const url=new URL(tab.url || ''); return url.origin==='https://foxcrm.net' && url.pathname==='/app/reporte_cartera_leads.php'; } catch { return false; } });
@@ -34,23 +51,50 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     // Persist only the attempt metadata. If the popup or browser disappears,
     // an unknown outcome must be checked before any subsequent submission.
     if (!(await checkNaveSession())?.ready) return {success:false, message:'Sesión de NAVE.Plan vencida. Iniciá sesión como Administración.'};
-    await chrome.storage.local.set({...(mode === 'manual' ? {manualImportUsed:true} : {}),pendingImport:{periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,reportMode}});
+    if (scheduledDay && argentinaDay() !== scheduledDay) return {success:false,message:'Cambió el día durante la captura. Se descartó el reporte.'};
+    if (mode === 'scheduled' && !(await chrome.storage.local.get(['auto'])).auto) return {success:false,message:'Agenda desactivada.'};
+    const attempt = {periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,reportMode,mode,
+      connectorVersion: chrome.runtime?.getManifest?.().version ?? null};
+    await chrome.storage.local.set({pendingImport:{...attempt, confirmationProtocol:2}});
     const result = await sendNaveReport({base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,reportMode});
     if (!result?.success || !result.runId || !Number.isInteger(result.stored) || result.stored <= 0) return {success:false, message:result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
-    await chrome.storage.local.set({lastSuccess:{at:new Date().toISOString(),stored:result.stored,runId:result.runId},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
+    // Ambas confirmaciones invalidan el pendiente en la misma escritura.
+    // Si el worker termina antes de remove, null ya impide volver a conciliarlo.
+    const at = new Date().toISOString();
+    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(settings.automaticHistory, attempt, at),lastSuccess:{at,stored:result.stored,runId:result.runId,mode,period},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
     await chrome.storage.local.remove('pendingImport');
-    return {success:true,stored:result.stored};
+    return {success:true,stored:result.stored,runId:result.runId};
   } catch {
     return {success:false, message:'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
   } finally { foxSyncRunning = false; }
 }
+// Los pendientes heredados no comparten un identificador de intento con el recibo.
+// Dos perfiles pueden tener la misma extracción. La coincidencia sólo orienta al operador.
+function legacyReview({pendingImport: pending, automaticHistory, lastSuccess}) {
+  const last = automaticHistory?.last;
+  const similar = last && lastSuccess?.runId && pending.mode === 'scheduled' &&
+    lastSuccess.mode === 'scheduled' && last.confirmedAt === lastSuccess.at &&
+    last.extractedAt === pending.extractedAt && last.start === pending.periodStart &&
+    last.end === pending.periodEnd && last.version === pending.connectorVersion;
+  const hint = similar ? 'Hay un recibo local parecido, sin vínculo verificable.' :
+    'No hay un identificador compartido que confirme este intento.';
+  return {success:false, message:hint +
+    ' Se conserva el pendiente. Pedí a Administración verificar el intento original sin borrar ni reenviar.'};
+}
 async function resolvePendingImport() {
-  const {pendingImport} = await chrome.storage.local.get(['pendingImport']);
-  if (!pendingImport) return {success:true, message:'No hay importaciones pendientes.'};
-  if (!hasNaveConnection() || !(await checkNaveSession())?.ready) return {success:false, message:'Iniciá sesión en NAVE.Plan para comprobar la importación pendiente.'};
-  const result = await checkPersistedReport(pendingImport);
-  if (!result?.found || !Number.isInteger(result.stored) || result.stored <= 0 || !Number.isFinite(Date.parse(result.importedAt))) return {success:false, message:'No se pudo verificar la importación. Consultá la corrida persistida antes de cualquier reintento.'};
-  await chrome.storage.local.set({lastSuccess:{at:result.importedAt,stored:result.stored,verifiedBy:'cut-metadata'},...(pendingImport.scheduledDay ? {lastScheduledSuccess:pendingImport.scheduledDay,pendingScheduledDay:null} : {})});
-  await chrome.storage.local.remove('pendingImport');
-  return {success:true, message:'El último corte coincide con la extracción pendiente; no se enviará de nuevo.'};
+  if (foxSyncRunning) return {success:false,message:'Sincronización en curso.'};
+  foxSyncRunning = true;
+  try {
+    const state = await chrome.storage.local.get(['pendingImport','automaticHistory','lastSuccess']);
+    const {pendingImport, automaticHistory} = state;
+    if (!pendingImport) return {success:true, message:'No hay importaciones pendientes.'};
+    if (pendingImport.confirmationProtocol !== 2) return legacyReview(state);
+    if (!hasNaveConnection() || !(await checkNaveSession())?.ready) return {success:false, message:'Iniciá sesión en NAVE.Plan para comprobar la importación pendiente.'};
+    const {confirmationProtocol, ...metadata} = pendingImport;
+    const result = await checkPersistedReport(metadata);
+    if (!result?.found || !Number.isInteger(result.stored) || result.stored <= 0 || !Number.isFinite(Date.parse(result.importedAt))) return {success:false, message:'No se pudo verificar la importación. Consultá la corrida persistida antes de cualquier reintento.'};
+    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(automaticHistory, pendingImport, result.importedAt),lastSuccess:{at:result.importedAt,stored:result.stored,mode:pendingImport.mode,verifiedBy:'cut-metadata'},...(pendingImport.scheduledDay ? {lastScheduledSuccess:pendingImport.scheduledDay,pendingScheduledDay:pendingImport.scheduledDay === argentinaDay() ? null : argentinaDay()} : {})});
+    await chrome.storage.local.remove('pendingImport');
+    return {success:true, message:'El último corte coincide con la extracción pendiente; no se enviará de nuevo.'};
+  } finally { foxSyncRunning = false; }
 }

@@ -1,3 +1,5 @@
+import { bulkStaff } from './lib/bulk-staff';
+import { ReviewError } from './lib/confirm-roster';
 import { deactivateStaff } from './lib/deactivate-staff';
 import { databasePool } from './lib/database';
 
@@ -17,6 +19,16 @@ const text = (value: unknown) => String(value ?? '').trim();
 export default async function handler(request: Request, response: Response) {
   if (request.method !== 'PATCH') return response.status(405).json({ success: false, message: 'Método no permitido.' });
   const user = await userId(request); if (!user) return response.status(401).json({ success: false, message: 'Sesión no válida.' });
+  if (request.body && Object.hasOwn(request.body, 'bulk')) {
+    const db = await pool.connect();
+    try {
+      const result = await bulkStaff(db, user, request.body.bulk);
+      return response.status(200).json({ success: true, ...result });
+    } catch (error) {
+      if (error instanceof ReviewError) return response.status(error.status).json({ success:false, message:error.message });
+      return response.status(500).json({ success:false, message:'No se pudo completar el lote. Actualizá la nómina y revisá la selección.' });
+    } finally { db.release(); }
+  }
   const id = text(request.body?.id); if (!id) return response.status(400).json({ success: false, message: 'Recurso inválido.' });
   const database = await pool.connect();
   try {

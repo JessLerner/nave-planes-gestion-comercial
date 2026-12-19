@@ -34,10 +34,10 @@ const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900
 
 export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const { session, user } = useAuth();
-  const [showGoals, setShowGoals] = useState(false);
+  const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
   const token = session?.access_token;
-  const { today, version } = useOperationalCalendar();
+  const { today, version, selected: goalPeriod } = useOperationalCalendar();
   const [monthChoice, setMonthChoice] = useState('');
   const [periodId, setPeriodId] = useState('');
   const currentMonth = today.slice(0, 7);
@@ -51,7 +51,9 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const [teamId, setTeamId] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
-  const requestKey = `${month}/${periodId}/${today}/${refresh}/${version}`;
+  const reportMonth = showGoals && goalPeriod ? goalPeriod.start.slice(0, 7) : month;
+  const reportPeriod = showGoals ? goalPeriod?.id ?? 'calendar' : periodId;
+  const requestKey = `${reportMonth}/${reportPeriod}/${today}/${refresh}/${version}`;
 
   useEffect(() => {
     const reload = () => setRefresh(value => value + 1);
@@ -64,8 +66,8 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ month });
-    if (periodId) params.set('period', periodId);
+    const params = new URLSearchParams({ month: reportMonth });
+    if (reportPeriod) params.set('period', reportPeriod);
     fetch(`/api/commercial-performance?${params}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
@@ -80,7 +82,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       if (!controller.signal.aborted) setResult({ requestKey, token, error: 'No se pudo cargar el tablero.' });
     });
     return () => controller.abort();
-  }, [month, periodId, requestKey, token]);
+  }, [reportMonth, reportPeriod, requestKey, token]);
 
   const current = token && result?.token === token && result.requestKey === requestKey ? result : undefined;
   const report = current && 'report' in current ? current.report : undefined;
@@ -113,7 +115,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
         <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
         <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
       </nav>}
-      {showGoals && canSeeGoals ? <CommercialGoalsPanel /> : <>
+      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} /> : <>
       <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>

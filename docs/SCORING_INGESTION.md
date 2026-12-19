@@ -80,6 +80,58 @@ La cuenta DEV ejecuta `activarScoring` una vez. La función instala o reutiliza 
 
 La consulta de control en producción usó 102 vendedores activos y dos casos sintéticos, uno sin vínculo y otro ambiguo. No se insertaron operaciones. Administración recibió 104 casos, Gerencia 34 y Supervisión 17. Contaduría y el rol separado de Dirección quedaron sin filas. Las 520 comparaciones coincidieron con la jerarquía. Esta validación cubre el filtro SQL con Legajos vigentes. Las sesiones de usuario se comprueban por separado. Al momento del control había cero operaciones en la tabla de atribución, por lo que las filas reales sólo resultan visibles para Administración hasta acreditar la relación entre marca, SX y vendedor.
 
+### Aceptación de cobertura después de la primera carga autorizada
+
+Consulta preparada, sin ejecutar. Referencia en `api/operational-data.ts` de `23162a2`. Ejecutar sólo desde un contexto de servidor autorizado con acceso al almacén del Worker y a la base, en transacción de lectura. Usar `readScoringSnapshot(scoringStore)` y posponer si el estado difiere de `available` o falta el arreglo de filas. Enlazar como único parámetro `JSON.stringify(source.rows.map(({brand, subscription_number}) => ({brand, subscription_number})))`. No exportar, interpolar ni registrar filas o parámetros. No hay ruta pública para este control.
+
+Cada fila de la copia cuenta una vez, incluso si se repite una SX. Se informa la primera causa de exclusión para la prueba conjunta. Una fila puede ser visible para un rol aunque falte el otro. Los perfiles indican disponibilidad estructural, sin acreditar sesiones.
+
+```sql
+WITH actores AS (
+  SELECT DISTINCT a.id, p.role::text AS rol
+  FROM public.profiles p
+  JOIN public.staff_members a ON a.id = p.staff_member_id AND a.active
+  JOIN public.hr_roles h ON h.id = a.role_id AND h.app_role_mapping::text = p.role::text
+  WHERE p.role::text IN ('supervisor', 'gerente')
+), cobertura AS (
+  SELECT g.id AS gerente,
+    CASE
+      WHEN m.n = 0 THEN 'sin_operacion'
+      WHEN m.n > 1 THEN 'operacion_ambigua'
+      WHEN s.id IS NULL THEN 'sin_vendedor_activo'
+      WHEN v.id IS NULL THEN 'sin_legajo_vendedor_activo'
+      WHEN t.id IS NULL THEN 'sin_equipo_comercial_activo'
+      WHEN sup.id IS NULL THEN 'sin_supervisor_activo'
+      WHEN u.id IS NULL THEN 'sin_perfil_supervision_valido'
+      WHEN g.id IS NULL THEN 'sin_gerencia_con_perfil_valido'
+      ELSE 'elegible_para_ambos'
+    END AS motivo
+  FROM jsonb_to_recordset($1::jsonb) AS sr(brand text, subscription_number text)
+  CROSS JOIN LATERAL (
+    SELECT count(*) AS n,
+      CASE WHEN count(*) = 1 THEN (array_agg(o.seller_id))[1] END AS seller_id
+    FROM public.sales_operations o
+    WHERE lower(translate(trim(o.brand::text), 'Ëë', 'Ee')) =
+          lower(translate(sr.brand, 'Ëë', 'Ee'))
+      AND o.subscription_number = sr.subscription_number
+  ) m
+  LEFT JOIN public.sellers s ON s.id = m.seller_id AND s.active
+  LEFT JOIN public.staff_members v ON v.id = s.staff_member_id AND v.active
+  LEFT JOIN public.teams t ON t.id = s.team_id AND t.active AND t.is_sales_team
+  LEFT JOIN public.staff_members sup ON sup.id = t.supervisor_staff_id AND sup.active
+  LEFT JOIN actores u ON u.id = sup.id AND u.rol = 'supervisor'
+  LEFT JOIN actores g ON g.id = t.manager_staff_id AND g.rol = 'gerente'
+)
+SELECT coalesce((SELECT jsonb_object_agg(motivo, total)
+                 FROM (SELECT motivo, count(*) AS total FROM cobertura GROUP BY motivo) c),
+                '{}'::jsonb) AS totales,
+       count(DISTINCT gerente) FILTER (WHERE motivo = 'elegible_para_ambos') >= 2
+         AS dos_gerencias_elegibles
+FROM cobertura;
+```
+
+Los motivos ausentes cuentan como cero. Contrastar la suma con el tamaño de la copia. Dos gerencias con equipos y perfiles elegibles son suficientes para elegir casos de contraste en el ensayo conjunto. La visibilidad de cada rol se evalúa por separado y no requiere una segunda gerencia. Para el ensayo conjunto, coordinar sesiones habilitadas de Supervisión y su Gerencia y comprobar la inclusión del equipo propio y la exclusión de otro equipo bajo otra gerencia.
+
 ### Vigencia de sesión al entregar Scoring
 
 Para view=scoring el Worker y el handler consultan Auth con el token recibido.

@@ -38,6 +38,7 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       insert into hr_roles values(1,'supervisor'),(2,null);
     `);
     await db.query(await migration('20261129180000_commercial_goal_revisions.sql'));
+    await db.query(await migration('20261218180000_commercial_total_goals.sql'));
     await db.query(await migration('20261129190000_commercial_goal_stage_closures.sql'));
     await db.query("alter table staff_members add roster_incomplete_reason text, add roster_sells_in_own_team boolean default false; update hr_roles set creates_seller_record=true where id=2");
     await db.query(await migration('20261211235000_commercial_goals_exclude_supervision.sql'));

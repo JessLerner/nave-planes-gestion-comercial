@@ -1,3 +1,4 @@
+import { TotalGoalControls } from './TotalGoalControls';
 import { GoalOverview } from './GoalOverview';
 import type { Report } from './PacingDashboard';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -75,6 +76,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
+      <TotalGoalControls report={report} />
       {data && period?.open && token && targets.some(target => target.editable) &&
         <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>
           <summary className="cursor-pointer font-semibold">Configurar objetivos</summary>
@@ -88,7 +90,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
             })}
           </div>
         </details>}
-      {report && user && <GoalOverview report={report} role={user.role} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
+      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
       <div className={`${panel} space-y-4 p-4 sm:p-5`}>
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

@@ -10,7 +10,7 @@ const uuid = (value: unknown): value is string =>
 export const calendarWriteSql = {
   lock: "select pg_advisory_xact_lock(hashtext('naveplan.commercial.calendar'))",
   actor: "select role::text from public.profiles where id=$1 for share",
-  current: `select start_date::text as start, end_date::text as end,
+  current: `select start_date::text as start, end_date::text as end,operational_exclusions::text[] as exclusions,
     (clock_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date::text as today
     from public.monthly_config where id=$1 for update`,
   overlap: `select exists(select 1 from public.monthly_config
@@ -20,9 +20,9 @@ export const calendarWriteSql = {
     (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
     select $2,$3,min_sales_for_advance,max_advance_amount,$4,default_team_target_per_seller
     from public.monthly_config where id=$1
-    returning id,start_date::text as start,end_date::text as end`,
+    returning id,start_date::text as start,end_date::text as end,operational_exclusions::text[] as exclusions`,
   update: `update public.monthly_config set start_date=$2, end_date=$3 where id=$1
-    returning id,start_date::text as start,end_date::text as end`,
+    returning id,start_date::text as start,end_date::text as end,operational_exclusions::text[] as exclusions`,
 };
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -32,7 +32,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (!identity) return res.status(401).json({ message: 'Sesión no válida.' });
     if (req.method === 'GET') {
       const result = await pool.query(`
-        select id,start_date::text as start,end_date::text as end
+        select id,start_date::text as start,end_date::text as end,operational_exclusions::text[] as exclusions
         from public.monthly_config
         where exists(select 1 from public.profiles where id=$1 and role::text in ('admin','direccion','gerente','supervisor','rrhh'))
         order by start_date desc,end_date desc,id`, [identity.id]);
@@ -42,6 +42,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const body = req.body as Record<string, unknown> | undefined;
     if (!body || !isOperationalDate(body.start) || !isOperationalDate(body.end) || body.start > body.end) {
       return res.status(400).json({ message: 'Revisá las fechas del período.' });
+    }
+    const exclusions = body.exclusions;
+    if (exclusions !== undefined && (!Array.isArray(exclusions) || exclusions.some(value =>
+      !isOperationalDate(value) || value < String(body.start) || value > String(body.end)))) {
+      return res.status(400).json({ message: 'Las exclusiones deben estar dentro del período.' });
     }
     const creating = body.id === undefined;
     if (creating ? !uuid(body.templateId) || !isOperationalDate(body.advanceDeadline)
@@ -89,6 +94,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!period) {
         await client.query('rollback');
         return res.status(404).json({ message: 'La plantilla ya no existe.' });
+      }
+      if (Array.isArray(exclusions)) {
+        period.exclusions = [...new Set(exclusions)].sort();
+        await client.query('update public.monthly_config set operational_exclusions=$2::date[] where id=$1',
+          [period.id,period.exclusions]);
+      } else if (period.exclusions?.some((date: string) => date < String(body.start) || date > String(body.end))) {
+        await client.query('rollback');
+        return res.status(400).json({ message: 'Revisá las exclusiones vigentes antes de cambiar el rango.' });
       }
       await client.query('commit');
       return res.status(200).json({ period });

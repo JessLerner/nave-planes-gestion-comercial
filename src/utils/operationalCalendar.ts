@@ -1,6 +1,6 @@
 import { commercialMonthBounds } from './commercialPeriod';
 
-export type OperationalPeriod = { id: string; start: string; end: string };
+export type OperationalPeriod = { id: string; start: string; end: string; exclusions?: string[] };
 
 export const formatOperationalDate = (date: string) => date.split('-').reverse().join('/');
 

@@ -12,7 +12,7 @@ export async function checkScoringSession(req: ApiRequest): Promise<
   try {
     const response = await fetch(`${url}/auth/v1/user`, {
       headers: { Authorization: token, apikey: key },
-      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000),
+      redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000),
     });
     if (response.status === 401 || response.status === 403) return { status: response.status };
     if (response.status !== 200) return { status: 503 };

@@ -75,7 +75,7 @@ Cuando hay filas, el handler vuelve a consultar /auth/v1/user justo antes de
 responder y exige la misma identidad. Esto agrega una petición secuencial
 por respuesta con filas (tres en total vía Worker), con latencia y consumo
 de cuota adicionales. Cada llamada tiene un límite de cinco segundos.
-401/403 deniegan acceso. Un cambio de identidad produce 401. Ante fallo de
+Las redirecciones de Auth se rechazan sin reenviar el token. Con la fecha de compatibilidad del Worker se usa `redirect: manual` y se exige HTTP 200. 401/403 deniegan acceso. Un cambio de identidad produce 401. Ante fallo de
 red, timeout, 429, respuesta inválida o error del servicio se devuelve 503
 sin datos. No hay reintentos ni cambios en permisos.
 

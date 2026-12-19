@@ -13,7 +13,8 @@ test('Scoring: Auth after delayed KV read', async t => {
   t.mock.method(Pool.prototype, 'query', async () => ({ rows: [{ id: 'one', role: 'admin' }] }));
   let calls = 0;
   let auth = 'ok';
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(options.redirect, 'manual');
     assert.equal(url, 'https://auth.invalid/auth/v1/user');
     calls++;
     if (auth === 'offline') throw new Error('offline');
@@ -23,7 +24,7 @@ test('Scoring: Auth after delayed KV read', async t => {
   });
 
   for (const [outcome, expected] of [
-    ['401',401], ['403',403], ['changed',401], ['offline',503],
+    ['302',503], ['401',401], ['403',403], ['changed',401], ['offline',503],
     ['503',503], ['429',503], ['invalid',503], ['ok',200]
   ] as const) {
     auth = 'ok';

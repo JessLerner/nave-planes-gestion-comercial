@@ -1,20 +1,30 @@
-# Ingesta de Scoring
+# Scoring en NAVE.Plan
 
 ## Consulta REV-12
 
-La consulta de Scoring lee las seis fuentes oficiales desde el backend al abrir la vista o pulsar «Actualizar consulta» mediante GET /api/operational-data?view=scoring. Usa exclusivamente el permiso de Google Sheets de sólo lectura. Requiere una cuenta de servicio lectora y los valores de servidor `SCORING_GOOGLE_EMAIL`, `SCORING_GOOGLE_KEY` y `SCORING_SHEETS_CONFIG`. Este último es un JSON con una entrada por marca: `{brand,id,tabs:[{sheetId,period}]}`. Los IDs se suministran por configuración privada y el período se declara con formato AAAA-MM. Se comprueba que cada pestaña exista y sea visible. Sin configuración se devuelve una consulta vacía con estado `unconfigured`.
+### Uso y alcance
 
-La consulta devuelve marca, período, SX y ESTADO literal. Administración (`admin`) tiene alcance global en esta vista. Gerencia y Supervisión sólo reciben filas con coincidencia única de marca y SX en operaciones y un vendedor vinculado a Legajos activos dentro de su equipo efectivo. Los demás roles no reciben filas. Confirmar la cobertura de este vínculo con sesiones de prueba antes de publicar. La vista no deduplica ni reclasifica observaciones.
+En Operaciones, abrí Scoring. Podés buscar la SX y filtrar por período. La tabla muestra la marca y el ESTADO literal que informa cada hoja. Conserva los registros repetidos y los ceros iniciales de la SX. El período corresponde a la pestaña configurada. El estado informado no cambia la aprobación de una operación.
 
-La vista consulta al abrir, al pulsar «Actualizar consulta» y cinco minutos después de terminar cada lectura mientras la pestaña del navegador está visible. Al salir se cancela la consulta del navegador. El servidor comparte lecturas simultáneas y conserva en memoria la última lectura completa válida hasta 15 minutos para fallos temporales. Cada respuesta vuelve a comprobar el alcance por Legajos. La vista avisa cuando muestra datos desactualizados. Una denegación de Google descarta la copia. Esta recarga de consulta no ejecuta ingestas ni requiere un disparador programado.
+La vista consulta `GET /api/operational-data?view=scoring` al abrir, al pulsar «Actualizar consulta» y cada cinco minutos tras terminar la consulta anterior si la pestaña está visible. La actualización de la pantalla es independiente del envío programado desde Google.
 
-Para validar el corte, compartir los seis libros con la cuenta de servicio como lectora y cargar sus credenciales por el gestor de secretos del entorno autorizado. La configuración de libros y pestañas también se entrega por canal privado. No incluir credenciales, IDs privados ni filas en el PR.
+La versión de consulta retira las filas del espejo histórico de la carga general. Si el Worker carece de conexión, muestra «Conexión pendiente». Un error de lectura o una sesión denegada retira las filas. Una copia válida de siete a quince minutos muestra su antigüedad. El receptor exige un secreto de servidor y el almacenamiento temporal dedicado. Mientras falten esos recursos responde 503. La publicación del código deja pendiente el envío de datos.
+
+El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. El rol `direccion` separado carece de acceso en esta versión.
+
+### Verificación y reversión
+
+Al publicar, contrastar la versión de Cloudflare, el activo principal, la respuesta sin sesión (401) y el receptor deshabilitado (503). Registrar el resultado en REV-12. Con datos autorizados, aplicar los controles siguientes.
 
 - Administración: verificar las seis marcas, SX visible y buscable, estados literales y período.
 - Supervisión: comprobar acceso al equipo propio y exclusión de equipo ajeno, SX sin vínculo y coincidencias ambiguas.
 - Gerencia: comprobar equipos subordinados, incluida una excepción de gerencia efectiva, y excluir equipos de otra gerencia.
 - RR. HH. y otros roles no habilitados: verificar que no reciben filas. Sesión ausente o vencida: verificar rechazo.
 - Comprobar el estado de error y recuperación de la recarga con credenciales de prueba. El merge a `main` requiere una ventana autorizada porque esa rama tiene disparadores de publicación.
+
+Ante una falla, detener los envíos si están activos y restaurar la versión previa de gestioncomercial mediante Cloudflare. Para esta publicación, la referencia previa al corte es `3e271f1e-2359-4672-b875-7f1a6f3e4157`. Confirmar la versión vigente antes de revertir y conservar cualquier publicación posterior. Corregir o revertir el cambio en main antes de volver a compilar. La consulta no requiere migraciones.
+
+## Ingesta histórica independiente
 
 La hoja fuente se lee, nunca se modifica. Cada importación guarda una corrida y un espejo de la última fila vista en `scoring_source_rows`.
 
@@ -37,7 +47,7 @@ El extractor debe enviar solamente filas que haya leído de una hoja visible y a
 
 Debe incluir el encabezado `x-ingest-secret` con el secreto configurado en Supabase. La clave de servicio de Supabase nunca va en la extensión ni en el navegador.
 
-## Candidata REV-12 · Apps Script con identidad lectora
+## Conexión de las seis hojas mediante Apps Script
 
 El código de `apps-script/scoring-reader/` consulta seis libros por Google Sheets REST con scope de sólo lectura. Envía SX y ESTADO literal, marca y período al receptor autenticado del Worker cada cinco minutos. El receptor guarda una copia temporal en un KV dedicado y la consulta autenticada existente sigue aplicando el alcance por Legajos. KV puede tardar en reflejar una actualización entre regiones. La copia se marca desactualizada a los siete minutos y deja de servirse a los quince. Las contraseñas y el contenido de filas quedan fuera del registro de ejecución.
 
@@ -46,7 +56,7 @@ El código de `apps-script/scoring-reader/` consulta seis libros por Google Shee
 1. La persona que administra el proyecto Google confirma el código activo, el propietario y los disparadores anteriores. Validar primero en un proyecto candidato separado bajo la identidad lectora DEV para preservar el circuito Peugeot. Copiar el código y el manifiesto, y habilitar Google Sheets API en el proyecto de Google Cloud asociado si aún no está habilitada.
 2. En Propiedades del script, cargar `SCORING_READER_EMAIL` con la identidad DEV verificada, `SCORING_ENABLED=false`, y `SCORING_TABS` como objeto con las seis claves de marca del código. Cada valor tiene la forma `{id,tabs:[{sheetId,period}]}` con el ID del libro oficial, los gids visibles aprobados y mes AAAA-MM. Confirmar el período con la fuente si el título carece de año.
 3. Desde la cuenta lectora ejecutar `verificarMetadatosScoring` y autorizar los scopes del manifiesto. Debe devolver seis marcas, cantidad de pestañas y verificación de encabezados. Sólo lee metadatos y encabezados. No necesita receptor ni token compartido.
-4. En el entorno de prueba autorizado, enlazar un KV dedicado como `SCORING_SNAPSHOT_KV`. Generar un secreto de alta entropía y cargarlo como `SCORING_SNAPSHOT_SECRET` en el Worker y en las Propiedades del script por canal seguro. Restringir editores del proyecto. Configurar `SCORING_RECEIVER_URL` con la URL HTTPS de ese Worker terminada en `/api/internal/scoring-snapshot`. No crear despliegue de web app.
+4. En el entorno autorizado, enlazar un KV dedicado como `SCORING_SNAPSHOT_KV`. Generar un secreto de alta entropía y cargarlo como `SCORING_SNAPSHOT_SECRET` en el Worker y en las Propiedades del script por canal seguro. Restringir editores del proyecto. Configurar `SCORING_RECEIVER_URL` con la URL HTTPS de ese Worker terminada en `/api/internal/scoring-snapshot`. No crear despliegue de web app.
 
 **Activar sólo con autorización para el entorno**
 

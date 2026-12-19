@@ -71,7 +71,7 @@ interface AppContextType {
   teams: Team[];
   sellers: Seller[];
   operations: SalesOperation[];
-  readScoring: (signal: AbortSignal) => Promise<{ rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string }>;
+  readScoring: (signal: AbortSignal) => Promise<{ rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string; unconfigured?: boolean }>;
   priceLists: PriceListItem[];
   wageAdvances: WageAdvance[];
   monthlyConfig: MonthlyConfig;
@@ -156,6 +156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     if (!response.ok) throw new Error('Consulta de Scoring no disponible.');
     const { data } = await response.json();
     requireActiveSession();
+    if (data?.scoring_status === 'unconfigured') return { rows: [], stale: false, unconfigured: true };
     if (!['available', 'stale'].includes(data?.scoring_status) || !Array.isArray(data.scoring_rows)) {
       throw new Error('Consulta de Scoring no disponible.');
     }

@@ -84,7 +84,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const [scoringQuery, setScoringQuery] = useState(0);
   const [scoringLoading, setScoringLoading] = useState(false);
   const [scoringResult, setScoringResult] = useState<{
-    reader: typeof readScoring; rows: ScoringSourceRow[]; failed: boolean; stale?: boolean; refreshedAt?: string;
+    reader: typeof readScoring; rows: ScoringSourceRow[]; failed: boolean; stale?: boolean; refreshedAt?: string; unconfigured?: boolean;
   }>();
   React.useEffect(() => {
     if (view !== 'scoring') return;
@@ -341,7 +341,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             </label>
           </div>
           <span className="text-xs font-mono text-blue-300 bg-blue-950/40 border border-blue-900/60 rounded px-2 py-1">
-            {visibleScoringRows.length} registros
+            {currentScoring?.unconfigured ? 'Conexión pendiente' : visibleScoringRows.length + ' registros'}
           </span>
         </div>
         <div className="overflow-x-auto max-h-80 overflow-y-auto">
@@ -358,7 +358,9 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
               {visibleScoringRows.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="py-8 px-4 text-center text-slate-500">
-                    {currentScoring && !currentScoring.failed ? 'No hay registros para estos filtros.' : '—'}
+                    {currentScoring?.unconfigured
+                      ? 'La conexión con las hojas de Scoring todavía no está configurada.'
+                      : currentScoring && !currentScoring.failed ? 'No hay registros para estos filtros.' : '—'}
                   </td>
                 </tr>
               ) : visibleScoringRows.map(row => {

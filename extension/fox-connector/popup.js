@@ -4,6 +4,14 @@ const start = document.getElementById('start');
 const end = document.getElementById('end');
 const status = document.getElementById('status');
 const periodMode = document.getElementById('period-mode');
+function localTime(at) {
+  return new Date(at).toLocaleString('es-AR',{timeZone:FOX_TIME_ZONE});
+}
+async function showAlarm() {
+  const alarm = await chrome.alarms.get('navefox-daily');
+  document.getElementById('alarm').textContent = alarm ? `Próxima comprobación · ${localTime(alarm.scheduledTime)} ART` : 'Sin alarma diaria.';
+}
+void showAlarm();
 function selectedPeriod() { return foxPeriod({periodMode:periodMode.value,start:start.value,end:end.value}); }
 function showPeriodMode() { const custom=periodMode.value==='custom'; start.disabled=!custom; end.disabled=!custom; if (!custom) { const p=selectedPeriod(); start.value=p.start; end.value=p.end; } }
 periodMode.addEventListener('change',showPeriodMode);
@@ -27,25 +35,34 @@ async function findFoxReportTab() {
   return { tab: null, found: candidates.length > 0, missing };
 }
 
-chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuccess','pendingImport','pendingScheduledDay']).then(settings => {
+chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuccess','pendingImport','pendingScheduledDay','automaticHistory']).then(settings => {
+  showAutomaticHistory(settings.automaticHistory);
+  if (typeof settings.auto !== 'boolean' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(settings.time) || settings.periodMode !== 'current-month') {
+    document.getElementById('preferences-note').hidden = false;
+  }
   if (settings.time) time.value = settings.time;
   auto.checked = settings.auto === true;
   if (settings.start) start.value = settings.start;
   if (settings.end) end.value = settings.end;
-  periodMode.value = settings.periodMode || 'current-month'; showPeriodMode();
-  if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${new Date(settings.lastSuccess.at).toLocaleString('es-AR')} · ${settings.lastSuccess.stored} registros.`;
+  periodMode.value = settings.periodMode || 'current-month'; showPeriodMode(); void refreshManualAvailability();
+  if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${localTime(settings.lastSuccess.at)} · ${settings.lastSuccess.stored} registros.`;
+  if (settings.lastSuccess?.mode) status.textContent += settings.lastSuccess.mode === 'scheduled' ? ' Automática.' : ' Manual.';
+  if (settings.lastSuccess?.runId) status.textContent += ' Corrida ' + settings.lastSuccess.runId;
   if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
   else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
   const period=selectedPeriod();
-  if (!time.value || !period.start || !period.end || period.start > period.end) {
+  if (!['current-month','custom'].includes(periodMode.value) || !time.value || !period.start || !period.end || period.start > period.end) {
     status.textContent = 'Indicá una hora y un período válido.';
     return;
   }
   await chrome.storage.local.set({ time: time.value, auto:auto.checked, periodMode:periodMode.value, start: start.value, end: end.value });
   await chrome.runtime.sendMessage({type:'navefox:reschedule'});
-  status.textContent = 'Configuración guardada.';
+  document.getElementById('preferences-note').hidden = periodMode.value === 'current-month';
+  await showAlarm();
+  await refreshManualAvailability();
+  status.textContent = periodMode.value === 'custom' ? 'Período personalizado guardado. Agenda en pausa.' : 'Configuración guardada.';
 });
 document.getElementById('open').addEventListener('click', () => {
   chrome.tabs.create({ url: 'https://foxcrm.net/app/reporte_cartera_leads.php' });
@@ -90,21 +107,51 @@ document.getElementById('capture').addEventListener('click', async () => {
   } catch { status.textContent = 'No se pudo acceder a Fox. Recargá el reporte y volvé a intentar.'; }
 });
 
+async function refreshManualAvailability() {
+  const button = document.getElementById('sync');
+  try {
+    const result = await chrome.runtime.sendMessage({type:'navefox:manual-availability'});
+    button.disabled = result?.allowed !== true || periodMode.value === 'custom';
+  } catch {
+    button.disabled = true;
+  }
+}
+periodMode.addEventListener('change',refreshManualAvailability);
+void refreshManualAvailability();
+
 document.getElementById('sync').addEventListener('click', async () => {
   const button = document.getElementById('sync');
-  if (!start.value || !end.value || start.value > end.value) { status.textContent = 'Indicá un período válido.'; return; }
+  const period = selectedPeriod();
+  if (!period.start || !period.end || period.start > period.end) { status.textContent = 'Indicá un período válido.'; return; }
   button.disabled = true;
   try {
-    await chrome.storage.local.set({start:start.value,end:end.value});
+    await chrome.storage.local.set({periodMode:periodMode.value,start:start.value,end:end.value});
     status.textContent = 'Sincronizando con Fox y NAVE.Plan…';
     const result = await chrome.runtime.sendMessage({type:'navefox:sync-now'});
-    status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros.` : result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
+    status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros. Corrida ${result.runId}.` : result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
   } catch {
     status.textContent = 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
-  } finally { button.disabled = true; }
+  } finally { await refreshManualAvailability(); }
 });
 
 document.getElementById('clear-pending').addEventListener('click', async () => {
   const result = await chrome.runtime.sendMessage({type:'navefox:verify-pending'});
+  await refreshManualAvailability();
   status.textContent = result?.message || 'No se pudo comprobar el corte pendiente.';
+});
+
+function showAutomaticHistory(history) {
+  for (const [key, label] of [['first','Primera'], ['last','Última']]) {
+    const record = history?.[key];
+    const target = document.getElementById(key + '-auto');
+    target.textContent = label + ' · Sin confirmación registrada';
+    if (!record || !Number.isFinite(Date.parse(record.confirmedAt)) ||
+        ![record.start,record.end].every(value => /^\d{4}-\d\d-\d\d$/.test(value))) continue;
+    const version = /^\d+(\.\d+){1,3}$/.test(record.version) ? 'v' + record.version : 'versión desconocida';
+    target.textContent = label + ' · ' + localTime(record.confirmedAt) + ' ART · ' + version +
+      ' · Período ' + record.start + ' al ' + record.end;
+  }
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.automaticHistory) showAutomaticHistory(changes.automaticHistory.newValue);
 });

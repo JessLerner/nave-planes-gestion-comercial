@@ -17,6 +17,12 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
+  "kv_namespaces": [
+    {
+      "binding": "SCORING_SNAPSHOT_KV",
+      "id": "a22c96c0758544e08fa4a27a7990281e"
+    }
+  ],
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -7,7 +8,7 @@ import { acceptScoringSnapshot, readScoringSnapshot } from './scoring-snapshot';
 test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor autenticado', async () => {
   const brands = ['fiat', 'jeep', 'leapmotor', 'renault', 'peugeot', 'citroën'];
   const secret = 's'.repeat(40);
-  const endpoint = 'https://test.invalid/api/internal/scoring-snapshot';
+  const endpoint = 'https://gestioncomercial.naveplan.workers.dev/api/internal/scoring-snapshot';
   const settings = {
     SCORING_ENABLED: 'false', SCORING_READER_EMAIL: 'reader@example.com',
     SCORING_RECEIVER_URL: endpoint, SCORING_SNAPSHOT_SECRET: secret,
@@ -45,9 +46,13 @@ test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor aut
   assert.ok(sent);
   let snapshot: string | null = null;
   const store = { get: async () => snapshot, put: async (_: string, value: string) => { snapshot = value; } };
-  assert.equal((await acceptScoringSnapshot(sent.clone(), store, 'x'.repeat(40))).status, 401);
-  assert.equal((await acceptScoringSnapshot(sent.clone(), store, secret)).status, 204);
-  assert.equal((await acceptScoringSnapshot(sent, store, secret)).status, 409);
+  const verifier = createHash('sha256').update(secret).digest('hex');
+  const replayVerifier = sent.clone();
+  replayVerifier.headers.set('authorization', 'Bearer ' + verifier);
+  assert.equal((await acceptScoringSnapshot(replayVerifier, store, verifier)).status, 401);
+  assert.equal((await acceptScoringSnapshot(sent.clone(), store, '0'.repeat(64))).status, 401);
+  assert.equal((await acceptScoringSnapshot(sent.clone(), store, verifier)).status, 204);
+  assert.equal((await acceptScoringSnapshot(sent, store, verifier)).status, 409);
   const read = await readScoringSnapshot(store);
   assert.equal(read.rows.length, 6);
   for (const row of read.rows) {

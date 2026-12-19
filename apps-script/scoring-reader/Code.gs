@@ -12,7 +12,16 @@ function scoringGoogle_(url, token, brand) {
     headers: { Authorization: 'Bearer ' + token },
     followRedirects: false, muteHttpExceptions: true,
   });
-  if (result.getResponseCode() !== 200) throw new Error(brand + ': Sheets HTTP ' + result.getResponseCode());
+  if (result.getResponseCode() !== 200) {
+    let reason = 'UNCLASSIFIED';
+    try {
+      const error = JSON.parse(result.getContentText()).error;
+      const code = error?.details?.find(detail => detail.reason)?.reason || error?.errors?.[0]?.reason || error?.status;
+      const known = ['SERVICE_DISABLED', 'ACCESS_TOKEN_SCOPE_INSUFFICIENT', 'PERMISSION_DENIED', 'IAM_PERMISSION_DENIED', 'accessNotConfigured', 'insufficientPermissions', 'forbidden', 'rateLimitExceeded'];
+      if (known.includes(code)) reason = code;
+    } catch (_) {}
+    throw new Error(brand + ': Sheets HTTP ' + result.getResponseCode() + ' (' + reason + ')');
+  }
   return JSON.parse(result.getContentText());
 }
 
@@ -79,7 +88,7 @@ function refrescarScoring() {
   if (settings.SCORING_ENABLED !== 'true') return;
   const endpoint = settings.SCORING_RECEIVER_URL || '';
   const secret = settings.SCORING_SNAPSHOT_SECRET || '';
-  if (!/^https:\/\/[a-z0-9.-]+\/api\/internal\/scoring-snapshot$/i.test(endpoint) || secret.length < 32) {
+  if (endpoint !== 'https://gestioncomercial.naveplan.workers.dev/api/internal/scoring-snapshot' || secret.length < 32) {
     throw new Error('Destino o credencial de Scoring inválidos');
   }
   const lock = LockService.getScriptLock();
@@ -107,4 +116,37 @@ function instalarTriggerScoring() {
   const triggers = ScriptApp.getProjectTriggers().filter(trigger => trigger.getHandlerFunction() === 'refrescarScoring');
   if (triggers.length > 1) throw new Error('Hay más de un trigger de Scoring');
   if (!triggers.length) ScriptApp.newTrigger('refrescarScoring').timeBased().everyMinutes(5).create();
+}
+
+function prepararReceptorScoring() {
+  const props = PropertiesService.getScriptProperties();
+  const settings = props.getProperties();
+  scoringIdentity_(settings);
+  if (settings.SCORING_ENABLED !== 'false') throw new Error('Primero deshabilitá el envío');
+  const endpoint = 'https://gestioncomercial.naveplan.workers.dev/api/internal/scoring-snapshot';
+  const secret = settings.SCORING_SNAPSHOT_SECRET || Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid();
+  props.setProperties({ SCORING_RECEIVER_URL: endpoint, SCORING_SNAPSHOT_SECRET: secret }, false);
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, secret, Utilities.Charset.UTF_8);
+  console.log('Verificador SHA256 ' + digest.map(b => (b & 255).toString(16).padStart(2, '0')).join(''));
+}
+
+function activarScoring() {
+  const props = PropertiesService.getScriptProperties();
+  const settings = props.getProperties();
+  scoringIdentity_(settings);
+  if (settings.SCORING_ENABLED !== 'false') throw new Error('Revisá el estado de Scoring');
+  instalarTriggerScoring();
+  props.setProperty('SCORING_ENABLED', 'true');
+  try {
+    refrescarScoring();
+  } catch (error) {
+    props.setProperty('SCORING_ENABLED', 'false');
+    throw error;
+  }
+}
+
+function pausarScoring() {
+  const props = PropertiesService.getScriptProperties();
+  scoringIdentity_(props.getProperties());
+  props.setProperty('SCORING_ENABLED', 'false');
 }

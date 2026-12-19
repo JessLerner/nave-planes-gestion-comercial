@@ -20,11 +20,11 @@ export async function readScoringSnapshot(store: ScoringSnapshotStore) {
   return { rows: [], status: 'unavailable' };
 }
 
-export async function acceptScoringSnapshot(request: Request, store?: ScoringSnapshotStore, secret?: string) {
-  if (!store || !secret || secret.length < 32) return new Response(null, { status: 503 });
+export async function acceptScoringSnapshot(request: Request, store?: ScoringSnapshotStore, verifier?: string) {
+  if (!store || !verifier || !/^[a-f0-9]{64}$/.test(verifier)) return new Response(null, { status: 503 });
   if (request.method !== 'POST') return new Response(null, { status: 405 });
-  const hash = (value: string) => createHash('sha256').update(value).digest();
-  if (!timingSafeEqual(hash(request.headers.get('authorization') ?? ''), hash('Bearer ' + secret))) {
+  const token = request.headers.get('authorization')?.match(/^Bearer (\S{32,256})$/)?.[1];
+  if (!token || !timingSafeEqual(createHash('sha256').update(token).digest(), Buffer.from(verifier, 'hex'))) {
     return new Response(null, { status: 401 });
   }
   if (!request.headers.get('content-type')?.startsWith('application/json')) return new Response(null, { status: 415 });

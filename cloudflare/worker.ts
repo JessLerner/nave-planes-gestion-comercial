@@ -29,7 +29,7 @@ type Environment = {
   SCORING_GOOGLE_EMAIL?: string;
   SCORING_GOOGLE_KEY?: string;
   SCORING_SNAPSHOT_KV?: ScoringSnapshotStore;
-  SCORING_SNAPSHOT_SECRET?: string;
+  SCORING_SNAPSHOT_SHA256?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -146,7 +146,7 @@ export default {
     const path = new URL(request.url).pathname.replace(/\/$/, '') || '/';
     if (path === '/api/internal/scoring-snapshot') {
       try {
-        return await acceptScoringSnapshot(request, environment.SCORING_SNAPSHOT_KV, environment.SCORING_SNAPSHOT_SECRET);
+        return await acceptScoringSnapshot(request, environment.SCORING_SNAPSHOT_KV, environment.SCORING_SNAPSHOT_SHA256);
       } catch {
         return new Response(null, { status: 503 });
       }

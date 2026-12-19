@@ -10,7 +10,7 @@ La vista consulta `GET /api/operational-data?view=scoring` al abrir, al pulsar �
 
 La versión de consulta retira las filas del espejo histórico de la carga general. Si el Worker carece de conexión, muestra «Conexión pendiente». Un error de lectura o una sesión denegada retira las filas. Una copia válida de siete a quince minutos muestra su antigüedad. El receptor exige un secreto de servidor y el almacenamiento temporal dedicado. Mientras falten esos recursos responde 503. La publicación del código deja pendiente el envío de datos.
 
-El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. El rol `direccion` separado carece de acceso en esta versión.
+El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. Toda consulta exige Legajo activo con cargo coincidente, incluida Administración. Si la tabla de operaciones está vacía, Gerencia y Supervisión reciben cero filas aunque existan datos en Sheets. El rol `direccion` separado carece de acceso en esta versión.
 
 ### Verificación y reversión
 
@@ -22,7 +22,7 @@ Al publicar, contrastar la versión de Cloudflare, el activo principal, la respu
 - RR. HH. y otros roles no habilitados: verificar que no reciben filas. Sesión ausente o vencida: verificar rechazo.
 - Comprobar el estado de error y recuperación de la recarga con credenciales de prueba. El merge a `main` requiere una ventana autorizada porque esa rama tiene disparadores de publicación.
 
-Ante una falla, detener los envíos si están activos y restaurar la versión previa de gestioncomercial mediante Cloudflare. Para esta publicación, la referencia previa al corte es `3e271f1e-2359-4672-b875-7f1a6f3e4157`. Confirmar la versión vigente antes de revertir y conservar cualquier publicación posterior. Corregir o revertir el cambio en main antes de volver a compilar. La consulta no requiere migraciones.
+Ante una falla, detener los envíos si están activos y restaurar la versión previa de gestioncomercial mediante Cloudflare. La versión previa al PR #28 fue `b6355e06-272b-493d-808c-06649c69847c`. Para volver a la vista publicada con la recepción desactivada, la versión previa a la conexión de KV es `4c04c44b-9f77-4a48-92b3-5b26ea610696`. Confirmar la versión vigente antes de revertir y conservar cualquier publicación posterior. Corregir o revertir el cambio en main antes de volver a compilar. La consulta no requiere migraciones.
 
 ## Ingesta histórica independiente
 
@@ -56,11 +56,17 @@ El código de `apps-script/scoring-reader/` consulta seis libros por Google Shee
 1. La persona que administra el proyecto Google confirma el código activo, el propietario y los disparadores anteriores. Validar primero en un proyecto candidato separado bajo la identidad lectora DEV para preservar el circuito Peugeot. Copiar el código y el manifiesto, y habilitar Google Sheets API en el proyecto de Google Cloud asociado si aún no está habilitada.
 2. En Propiedades del script, cargar `SCORING_READER_EMAIL` con la identidad DEV verificada, `SCORING_ENABLED=false`, y `SCORING_TABS` como objeto con las seis claves de marca del código. Cada valor tiene la forma `{id,tabs:[{sheetId,period}]}` con el ID del libro oficial, los gids visibles aprobados y mes AAAA-MM. Confirmar el período con la fuente si el título carece de año.
 3. Desde la cuenta lectora ejecutar `verificarMetadatosScoring` y autorizar los scopes del manifiesto. Debe devolver seis marcas, cantidad de pestañas y verificación de encabezados. Sólo lee metadatos y encabezados. No necesita receptor ni token compartido.
-4. En el entorno autorizado, enlazar un KV dedicado como `SCORING_SNAPSHOT_KV`. Generar un secreto de alta entropía y cargarlo como `SCORING_SNAPSHOT_SECRET` en el Worker y en las Propiedades del script por canal seguro. Restringir editores del proyecto. Configurar `SCORING_RECEIVER_URL` con la URL HTTPS de ese Worker terminada en `/api/internal/scoring-snapshot`. No crear despliegue de web app.
+4. Con los envíos deshabilitados, ejecutar `prepararReceptorScoring` como cuenta lectora. La función fija el destino HTTPS de NAVE.Plan y genera una credencial aleatoria en Propiedades del script si aún no existe. Sólo el verificador SHA-256 se configura en Cloudflare como secreto `SCORING_SNAPSHOT_SHA256`. Restringir los editores del proyecto. El valor del verificador por sí solo se rechaza como credencial de envío.
+5. El Worker usa el espacio KV dedicado `SCORING_SNAPSHOT_KV` declarado en `wrangler.jsonc`. Comprobar que la ruta rechace una solicitud sin credencial con 401 y que la consulta de usuario sin sesión también devuelva 401. El receptor descarta el lote si falla la validación y conserva la copia anterior hasta su vencimiento.
+6. Para el cambio de mes actualizar `SCORING_TABS` con los identificadores visibles y períodos confirmados de las seis marcas. Ejecutar la prueba de metadatos antes de reanudar. La selección es explícita y no cambia por calendario.
 
 **Activar sólo con autorización para el entorno**
 
-La misma cuenta DEV ejecuta `instalarTriggerScoring` con el envío aún deshabilitado y confirma un solo trigger de `refrescarScoring`. Luego cambia `SCORING_ENABLED` a `true`. Verificar recepción HTTP 204, marca de actualización y checklist anterior por rol. Para detener envíos cambiar la propiedad a `false`. Los disparadores legados requieren verificación de sus dueños, ya que cada cuenta sólo ve los que creó. Mantener el circuito legado fuera de esta prueba.
+La cuenta DEV ejecuta `activarScoring` una vez. La función instala o reutiliza el disparador de `refrescarScoring`, habilita el envío y realiza la primera lectura. Si esa lectura falla, devuelve `SCORING_ENABLED` a `false`. Verificar un único disparador, una ejecución automática posterior y el avance de la hora en la copia privada. Ante un error ejecutar `pausarScoring`. El disparador se conserva y las siguientes ejecuciones salen antes de consultar Google. La copia expira a los quince minutos. Los disparadores de otros proyectos se gestionan por separado.
+
+### Alcance comprobado el 18/12/2026
+
+La consulta de control en producción usó 102 vendedores activos y dos casos sintéticos, uno sin vínculo y otro ambiguo. No se insertaron operaciones. Administración recibió 104 casos, Gerencia 34 y Supervisión 17. Contaduría y el rol separado de Dirección quedaron sin filas. Las 520 comparaciones coincidieron con la jerarquía. Esta validación cubre el filtro SQL con Legajos vigentes. Las sesiones de usuario se comprueban por separado. Al momento del control había cero operaciones en la tabla de atribución, por lo que las filas reales sólo resultan visibles para Administración hasta acreditar la relación entre marca, SX y vendedor.
 
 ### Vigencia de sesión al entregar Scoring
 

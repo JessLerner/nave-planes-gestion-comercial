@@ -109,7 +109,7 @@ function AuthenticatedApp() {
     return <main className="p-6">{legajos ? <LegajosDirectory /> : <p>Tu cuenta está activa. Todavía no tenés módulos asignados.</p>}<button onClick={() => void signOut()}>Cerrar sesión</button></main>;
   }
   return (
-    <AppProvider key={JSON.stringify([user.id,user.role,user.isPlatformOwner,user.capabilities,user.team_id,user.staff_member_id])} initialUser={user} accessToken={session.access_token}>
+    <AppProvider key={JSON.stringify([user.id,user.role,user.isPlatformOwner,user.capabilities,user.team_id,user.staff_member_id])} initialUser={user} accessToken={session.access_token} sessionExpiresAt={session.expires_at}>
       <OperationalCalendarProvider><MainLayout /></OperationalCalendarProvider>
     </AppProvider>
   );

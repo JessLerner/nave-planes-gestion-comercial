@@ -1,0 +1,110 @@
+const SCORING_BRANDS = ['fiat', 'jeep', 'leapmotor', 'renault', 'peugeot', 'citroën'];
+
+function scoringIdentity_(settings) {
+  const email = Session.getEffectiveUser().getEmail().toLowerCase();
+  if (!email || email !== (settings.SCORING_READER_EMAIL || '').toLowerCase()) {
+    throw new Error('Identidad lectora de Scoring no autorizada');
+  }
+}
+
+function scoringGoogle_(url, token, brand) {
+  const result = UrlFetchApp.fetch(url, {
+    headers: { Authorization: 'Bearer ' + token },
+    followRedirects: false, muteHttpExceptions: true,
+  });
+  if (result.getResponseCode() !== 200) throw new Error(brand + ': Sheets HTTP ' + result.getResponseCode());
+  return JSON.parse(result.getContentText());
+}
+
+function scoringSources_(settings, includeRows) {
+  scoringIdentity_(settings);
+  const config = JSON.parse(settings.SCORING_TABS || '{}');
+  const books = SCORING_BRANDS.map(brand => config[brand]?.id);
+  if (books.some(id => typeof id !== 'string' || !/^[\w-]+$/.test(id)) || new Set(books).size !== SCORING_BRANDS.length) {
+    throw new Error('Configuración de libros Scoring inválida');
+  }
+  const token = ScriptApp.getOAuthToken();
+  const rows = [];
+  const summary = {};
+  for (const brand of SCORING_BRANDS) {
+    const { id: book, tabs } = config[brand];
+    if (!Array.isArray(tabs) || !tabs.length || new Set(tabs.map(tab => tab.sheetId)).size !== tabs.length) {
+      throw new Error(brand + ': selector de pestañas inválido');
+    }
+    const base = 'https://sheets.googleapis.com/v4/spreadsheets/' + book;
+    const read = path => scoringGoogle_(base + path, token, brand);
+    const metadata = read('?fields=sheets(properties(sheetId,title,hidden))');
+    for (const tab of tabs) {
+      if (!Number.isSafeInteger(tab.sheetId) || tab.sheetId < 0 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(tab.period)) {
+        throw new Error(brand + ': período o pestaña inválidos');
+      }
+      const sheet = metadata.sheets.find(entry => entry.properties.sheetId === tab.sheetId)?.properties;
+      if (!sheet || sheet.hidden) throw new Error(brand + ': pestaña no disponible');
+      const title = "'" + sheet.title.replace(/'/g, "''") + "'!";
+      const values = range => read('/values/' + encodeURIComponent(title + range)).values || [];
+      const headers = (values('1:1')[0] || []).map(value => String(value).trim().toUpperCase());
+      const column = name => {
+        let index = headers.indexOf(name);
+        if (index < 0 || index !== headers.lastIndexOf(name)) throw new Error(brand + ': encabezado inválido ' + name);
+        let letters = '';
+        for (index++; index > 0; index = Math.floor((index - 1) / 26)) {
+          letters = String.fromCharCode(65 + (index - 1) % 26) + letters;
+        }
+        return letters;
+      };
+      const sx = column('SX');
+      const state = column('ESTADO');
+      if (!includeRows) continue;
+      const states = values(state + '2:' + state);
+      values(sx + '2:' + sx).forEach((entry, index) => {
+        const subscription = String(entry[0] ?? '').trim();
+        if (subscription) rows.push({
+          id: [brand, tab.sheetId, index + 2].join(':'), brand, period: tab.period,
+          subscription_number: subscription, observed_category: String(states[index]?.[0] ?? ''),
+        });
+      });
+    }
+    summary[brand] = { pestañas: tabs.length, encabezados: 'SX y ESTADO verificados' };
+  }
+  return { summary, rows };
+}
+
+function verificarMetadatosScoring() {
+  const result = scoringSources_(PropertiesService.getScriptProperties().getProperties(), false);
+  console.log(JSON.stringify(result.summary));
+}
+
+function refrescarScoring() {
+  const settings = PropertiesService.getScriptProperties().getProperties();
+  if (settings.SCORING_ENABLED !== 'true') return;
+  const endpoint = settings.SCORING_RECEIVER_URL || '';
+  const secret = settings.SCORING_SNAPSHOT_SECRET || '';
+  if (!/^https:\/\/[a-z0-9.-]+\/api\/internal\/scoring-snapshot$/i.test(endpoint) || secret.length < 32) {
+    throw new Error('Destino o credencial de Scoring inválidos');
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const result = scoringSources_(settings, true);
+    const response = UrlFetchApp.fetch(endpoint, {
+      method: 'post', contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + secret },
+      payload: JSON.stringify({
+        refreshed_at: new Date().toISOString(), sources: Object.keys(result.summary), rows: result.rows,
+      }),
+      followRedirects: false, muteHttpExceptions: true,
+    });
+    if (response.getResponseCode() !== 204) throw new Error('Recepción Scoring HTTP ' + response.getResponseCode());
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function instalarTriggerScoring() {
+  const settings = PropertiesService.getScriptProperties().getProperties();
+  scoringIdentity_(settings);
+  if (settings.SCORING_ENABLED === 'true') throw new Error('Deshabilitá Scoring antes de instalar el trigger');
+  const triggers = ScriptApp.getProjectTriggers().filter(trigger => trigger.getHandlerFunction() === 'refrescarScoring');
+  if (triggers.length > 1) throw new Error('Hay más de un trigger de Scoring');
+  if (!triggers.length) ScriptApp.newTrigger('refrescarScoring').timeBased().everyMinutes(5).create();
+}

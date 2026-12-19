@@ -12,7 +12,15 @@ La vista consulta `GET /api/operational-data?view=scoring` al abrir, al pulsar �
 
 La versión de consulta retira las filas del espejo histórico de la carga general. Si el Worker carece de conexión, muestra «Conexión pendiente». Un error de lectura o una sesión denegada retira las filas. Una copia válida de siete a quince minutos muestra su antigüedad. El receptor exige un secreto de servidor y el almacenamiento temporal dedicado. Mientras falten esos recursos responde 503. La publicación del código deja pendiente el envío de datos.
 
-El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. Toda consulta exige Legajo activo con cargo coincidente, incluida Administración. Si la tabla de operaciones está vacía, Gerencia y Supervisión reciben cero filas aunque existan datos en Sheets. El rol `direccion` separado carece de acceso en esta versión.
+El servidor compara VENDEDOR con toda la nómina de Legajos. Acepta el nombre completo o dos palabras completas distintas en cualquier orden cuando corresponden a un único Legajo. Normaliza espacios, comas, mayúsculas y acentos, y conserva la ñ. Excluye coincidencias de una sola palabra y homónimos incluso si otro Legajo está inactivo o pertenece a otro equipo. Ni SUPERVISOR de la hoja ni la marca y SX otorgan acceso.
+
+El Legajo del vendedor y su proyección en sellers deben estar activos. Supervisión ve su equipo comercial activo y Gerencia los equipos de los que es responsable efectivo, incluidas excepciones vigentes. Se evalúa la asignación actual en cada consulta, también para períodos anteriores. El usuario debe tener un perfil vinculado a un Legajo activo con cargo coincidente. Administración conserva la consulta global, incluidas filas sin identificar. RR. HH. y el rol separado de Dirección no reciben filas.
+
+### Vínculo manual de Administración General
+
+En Scoring, usar «Sin vincular», abrir «Ver ficha», comprobar el vendedor original y elegir el Legajo y cargo correctos. Revisar la confirmación antes de pulsar «Vincular esta SX». Los vínculos se limitan a la combinación de marca, período, SX y texto del vendedor. Otra SX con el mismo nombre se revisa por separado. No se crean cuentas ni se modifican las hojas.
+
+Vincular a un vendedor da visibilidad a su supervisor y gerente efectivos. Vincular a un supervisor da visibilidad a ese supervisor y a su gerente. Vincular directamente a un gerente sólo agrega a ese gerente. Administración mantiene su acceso. Si el destino deja de estar habilitado, revisar la ficha desde la lista general. «Desvincular» devuelve la ficha al criterio automático. Las decisiones quedan registradas en `seller_source_alias_approvals` bajo la fuente `scoring`, con autor, fecha y revisión. Ante una confirmación simultánea, recargar antes de decidir otra vez.
 
 ### Equivalencias de rechazo en «Ver ficha»
 
@@ -80,57 +88,11 @@ La cuenta DEV ejecuta `activarScoring` una vez. La función instala o reutiliza 
 
 La consulta de control en producción usó 102 vendedores activos y dos casos sintéticos, uno sin vínculo y otro ambiguo. No se insertaron operaciones. Administración recibió 104 casos, Gerencia 34 y Supervisión 17. Contaduría y el rol separado de Dirección quedaron sin filas. Las 520 comparaciones coincidieron con la jerarquía. Esta validación cubre el filtro SQL con Legajos vigentes. Las sesiones de usuario se comprueban por separado. Al momento del control había cero operaciones en la tabla de atribución, por lo que las filas reales sólo resultan visibles para Administración hasta acreditar la relación entre marca, SX y vendedor.
 
-### Aceptación de cobertura después de la primera carga autorizada
+### Control de cobertura por vendedor
 
-Consulta preparada, sin ejecutar. Referencia en `api/operational-data.ts` de `23162a2`. Ejecutar sólo desde un contexto de servidor autorizado con acceso al almacén del Worker y a la base, en transacción de lectura. Usar `readScoringSnapshot(scoringStore)` y posponer si el estado difiere de `available` o falta el arreglo de filas. Enlazar como único parámetro `JSON.stringify(source.rows.map(({brand, subscription_number}) => ({brand, subscription_number})))`. No exportar, interpolar ni registrar filas o parámetros. No hay ruta pública para este control.
+El control histórico de marca y SX se conserva en el commit `b3d9145`. Para el alcance por vendedor, verificar por separado la coincidencia única de Legajos, la existencia de proyección vendedora activa, el equipo comercial activo y el perfil de cada responsable. Contar únicamente totales. Una persona asignada en la estructura puede carecer de perfil de acceso.
 
-Cada fila de la copia cuenta una vez, incluso si se repite una SX. Se informa la primera causa de exclusión para la prueba conjunta. Una fila puede ser visible para un rol aunque falte el otro. Los perfiles indican disponibilidad estructural, sin acreditar sesiones.
-
-```sql
-WITH actores AS (
-  SELECT DISTINCT a.id, p.role::text AS rol
-  FROM public.profiles p
-  JOIN public.staff_members a ON a.id = p.staff_member_id AND a.active
-  JOIN public.hr_roles h ON h.id = a.role_id AND h.app_role_mapping::text = p.role::text
-  WHERE p.role::text IN ('supervisor', 'gerente')
-), cobertura AS (
-  SELECT g.id AS gerente,
-    CASE
-      WHEN m.n = 0 THEN 'sin_operacion'
-      WHEN m.n > 1 THEN 'operacion_ambigua'
-      WHEN s.id IS NULL THEN 'sin_vendedor_activo'
-      WHEN v.id IS NULL THEN 'sin_legajo_vendedor_activo'
-      WHEN t.id IS NULL THEN 'sin_equipo_comercial_activo'
-      WHEN sup.id IS NULL THEN 'sin_supervisor_activo'
-      WHEN u.id IS NULL THEN 'sin_perfil_supervision_valido'
-      WHEN g.id IS NULL THEN 'sin_gerencia_con_perfil_valido'
-      ELSE 'elegible_para_ambos'
-    END AS motivo
-  FROM jsonb_to_recordset($1::jsonb) AS sr(brand text, subscription_number text)
-  CROSS JOIN LATERAL (
-    SELECT count(*) AS n,
-      CASE WHEN count(*) = 1 THEN (array_agg(o.seller_id))[1] END AS seller_id
-    FROM public.sales_operations o
-    WHERE lower(translate(trim(o.brand::text), 'Ëë', 'Ee')) =
-          lower(translate(sr.brand, 'Ëë', 'Ee'))
-      AND o.subscription_number = sr.subscription_number
-  ) m
-  LEFT JOIN public.sellers s ON s.id = m.seller_id AND s.active
-  LEFT JOIN public.staff_members v ON v.id = s.staff_member_id AND v.active
-  LEFT JOIN public.teams t ON t.id = s.team_id AND t.active AND t.is_sales_team
-  LEFT JOIN public.staff_members sup ON sup.id = t.supervisor_staff_id AND sup.active
-  LEFT JOIN actores u ON u.id = sup.id AND u.rol = 'supervisor'
-  LEFT JOIN actores g ON g.id = t.manager_staff_id AND g.rol = 'gerente'
-)
-SELECT coalesce((SELECT jsonb_object_agg(motivo, total)
-                 FROM (SELECT motivo, count(*) AS total FROM cobertura GROUP BY motivo) c),
-                '{}'::jsonb) AS totales,
-       count(DISTINCT gerente) FILTER (WHERE motivo = 'elegible_para_ambos') >= 2
-         AS dos_gerencias_elegibles
-FROM cobertura;
-```
-
-Los motivos ausentes cuentan como cero. Contrastar la suma con el tamaño de la copia. Dos gerencias con equipos y perfiles elegibles son suficientes para elegir casos de contraste en el ensayo conjunto. La visibilidad de cada rol se evalúa por separado y no requiere una segunda gerencia. Para el ensayo conjunto, coordinar sesiones habilitadas de Supervisión y su Gerencia y comprobar la inclusión del equipo propio y la exclusión de otro equipo bajo otra gerencia.
+En dos equipos de distinta gerencia comprobar inclusión y exclusión con sesiones autorizadas. La existencia de dos gerencias sólo facilita el contraste. No es condición de acceso individual. Probar la misma SX con vendedores diferentes, dos homónimos de equipos distintos, un vendedor sin vínculo y un cambio de equipo. La ficha y los motivos deben quedar restringidos junto con la fila. Para revertir el cambio de alcance, restaurar el handler de `3abddaa` preservando modificaciones posteriores. No modificar las hojas ni el disparador.
 
 ### Vigencia de sesión al entregar Scoring
 

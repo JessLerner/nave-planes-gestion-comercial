@@ -71,7 +71,8 @@ interface AppContextType {
   teams: Team[];
   sellers: Seller[];
   operations: SalesOperation[];
-  readScoring: (signal: AbortSignal) => Promise<{ rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string; unconfigured?: boolean }>;
+  readScoring: (signal: AbortSignal) => Promise<{ rows: ScoringSourceRow[]; choices?: {target:string;name:string}[]; stale: boolean; refreshedAt?: string; unconfigured?: boolean }>;
+  linkScoring: (key:string, revision:number, target:string|null) => Promise<void>;
   priceLists: PriceListItem[];
   wageAdvances: WageAdvance[];
   monthlyConfig: MonthlyConfig;
@@ -160,9 +161,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     if (!['available', 'stale'].includes(data?.scoring_status) || !Array.isArray(data.scoring_rows)) {
       throw new Error('Consulta de Scoring no disponible.');
     }
-    return { rows: data.scoring_rows as ScoringSourceRow[], stale: data.scoring_status === 'stale',
+    return { rows: data.scoring_rows as ScoringSourceRow[], choices: data.scoring_choices, stale: data.scoring_status === 'stale',
       refreshedAt: typeof data.scoring_refreshed_at === 'string' ? data.scoring_refreshed_at : undefined };
   }, [accessToken, sessionExpiresAt]);
+  const linkScoring = async (key:string, revision:number, target:string|null) => {
+    if (!sessionExpiresAt || Date.now() >= sessionExpiresAt*1000) throw new Error('Sesión vencida');
+    const response = await fetch('/api/operational-data?view=scoring', {
+      method: 'POST', headers: { Authorization: 'Bearer '+accessToken, 'Content-Type':'application/json' },
+      body: JSON.stringify({ key,revision,target }),
+    });
+    if (!response.ok || !(await response.json()).success) throw new Error('Vínculo no confirmado');
+  };
   const [priceLists, setPriceLists] = useState<PriceListItem[]>(EMPTY_PRICE_LIST);
   const [wageAdvances, setWageAdvances] = useState<WageAdvance[]>(EMPTY_ADVANCES);
   const [monthlyConfig, setMonthlyConfig] = useState<MonthlyConfig>(DEFAULT_MONTHLY_CONFIG);
@@ -756,6 +765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         sellers,
         operations,
         readScoring,
+        linkScoring,
         priceLists,
         wageAdvances,
         monthlyConfig,

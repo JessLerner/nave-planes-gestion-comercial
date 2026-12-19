@@ -1,4 +1,5 @@
 import { checkScoringSession } from './lib/scoring-auth';
+import { parseLink, scoringScope } from './lib/scoring-scope';
 import { databasePool } from './lib/database';
 import { readScoringSheets } from './lib/scoring-sheets';
 import { readScoringSnapshot, resolveRejections, type ScoringSnapshotStore } from './lib/scoring-snapshot';
@@ -23,7 +24,8 @@ async function verifySupabaseAccessToken(req: ApiRequest) {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse, scoringStore?: ScoringSnapshotStore) {
-  if (req.method !== 'GET') {
+  const writing = req.method === 'POST' && req.query?.view === 'scoring';
+  if (req.method !== 'GET' && !writing) {
     return res.status(405).json({ success: false, message: 'Método no permitido.' });
   }
 
@@ -46,12 +48,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         ? `select p.id, p.role, p.team_id, p.staff_member_id
              from public.profiles p
              join public.staff_members a on a.id = p.staff_member_id and a.active
-             join public.hr_roles h on h.id = a.role_id and h.app_role_mapping::text = p.role::text
+             join public.hr_roles h on h.id = a.role_id and h.active and h.app_role_mapping::text = p.role::text
             where p.id = $1 limit 1`
         : `select id, role, team_id, staff_member_id from public.profiles where id = $1 limit 1`,
       [identity.id],
     );
-    const profile = profileResult.rows[0] as { role: string; team_id: string | null; staff_member_id: string | null } | undefined;
+    const profile = profileResult.rows[0] as { id: string; role: string; team_id: string | null; staff_member_id: string | null } | undefined;
     if (!profile) return res.status(403).json({ success: false, message: 'Tu cuenta no tiene perfil operativo asignado.' });
 
     const scopedTeamFilter = (profile.role === 'admin' || profile.role === 'direccion') || profile.role === 'rrhh'
@@ -60,52 +62,32 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         ? { sql: 't.id = $1', params: [profile.team_id] }
         : { sql: 't.manager_staff_id = $1', params: [profile.staff_member_id] };
 
-    const readScopedScoring = async () => {
-      if (!['admin', 'supervisor', 'gerente'].includes(profile.role)) return { rows: [], status: 'forbidden' };
+    if (scoringView) {
+      if (!['admin','supervisor','gerente'].includes(profile.role) || (writing && profile.role !== 'admin')) {
+        return res.status(403).json({ success: false });
+      }
+      const link = writing ? parseLink(req.body) : undefined;
+      if (writing && !link) return res.status(400).json({ success: false });
       try {
         const source = await (scoringStore ? readScoringSnapshot(scoringStore) : readScoringSheets());
-        if (profile.role === 'admin' || !source.rows.length) return source;
-        const result = await pool.query(`
-          select sr.* from jsonb_to_recordset($1::jsonb)
-            as sr(id text, brand text, subscription_number text, observed_category text, period text, details jsonb)
-          join lateral (
-            select (array_agg(o.seller_id))[1] as seller_id
-            from public.sales_operations o
-            where lower(translate(trim(o.brand::text), 'Ëë', 'Ee')) =
-                  lower(translate(sr.brand, 'Ëë', 'Ee'))
-              and o.subscription_number = sr.subscription_number
-            having count(*) = 1
-          ) matched on true
-          join public.sellers s on s.id = matched.seller_id and s.active
-          join public.staff_members seller on seller.id = s.staff_member_id and seller.active
-          join public.teams t on t.id = s.team_id and t.active and t.is_sales_team
-          join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id and supervisor.active
-          join public.staff_members actor on actor.id = $2 and actor.active
-          join public.hr_roles role on role.id = actor.role_id and role.app_role_mapping::text = $3
-          where ($3 = 'supervisor' and t.supervisor_staff_id = actor.id)
-             or ($3 = 'gerente' and t.manager_staff_id = actor.id)
-        `, [JSON.stringify(source.rows), profile.staff_member_id, profile.role]);
-        return { ...source, rows: result.rows };
-      } catch {
-        return { rows: [], status: 'unavailable' };
-      }
-    };
-    if (scoringView) {
-      const scoring = await readScopedScoring();
-      if (scoring.rows.length) {
+        if (writing && source.status !== 'available') return res.status(409).json({ success: false });
+        const scoped = await scoringScope(pool,source.rows,profile,link);
+        if ('saved' in scoped) return res.status(scoped.saved ? 200 : 409).json({ success: scoped.saved });
         const final = await checkScoringSession(req);
         if (final.status !== 200) return res.status(final.status).json({ success: false });
         if (final.id !== identity.id) return res.status(401).json({ success: false });
+        const catalog = 'catalog' in source ? source.catalog : undefined;
+        return res.status(200).json({ success: true, data: {
+          scoring_rows: catalog ? scoped.rows.map(row=>({
+            ...row, rejections: resolveRejections(row.details,catalog),
+          })) : scoped.rows,
+          scoring_choices: scoped.choices,
+          scoring_status: source.status,
+          scoring_refreshed_at: 'refreshed_at' in source ? source.refreshed_at : undefined,
+        } });
+      } catch {
+        return res.status(503).json({ success: false });
       }
-      return res.status(200).json({ success: true, data: {
-        scoring_rows: 'catalog' in scoring && scoring.catalog
-          ? scoring.rows.map((row: { details?: Record<string, string> }) => ({
-              ...row, rejections: resolveRejections(row.details, scoring.catalog),
-            }))
-          : scoring.rows,
-        scoring_status: scoring.status,
-        scoring_refreshed_at: 'refreshed_at' in scoring ? scoring.refreshed_at : undefined,
-      } });
     }
 
     const [teamsResult, sellersResult, operationsResult, leadsResult, monthlyConfigResult, priceListsResult, advancesResult] = await Promise.all([

@@ -46,6 +46,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const {
     operations,
     readScoring,
+    linkScoring,
     sellers,
     teams,
     priceLists,
@@ -92,8 +93,12 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const [expanded, setExpanded] = useState<{ reader: typeof readScoring; id: string }>();
   const [scoringQuery, setScoringQuery] = useState(0);
   const [scoringLoading, setScoringLoading] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [savingLink, setSavingLink] = useState(false);
+  const [linkMessage, setLinkMessage] = useState('');
   const [scoringResult, setScoringResult] = useState<{
     reader: typeof readScoring; rows: ScoringSourceRow[]; failed: boolean; stale?: boolean; refreshedAt?: string; unconfigured?: boolean;
+    choices?: {target:string;name:string}[];
   }>();
   React.useEffect(() => {
     if (view !== 'scoring') return;
@@ -119,7 +124,10 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   }, [view, readScoring, scoringQuery]);
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const scoringSourceRows = currentScoring?.rows ?? [];
+  const canLink = currentUser.role === 'admin';
+  const pendingCount = scoringSourceRows.filter(row => row.assignment && !row.assignment.manual).length;
   const visibleScoringRows = scoringSourceRows.filter(row => {
+    if (canLink && pendingOnly && (!row.assignment || row.assignment.manual)) return false;
     if (stateFilter && scoringStateGroup(row.observed_category) !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
@@ -347,6 +355,12 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           </select>}
         </div>
         {view === 'scoring' && <>
+          {canLink && (pendingCount > 0 || pendingOnly) && (
+            <button type="button" aria-pressed={pendingOnly} onClick={()=>setPendingOnly(!pendingOnly)}
+              className="rounded border border-amber-600/50 px-2 py-1 text-amber-300 aria-pressed:bg-amber-900/50">
+              {pendingOnly ? 'Ver todos' : 'Sin vincular · '+pendingCount}
+            </button>
+          )}
           <button type="button" onClick={() => { setScoringLoading(true); setScoringQuery(query => query + 1); }}
             disabled={scoringLoading || !currentScoring}
             className="rounded-lg px-2 py-2 font-medium text-blue-300 hover:bg-slate-800 disabled:opacity-50">
@@ -359,6 +373,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             Datos de la última lectura válida{currentScoring.refreshedAt ? ' (' + new Date(currentScoring.refreshedAt).toLocaleString('es-AR') + ')' : ''}.
           </span>}
           {currentScoring?.failed && <span role="alert" className="w-full px-1 text-amber-300">Scoring no disponible. Volvé a intentar.</span>}
+          {canLink && linkMessage && <span role="status" className="text-slate-200">{linkMessage}</span>}
         </>}
       </div>
 
@@ -383,6 +398,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
                 </tr>
               ) : visibleScoringRows.map(row => {
                 const fields = row.details ?? {};
+                const assignment = canLink ? row.assignment : undefined;
                 const isOpen = expanded?.reader === readScoring && expanded.id === row.id;
                 const reasons = Object.entries(fields)
                   .filter(([key, value]) => key.startsWith('MOTIVO ') && value.trim())
@@ -412,6 +428,38 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
                     </tr>
                     {isOpen && <tr className="bg-slate-950/70">
                       <td colSpan={8} className="p-4">
+                        {assignment && <form key={assignment.key+':'+assignment.revision}
+                          className="mb-3 flex flex-wrap items-center gap-2 text-xs"
+                          onSubmit={async event=>{
+                            event.preventDefault();
+                            const target = assignment.manual ? null : String(new FormData(event.currentTarget).get('target') || '');
+                            const choice = currentScoring?.choices?.find(c=>c.target===target);
+                            if (savingLink || (!assignment.manual && !choice)) return;
+                            const action = assignment.manual ? 'Quitar el vínculo manual' : 'Vincular con '+choice?.name;
+                            if (!window.confirm(action+' para '+row.brand+' · '+row.period+' · SX '+row.subscription_number+' · '+fields.VENDEDOR+'? Esto cambia quién puede ver la ficha.')) return;
+                            setSavingLink(true);
+                            setLinkMessage('');
+                            try {
+                              await linkScoring(assignment.key,assignment.revision,target);
+                              setLinkMessage(assignment.manual ? 'Vínculo retirado.' : 'Vínculo guardado.');
+                            } catch {
+                              setLinkMessage('No se pudo confirmar el vínculo. Revisá la ficha actualizada.');
+                            } finally {
+                              setScoringQuery(n=>n+1);
+                              setSavingLink(false);
+                            }
+                          }}>
+                          {assignment.manual ? <span>Vínculo manual · {assignment.name || 'Legajo sin asignación activa'}</span> :
+                            <select required aria-label="Vincular a Legajos" name="target" defaultValue=""
+                              className="max-w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-white">
+                              <option value="">Elegir vendedor, supervisor o gerente</option>
+                              {currentScoring?.choices?.map(c=><option key={c.target} value={c.target}>{c.name}</option>)}
+                            </select>}
+                          <button disabled={savingLink || scoringLoading || currentScoring?.stale}
+                            className="rounded bg-blue-600 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
+                            {assignment.manual ? 'Desvincular' : 'Vincular esta SX'}
+                          </button>
+                        </form>}
                         {Object.keys(fields).length ? (
                           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-4">
                             {Object.entries(fields).map(([name, value]) => {

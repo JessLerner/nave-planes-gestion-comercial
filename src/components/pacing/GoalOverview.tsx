@@ -15,8 +15,8 @@ const states = {
   unconfigured: ['Meta sin configurar', 'text-slate-300', 'bg-slate-400'],
 };
 
-export function GoalOverview({ report, goals, role }: {
-  report: Report; goals?: CommercialGoalsReport; role: string;
+export function GoalOverview({ report, goals, role, exclusions }: {
+  report: Report; goals?: CommercialGoalsReport; role: string; exclusions?: string[];
 }) {
   const global = role === 'admin' || role === 'direccion';
   const supervisor = role === 'supervisor';
@@ -26,7 +26,7 @@ export function GoalOverview({ report, goals, role }: {
     return values.length && values.every(value => value !== null) ? sum(values.map(value => value!)) : null;
   };
   const certified = report.sales_coverage_certified === true;
-  const days = calculateWorkingDays(report.period.start, report.period.end, report.today);
+  const days = calculateWorkingDays(report.period.start, report.period.end, report.today, exclusions);
   const teamSales = (ids: string[]) => sum(report.sales.filter(row => ids.includes(row.team_id)).map(row => row.count));
   const teamIds = teams.map(team => team.id);
   const groups = new Map<string, { label: string; ids: string[] }>();

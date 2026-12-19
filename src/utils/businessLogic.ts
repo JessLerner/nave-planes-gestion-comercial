@@ -24,7 +24,8 @@ export function calculateTeamTarget(
 export function calculateWorkingDays(
   startDateStr: string,
   endDateStr: string,
-  currentDateStr?: string
+  currentDateStr?: string,
+  excludedDates: readonly string[] = []
 ): {
   totalWorkingDays: number;
   elapsedWorkingDays: number;
@@ -45,10 +46,11 @@ export function calculateWorkingDays(
   let total = 0;
   let elapsed = 0;
 
+  const excluded = new Set(excludedDates.map(date => parseCalendarDate(date).getTime()));
   const temp = new Date(start);
   while (temp <= end) {
     const dayOfWeek = temp.getDay(); // 0 is Sunday
-    if (dayOfWeek !== 0) {
+    if (dayOfWeek !== 0 && !excluded.has(temp.getTime())) {
       total++;
       if (temp <= current) {
         elapsed++;

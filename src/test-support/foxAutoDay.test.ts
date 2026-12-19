@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { Pool } from 'pg';
 
-test('Fox: dos m√°quinas comparten cobertura ART, sin convertir cargas manuales', async t => {
+test('Fox: dos m·quinas comparten cobertura ART, sin convertir cargas manuales', t => runScenario(t, 'coverage'));
+test('Fox: extracciÛn 07:59 vs 08:00 ART con recepciÛn posterior', t => runScenario(t, 'opening'));
+
+async function runScenario(t: TestContext, scenario: 'coverage' | 'opening') {
   const original = process.env;
   process.env = { POSTGRES_URL:'postgres://localhost/unused', SUPABASE_URL:'https://mock.invalid', SUPABASE_ANON_KEY:'mock' };
   t.after(() => { process.env = original; });
@@ -71,6 +74,16 @@ test('Fox: dos m√°quinas comparten cobertura ART, sin convertir cargas manuales'
     return {code,payload};
   };
   const auto = {autoDay:'2026-12-19'};
+  if (scenario === 'opening') {
+    now = Date.parse('2026-12-19T08:15:00-03:00');
+    const early = {extractedAt:'2026-12-19T07:59:59-03:00'};
+    assert.equal((await call({...auto,...early})).code,409);
+    assert.equal(deletes,0);
+    assert.equal((await call(early)).code,200);
+    assert.equal((await call({...auto,extractedAt:'2026-12-19T11:00:00Z'})).code,200);
+    assert.deepEqual(runs.map(r => r.autoDay),[undefined,auto.autoDay]);
+    return;
+  }
   assert.equal((await call(auto)).code,409);
   now += 1000;
   assert.equal((await call({...auto,extractedAt:'2026-12-19T02:59:59Z'})).code,409);
@@ -102,4 +115,4 @@ test('Fox: dos m√°quinas comparten cobertura ART, sin convertir cargas manuales'
   now=Date.parse('2026-12-21T11:00:00Z');
   assert.equal((await call({autoDay:'2026-12-21'})).code,200);
   assert.equal(runs.length,4);
-});
+}

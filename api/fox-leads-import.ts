@@ -85,14 +85,16 @@ function cleanLead(row: ImportedLead) {
 }
 
 // Use the server clock after acquiring the shared lock, including after a wait at midnight.
-const art = new Intl.DateTimeFormat('sv-SE', {
+const art = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit',
   day: '2-digit', hour: '2-digit', hourCycle: 'h23',
 });
 function automaticWindow(day: string, extractedAt: string) {
-  const now = art.format(Date.now());
-  return now.slice(0, 10) === day && Number(now.slice(-2)) >= 8 &&
-    art.format(Date.parse(extractedAt)).slice(0, 10) === day;
+  const inWindow = (instant: number) => {
+    const parts = Object.fromEntries(art.formatToParts(instant).map(({type, value}) => [type, value]));
+    return [parts.year, parts.month, parts.day].join('-') === day && Number(parts.hour) >= 8;
+  };
+  return inWindow(Date.now()) && inWindow(Date.parse(extractedAt));
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {

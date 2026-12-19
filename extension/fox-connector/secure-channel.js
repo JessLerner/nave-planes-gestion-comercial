@@ -24,7 +24,7 @@ chrome.runtime.onConnectExternal.addListener(port => {
 });
 function hasNaveConnection() { return navePorts.size > 0; }
 function requestNave(type, responseType, payload = {}, timeout = 120000) {
-  const port = navePorts.values().next().value;
+  const port = Array.from(navePorts.values()).at(-1);
   if (!port) return Promise.resolve(null);
   const id = crypto.randomUUID();
   return new Promise(resolve => {

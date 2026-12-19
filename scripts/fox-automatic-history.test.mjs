@@ -23,7 +23,7 @@ test('historial local en confirmación directa, recuperación y popup', async ()
       sendMessage:async()=>({ready:true,report:{base64:'Zm94'},extractedAt:day+'T11:00:00Z'})},
   };
   const context={chrome,URL,setTimeout,clearTimeout,foxPeriod:()=>period,argentinaDay:()=>day,
-    hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true}),
+    hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true,autoDaySupported:true}),
     sendNaveReport:async()=>({success:true,stored:1,runId:'synthetic'}),
     checkPersistedReport:async()=>({found:true,stored:1,importedAt:'2026-12-06T11:00:30Z'})};
   const api=runInNewContext(source('sync-core.js')+';({syncFoxNow,resolvePendingImport})',context);

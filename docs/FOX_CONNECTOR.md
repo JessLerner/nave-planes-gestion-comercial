@@ -1,3 +1,30 @@
+# Relevo diario 0.2.4 · 19/12/2026
+
+Instalar el mismo paquete en cada Chrome de escritorio autorizado, con el ID
+`bldpnblpnalnocbbkppfdcjaodcjejdg`. Actualizar en la misma carpeta sin quitar la
+instalación previa. Verificar pendientes antes de actualizar. Abrir NAVE.Plan con
+Administración y Fox con la cuenta autorizada. Recargar NAVE.Plan tras actualizar.
+Elegir mes vigente, marcar sincronización diaria, guardar 08:00 ART. Comprobar
+ambas sesiones en cada equipo. Chrome Sync comparte únicamente la hora, el modo
+mensual y la activación. Si Sync no está disponible guardar en cada perfil.
+Una selección personalizada permanece en pausa local. No copiar cookies ni claves.
+
+El primer equipo disponible desde las 08:00 confirma el día. Los demás pueden
+capturar y enviar un reporte concurrente pero reciben el comprobante original
+sin volver a modificar la cartera. La barrera en servidor se aplica a las
+automáticas marcadas por 0.2.4, no a versiones previas ni a las cargas manuales.
+No usar agendas antiguas en paralelo. Si falta una pestaña se intenta abrir
+una vez por día. Chrome debe estar en ejecución con sesiones vigentes. Al arrancar
+tarde se intenta recuperar el mismo día. Los fallos previos al envío se reintentan
+cada quince minutos. Si hay resultado incierto, comprobar el corte antes de reenviar.
+La marca de servidor es summary.autoDay en fox_import_runs. Para verificar, cotejar
+un único recibo completado del día con la agenda de Chrome y el período oficial.
+
+Retorno: desactivar agenda en los perfiles participantes y verificar pausa. Ante
+un problema de servidor, restaurar el Worker anterior de base 82e788b y su interfaz
+juntos. Conservar recibos y datos. No degradar perfiles con pendientes ni reactivar
+agendas antiguas en paralelo. Los procedimientos siguientes son históricos para 0.2.3.
+
 # Fox Connector 0.2.3 · revisión local
 
 ## Reconstrucción independiente para DEV

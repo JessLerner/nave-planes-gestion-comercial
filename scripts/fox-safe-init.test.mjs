@@ -78,7 +78,8 @@ test('popup no presupone consentimiento y habilita la configuración sólo al gu
   const elements=Object.fromEntries([...read('popup.html').matchAll(/id="([^"]+)"/g)]
     .map(([,id])=>[id,{hidden:true,addEventListener(event,fn){this[event]=fn;}}]));
   const p=profile({});
-  const chrome={storage:{local:{get:async()=>({...p.state}),set:async values=>Object.assign(p.state,values)},
+  let shared;
+  const chrome={storage:{sync:{set:async value=>{shared=structuredClone(value);}},local:{get:async()=>({...p.state}),set:async values=>Object.assign(p.state,values)},
     onChanged:{addListener(){}}},alarms:{get:async()=>null},
     runtime:{sendMessage:msg=>p.message(msg.type.split(':')[1])}};
   runInNewContext(read('period.js')+'\n'+read('popup.js'),{chrome,Date:Clock,
@@ -89,6 +90,7 @@ test('popup no presupone consentimiento y habilita la configuración sólo al gu
   assert.equal(elements.sync.disabled,true);
   elements.time.value='10:15';
   await elements.save.click();
+  assert.deepEqual(shared,{foxDailyV1:{auto:false,time:'10:15',periodMode:'current-month'}});
   assert.equal(elements['preferences-note'].hidden,true);
   assert.equal(p.state.auto,false);
   assert.equal(elements.sync.disabled,false);

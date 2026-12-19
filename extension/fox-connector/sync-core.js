@@ -25,6 +25,31 @@ async function reloadFoxTab(tabId) {
   try { await chrome.tabs.reload(tabId); await loaded; }
   finally { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); }
 }
+// Only open a missing page once per day. Never log in or reload an existing NAVE form.
+async function prepareDailyTabs(tabs,foxCandidates,day) {
+  const keys = ['openedNaveDay','openedFoxDay'];
+  const opened = await chrome.storage.local.get(keys);
+  const nave = 'https://gestioncomercial.naveplan.workers.dev/';
+  const report = 'https://foxcrm.net/app/reporte_cartera_leads.php';
+  const urls = [];
+  if (!hasNaveConnection() && !tabs.some(t => t.url?.startsWith(nave)) && opened.openedNaveDay !== day)
+    urls.push(['openedNaveDay',nave]);
+  if (!foxCandidates.length && opened.openedFoxDay !== day) urls.push(['openedFoxDay',report]);
+  for (const [key,url] of urls) {
+    const created = await chrome.tabs.create({url,active:false});
+    await chrome.storage.local.set({[key]:day});
+    if (url === report) foxCandidates.push(created);
+  }
+  if (urls.length) {
+    for (let i=0;i<20;i++) {
+      await new Promise(resolve=>setTimeout(resolve,500));
+      if (!hasNaveConnection()) continue;
+      for (const tab of foxCandidates) {
+        try { if ((await chrome.tabs.sendMessage(tab.id,{type:'inspect-fox-report'}))?.ready) return; } catch {}
+      }
+    }
+  }
+}
 async function syncFoxNow(mode = 'manual', scheduledDay = null) {
   if (foxSyncRunning) return {success:false, message:'Ya hay una sincronización en curso.'};
   foxSyncRunning = true;
@@ -38,10 +63,14 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     if (!period.start || !period.end || period.start > period.end) return {success:false, message:'Configurá un período válido.'};
     const tabs = await chrome.tabs.query({});
     const foxCandidates = tabs.filter(tab => { try { const url=new URL(tab.url || ''); return url.origin==='https://foxcrm.net' && url.pathname==='/app/reporte_cartera_leads.php'; } catch { return false; } });
+    if (mode === 'scheduled') await prepareDailyTabs(tabs,foxCandidates,scheduledDay);
     let fox;
     for (const tab of foxCandidates) { try { if ((await chrome.tabs.sendMessage(tab.id,{type:'inspect-fox-report'}))?.ready) {fox=tab;break;} } catch {} }
     if (!fox) return {success:false, message:'Sesión Fox vencida o reporte no disponible. Iniciá sesión y abrí el reporte.'};
-    if (!hasNaveConnection() || !(await checkNaveSession())?.ready) return {success:false, message:'Sesión de NAVE.Plan vencida o no disponible. Iniciá sesión como Administración.'};
+    const health = hasNaveConnection() && await checkNaveSession();
+    if (!health?.ready) return {success:false, message:'Sesión de NAVE.Plan vencida o no disponible. Iniciá sesión como Administración.'};
+    if (mode === 'scheduled' && !health.autoDaySupported)
+      return {success:false,message:'Actualizá la pestaña de NAVE.Plan para habilitar el relevo.'};
     await reloadFoxTab(fox.id);
     try {
       if (!(await chrome.tabs.sendMessage(fox.id,{type:'inspect-fox-report'}))?.ready) return {success:false, message:'Sesión Fox vencida o reporte no disponible. Iniciá sesión y abrí el reporte.'};
@@ -56,12 +85,12 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     const attempt = {periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,reportMode,mode,
       connectorVersion: chrome.runtime?.getManifest?.().version ?? null};
     await chrome.storage.local.set({pendingImport:{...attempt, confirmationProtocol:2}});
-    const result = await sendNaveReport({base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,reportMode});
+    const result = await sendNaveReport({base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,reportMode,...(mode === 'scheduled' ? {autoDay:scheduledDay} : {})});
     if (!result?.success || !result.runId || !Number.isInteger(result.stored) || result.stored <= 0) return {success:false, message:result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
     // Ambas confirmaciones invalidan el pendiente en la misma escritura.
     // Si el worker termina antes de remove, null ya impide volver a conciliarlo.
     const at = new Date().toISOString();
-    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(settings.automaticHistory, attempt, at),lastSuccess:{at,stored:result.stored,runId:result.runId,mode,period},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
+    await chrome.storage.local.set({pendingImport:null,...(result.alreadyCovered ? {} : automaticEvidence(settings.automaticHistory, attempt, at)),lastSuccess:{at,stored:result.stored,runId:result.runId,mode:result.alreadyCovered?'covered':mode,period},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
     await chrome.storage.local.remove('pendingImport');
     return {success:true,stored:result.stored,runId:result.runId};
   } catch {

@@ -21,7 +21,7 @@ test('una manual conciliada reemplaza la evidencia automática y actualiza el mi
   const source = readFileSync('extension/fox-connector/sync-core.js', 'utf8');
   const resolve = runInNewContext(source + '; resolvePendingImport', {
     chrome:{storage:{local}}, argentinaDay:()=>day, hasNaveConnection:()=>true,
-    checkNaveSession:async()=>({ready:true}),
+    checkNaveSession:async()=>({ready:true,autoDaySupported:true}),
     checkPersistedReport:async()=>({found:true, stored:2, importedAt}),
   });
   assert.equal((await resolve()).success, true);

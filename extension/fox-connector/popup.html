@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>NAVE.Plan Fox</title>
 <style>body{font:14px system-ui;width:300px;padding:12px;color:#172033}label{display:block;margin:12px 0}input{display:block;margin-top:4px}button{margin:4px 4px 4px 0;padding:6px}p{line-height:1.4}</style></head>
-<body><h1>Fox Connector</h1><p>Dejá abiertos el reporte Fox y NAVE.Plan con sesión de Administración.</p>
-<p id="preferences-note" hidden>Agenda en pausa. Para sincronizar, elegí Mes vigente, revisá la hora y la casilla de sincronización diaria y guardá la configuración.</p><label>Hora de sincronización (Argentina)<input id="time" type="time" value="08:00"></label>
-<label><input id="auto" type="checkbox"> Sincronización diaria del mes vigente</label><p id="alarm"></p>
+<body><h1>Fox Connector</h1><p>Mantené las sesiones de Fox y Administración de NAVE.Plan iniciadas. Relevo entre equipos desde las 08:00 ART.</p>
+<p id="preferences-note" hidden>Agenda en pausa. Para sincronizar, elegí Mes vigente, revisá la hora y la casilla de sincronización diaria y guardá la configuración.</p><label>Hora de sincronización (Argentina)<input id="time" type="time" min="08:00" value="08:00"></label>
+<label><input id="auto" type="checkbox"> Sincronización diaria del mes vigente</label><p>Al guardar, se comparte sólo la agenda del mes vigente con tus Chrome sincronizados. El período personalizado pausa la agenda local.</p><p id="alarm"></p>
 <label>Período<select id="period-mode"><option value="current-month">Mes vigente automático</option><option value="custom">Personalizado (solo descarga y captura)</option></select></label>
 <label>Desde<input id="start" type="date"></label><label>Hasta<input id="end" type="date"></label>
 <button id="save" type="button">Guardar configuración</button><button id="open" type="button">Abrir reporte Fox</button><button id="check" type="button">Verificar sesión Fox</button><button id="check-nave" type="button">Verificar conexión NAVE.Plan</button>

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NAVE.Plan Fox Connector",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Sincronización diaria de cartera Fox con NAVE.Plan.",
   "permissions": [
     "storage",

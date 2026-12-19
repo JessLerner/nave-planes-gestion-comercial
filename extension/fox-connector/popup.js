@@ -5,7 +5,7 @@ const end = document.getElementById('end');
 const status = document.getElementById('status');
 const periodMode = document.getElementById('period-mode');
 function localTime(at) {
-  return new Date(at).toLocaleString('es-AR',{timeZone:FOX_TIME_ZONE});
+  return new Date(at).toLocaleString('es-AR',{timeZone:FOX_TIME_ZONE,hourCycle:'h23'});
 }
 async function showAlarm() {
   const alarm = await chrome.alarms.get('navefox-daily');
@@ -46,22 +46,31 @@ chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuc
   if (settings.end) end.value = settings.end;
   periodMode.value = settings.periodMode || 'current-month'; showPeriodMode(); void refreshManualAvailability();
   if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${localTime(settings.lastSuccess.at)} · ${settings.lastSuccess.stored} registros.`;
-  if (settings.lastSuccess?.mode) status.textContent += settings.lastSuccess.mode === 'scheduled' ? ' Automática.' : ' Manual.';
+  if (settings.lastSuccess?.mode) status.textContent += settings.lastSuccess.mode === 'covered' ? ' Confirmada por otro intento.' : settings.lastSuccess.mode === 'scheduled' ? ' Automática.' : ' Manual.';
   if (settings.lastSuccess?.runId) status.textContent += ' Corrida ' + settings.lastSuccess.runId;
   if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
   else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
   const period=selectedPeriod();
-  if (!['current-month','custom'].includes(periodMode.value) || !time.value || !period.start || !period.end || period.start > period.end) {
+  if (!['current-month','custom'].includes(periodMode.value) || !time.value || (auto.checked && time.value < '08:00') || !period.start || !period.end || period.start > period.end) {
     status.textContent = 'Indicá una hora y un período válido.';
     return;
   }
   await chrome.storage.local.set({ time: time.value, auto:auto.checked, periodMode:periodMode.value, start: start.value, end: end.value });
   await chrome.runtime.sendMessage({type:'navefox:reschedule'});
   document.getElementById('preferences-note').hidden = periodMode.value === 'current-month';
-  await showAlarm();
   await refreshManualAvailability();
+  if (periodMode.value === 'current-month') {
+    try {
+      await chrome.storage.sync.set({foxDailyV1:{auto:auto.checked,time:time.value,periodMode:'current-month'}});
+    } catch {
+      await showAlarm();
+      status.textContent = 'Guardado localmente. No se pudo compartir la agenda de Chrome.';
+      return;
+    }
+  }
+  await showAlarm();
   status.textContent = periodMode.value === 'custom' ? 'Período personalizado guardado. Agenda en pausa.' : 'Configuración guardada.';
 });
 document.getElementById('open').addEventListener('click', () => {

@@ -4,7 +4,7 @@
 
 ### Uso y alcance
 
-En Operaciones, abrí Scoring. Buscá por SX, cliente, vendedor, supervisor, modelo, motivos o comentarios. Filtrá por marca, período o estado literal. La tabla muestra fecha, SX, cliente y modelo, marca y período, estado, vendedor, supervisor, motivos y comentarios. «Ver ficha» despliega los campos completos, incluidos número, fabricante, control documental, débito, pago, deuda, ADM, videollamada o selfie y las cuatro columnas de motivos. Renault agrega SCORING OK. El guion indica una celda vacía. Se respeta el formato visible de la fecha.
+En Operaciones, abrí Scoring. Buscá por SX, cliente, vendedor, supervisor, modelo, motivos o comentarios. Filtrá por marca, período o estado. El selector unifica mayúsculas, espacios y variantes de género de aprobado, rechazado, anulado y vencido. La tabla conserva el estado que informa la hoja. La tabla muestra fecha, SX, cliente y modelo, marca y período, estado, vendedor, supervisor, motivos y comentarios. «Ver ficha» despliega los campos completos, incluidos número, fabricante, control documental, débito, pago, deuda, ADM, videollamada o selfie y las cuatro columnas de motivos. Renault agrega SCORING OK. El guion indica una celda vacía. Se respeta el formato visible de la fecha.
 
 El lector solicita los valores formateados de A a U en cada pestaña configurada. Sólo transmite los encabezados previstos para estas seis marcas. Los enlaces privados se ocultan y los campos de control documental enmascaran identificadores numéricos largos. Los nombres informados en la hoja sirven para la consulta. La autorización sigue dependiendo de Legajos. Conserva los registros repetidos y los ceros iniciales de la SX. El período corresponde a la pestaña configurada. El estado informado no cambia la aprobación de una operación.
 
@@ -13,6 +13,16 @@ La vista consulta `GET /api/operational-data?view=scoring` al abrir, al pulsar �
 La versión de consulta retira las filas del espejo histórico de la carga general. Si el Worker carece de conexión, muestra «Conexión pendiente». Un error de lectura o una sesión denegada retira las filas. Una copia válida de siete a quince minutos muestra su antigüedad. El receptor exige un secreto de servidor y el almacenamiento temporal dedicado. Mientras falten esos recursos responde 503. La publicación del código deja pendiente el envío de datos.
 
 El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. Toda consulta exige Legajo activo con cargo coincidente, incluida Administración. Si la tabla de operaciones está vacía, Gerencia y Supervisión reciben cero filas aunque existan datos en Sheets. El rol `direccion` separado carece de acceso en esta versión.
+
+### Plan de vinculación de los motivos de rechazo
+
+El catálogo indicado por Dirección es la pestaña «27/10/2026 NUEVO» (gid 1433584886). El relevamiento del 19/12 identifica 47 códigos de rechazo entre las columnas B a E, 19 de anulación en F y 2 de vencimiento en G. Las aprobaciones de A tienen otra estructura. En diciembre se identificaron 31 códigos distintos de rechazo con correspondencia. Hay una celda de segundo motivo sin código reconocible.
+
+1. Configurar el identificador privado del libro en las propiedades del lector. Consultar sólo la pestaña indicada con el permiso de lectura actual. Separar por columna la familia, el código y la descripción textual completa. Actualizar el catálogo al detectar cambios y conservar la última versión válida si falla la lectura.
+2. Leer todos los códigos de MOTIVO RECHAZO 1 y 2 en orden, incluso varios en una celda. Normalizar espacios, guiones y mayúsculas sólo para el cruce. Unificar RM- 001 y RM-001. Mantener prefijos y ceros iniciales. Identificar los duplicados entre campos conservando su procedencia.
+3. Resolver cada código por coincidencia exacta bajo el mismo alcance de Legajos de la fila. En «Ver ficha» agrupar por motivo de origen y mostrar código, familia y texto íntegro del catálogo. Mantener el texto original. Distinguir una anulación o vencimiento de un rechazo, incluso cuando compartan el mismo número.
+4. Mostrar «Sin código identificado», «Código sin catálogo» o «Definición ambigua» según corresponda. Evitar equivalencias por parecido y conservar los fragmentos sin resolver. Ante catálogo desactualizado mostrar la fecha de la última lectura correcta.
+5. Verificar la ficha con código único, varios, repetidos, espacios internos, prefijos distintos, texto libre, clave ausente y definiciones duplicadas. Cotejar contra la hoja y comprobar el alcance de cada perfil. Registrar cobertura y casos pendientes sin copiar datos personales.
 
 ### Verificación y reversión
 

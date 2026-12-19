@@ -32,6 +32,12 @@ import { formatARS, canPresentToFactory } from '../../utils/businessLogic';
 
 type OperationsView = 'cantadas' | 'presentations' | 'scoring';
 
+function scoringStateGroup(value?: string) {
+  const state = (value ?? '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim().replace(/\s+/g, ' ').toUpperCase();
+  return state.replace(/^(ANULAD|APROBAD|RECHAZAD|VENCID)A$/, '$1O');
+}
+
 interface OperationsModuleProps {
   view?: OperationsView;
 }
@@ -114,7 +120,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const scoringSourceRows = currentScoring?.rows ?? [];
   const visibleScoringRows = scoringSourceRows.filter(row => {
-    if (stateFilter && row.observed_category !== stateFilter) return false;
+    if (stateFilter && scoringStateGroup(row.observed_category) !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
     if (!searchTerm) return true;
@@ -239,16 +245,15 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   };
 
   return (
-    <div className="space-y-6">
-      {/* 1. Header Banner & Business Rule Callout */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className={view === 'scoring' ? 'min-w-0 space-y-2' : 'space-y-6'}>
+      {view !== 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400">
             <FileCheck2 className="w-4 h-4" />
-            <span>{view === 'scoring' ? 'Consulta de Scoring' : view === 'presentations' ? 'Presentaciones' : 'Control Operativo'}</span>
+            <span>{view === 'presentations' ? 'Presentaciones' : 'Control Operativo'}</span>
           </div>
           <h2 className="text-xl font-bold text-white mt-1">
-            {view === 'scoring' ? 'Scoring' : view === 'presentations' ? 'Presentaciones' : 'OP Cantadas'}
+            {view === 'presentations' ? 'Presentaciones' : 'OP Cantadas'}
           </h2>
           {view !== 'presentations' && <p className="text-xs text-slate-400 mt-0.5">
             <strong className="text-amber-400">Regla estricta de Fábrica:</strong> Un contrato solo puede avanzar a "Apto Presentación a Fábrica" si el llamado de Scoring figura como <strong className="text-emerald-400">APROBADO</strong>.
@@ -266,7 +271,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           </button>
           )}
         </div>
-      </div>
+      </div>}
 
       {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
 
@@ -284,8 +289,11 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
       )}
 
       {/* 2. Search & Filter Bar */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-        <div className="relative flex-1 max-w-sm">
+      <div className={view === 'scoring'
+        ? 'flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-2 text-xs'
+        : 'bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs'}>
+        {view === 'scoring' && <h2 className="px-1 text-sm font-semibold text-white">Scoring</h2>}
+        <div className={view === 'scoring' ? 'relative min-w-40 flex-1' : 'relative flex-1 max-w-sm'}>
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
           <input
             type="text"
@@ -296,8 +304,9 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           />
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className={view === 'scoring' ? 'flex flex-wrap items-center gap-2' : 'flex items-center gap-3'}>
           <select
+            aria-label="Marca"
             value={filterBrand}
             onChange={e => setFilterBrand(e.target.value)}
             className="bg-slate-950 border border-slate-800 text-slate-300 rounded-lg px-3 py-2 focus:outline-none"
@@ -316,7 +325,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
               onChange={event => setSelectedState({ reader: readScoring, value: event.target.value })}
               className="bg-slate-950 border border-slate-800 text-slate-300 rounded-lg px-3 py-2">
               <option value="">Todos los estados</option>
-              {[...new Set(scoringSourceRows.map(row => row.observed_category).filter(Boolean))].sort()
+              {[...new Set(scoringSourceRows.map(row => scoringStateGroup(row.observed_category)).filter(Boolean))].sort()
                 .map(value => <option key={value} value={value}>{value}</option>)}
             </select>
           ) : <select
@@ -329,33 +338,32 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             <option value="pending">Pendientes de Calidad</option>
             <option value="rejected">Rechazados (Bloqueados)</option>
           </select>}
+          {view === 'scoring' && <select aria-label="Período" value={scoringPeriod}
+            onChange={event => setPeriodSelection({ reader: readScoring, period: event.target.value })}
+            className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-slate-300">
+            <option value="">Todos los períodos</option>
+            {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
+              .map(period => <option key={period}>{period}</option>)}
+          </select>}
         </div>
-      </div>
-
-      {/* 3. Operations Table */}
-      {view === 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Consulta de Scoring</h3>
-            <button type="button" onClick={() => { setScoringLoading(true); setScoringQuery(query => query + 1); }} disabled={scoringLoading || !currentScoring}
-              className="mr-3 text-xs underline disabled:opacity-50">Actualizar consulta</button>
-            {(!currentScoring || scoringLoading) && <span role="status" className="text-xs">Consultando hojas…</span>}
-            {currentScoring?.stale && <span role="status" className="text-xs">Datos de la última lectura válida
-              {currentScoring.refreshedAt ? ` (${new Date(currentScoring.refreshedAt).toLocaleString('es-AR')})` : ''}.</span>}
-            {currentScoring?.failed && <span role="alert" className="text-xs">Scoring no disponible. Volvé a intentar.</span>}
-            <label className="text-xs">Período{' '}
-              <select value={scoringPeriod} onChange={event => setPeriodSelection({ reader: readScoring, period: event.target.value })} className="bg-slate-900">
-                <option value="">Todos</option>
-                {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
-                  .map(period => <option key={period}>{period}</option>)}
-              </select>
-            </label>
-          </div>
-          <span className="text-xs font-mono text-blue-300 bg-blue-950/40 border border-blue-900/60 rounded px-2 py-1">
+        {view === 'scoring' && <>
+          <button type="button" onClick={() => { setScoringLoading(true); setScoringQuery(query => query + 1); }}
+            disabled={scoringLoading || !currentScoring}
+            className="rounded-lg px-2 py-2 font-medium text-blue-300 hover:bg-slate-800 disabled:opacity-50">
+            {scoringLoading ? 'Consultando…' : 'Actualizar consulta'}
+          </button>
+          <span role="status" className="whitespace-nowrap px-1 text-slate-300 tabular-nums">
             {currentScoring?.unconfigured ? 'Conexión pendiente' : visibleScoringRows.length + ' registros'}
           </span>
-        </div>
-        <div className="overflow-auto max-h-[65vh]">
+          {currentScoring?.stale && <span role="status" className="w-full px-1 text-amber-300">
+            Datos de la última lectura válida{currentScoring.refreshedAt ? ' (' + new Date(currentScoring.refreshedAt).toLocaleString('es-AR') + ')' : ''}.
+          </span>}
+          {currentScoring?.failed && <span role="alert" className="w-full px-1 text-amber-300">Scoring no disponible. Volvé a intentar.</span>}
+        </>}
+      </div>
+
+      {view === 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="overflow-auto max-h-[calc(100dvh-15rem)] md:max-h-[calc(100dvh-12rem)] min-h-40">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-slate-950/95 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[10px]">
               <tr>

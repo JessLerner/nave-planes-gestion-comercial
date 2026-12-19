@@ -84,6 +84,17 @@ function cleanLead(row: ImportedLead) {
   };
 }
 
+// Use the server clock after acquiring the shared lock, including after a wait at midnight.
+const art = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+});
+function automaticWindow(day: string, extractedAt: string) {
+  const now = art.format(Date.now());
+  return now.slice(0, 10) === day && Number(now.slice(-2)) >= 8 &&
+    art.format(Date.parse(extractedAt)).slice(0, 10) === day;
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Método no permitido.' });
   if (!rawConnectionString) return res.status(503).json({ success: false, message: 'La base operativa no está configurada.' });
@@ -109,6 +120,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   try { officialMonth = officialFoxMonth(body?.reportMode, periodStart, periodEnd); }
   catch { return res.status(400).json({success:false,message:'El reporte oficial debe comprender un mes completo.'}); }
 
+  // No marker means manual or legacy. Never infer automatic coverage from a file or its time.
+  const autoDay = body?.autoDay;
+  if (autoDay !== undefined && (typeof autoDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(autoDay) ||
+      officialMonth !== autoDay.slice(0, 7) + '-01' || snapshotDate !== periodEnd)) {
+    return res.status(400).json({success:false,message:'La carga automática requiere el mes oficial vigente.'});
+  }
+
   const rowsByLeadId = new Map<string, NonNullable<ReturnType<typeof cleanLead>>>();
   for (const sourceRow of sourceRows as ImportedLead[]) {
     if (!sourceRow || typeof sourceRow !== 'object') return res.status(400).json({ success: false, message: 'El reporte contiene filas inválidas.' });
@@ -128,6 +146,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     // All full-report publications serialize, including replacements of the
     // same day. The delete and inserts remain invisible until commit.
     await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    if (typeof autoDay === 'string') {
+      if (!automaticWindow(autoDay, extractedAt)) {
+        await db.query('rollback');
+        return res.status(409).json({success:false,message:'La carga automática exige el día actual desde las 08:00 ART.'});
+      }
+      // A later manual import can replace the monthly pointer, but not this confirmation.
+      const covered = await db.query(`
+        select id, stored_rows from public.fox_import_runs
+        where status='completed' and stored_rows > 0 and summary->>'via'='full_report'
+          and summary->>'autoDay'=$1 and period_start=$2 and period_end=$3 and snapshot_date=$3
+        order by created_at, id limit 1
+      `, [autoDay, periodStart, periodEnd]);
+      if (covered.rows[0]) {
+        await db.query('rollback');
+        const {id, stored_rows} = covered.rows[0];
+        return res.status(200).json({success:true,alreadyCovered:true,runId:id,stored:stored_rows});
+      }
+    }
     if (officialMonth) {
       const history = await db.query(`select to_regclass('public.fox_monthly_runs') as runs, to_regclass('public.fox_monthly_scopes') as scopes`);
       if (!history.rows[0]?.runs || !history.rows[0]?.scopes) {
@@ -143,6 +179,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     ) : 'newer';
     if (freshness !== 'newer') {
       let sameOfficialRun = true;
+      if (freshness === 'repeat' && autoDay !== undefined) {
+        await db.query('rollback');
+        return res.status(409).json({success:false,message:'El reporte existente no acredita una carga automática. Extraé uno nuevo.'});
+      }
       if (freshness === 'repeat' && previous && officialMonth) {
         const recorded = await db.query(`select import_run_id from public.fox_monthly_runs where month_start=$1::date`,[officialMonth]);
         sameOfficialRun = recorded.rows[0]?.import_run_id === previous.id;
@@ -219,7 +259,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
-    const summary = { via: 'full_report', extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
+    const summary = { via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     if (officialMonth) {
       await db.query(`
@@ -241,6 +281,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         from public.fox_lead_daily_snapshots s left join public.teams t on t.id=s.team_id
         where s.import_run_id=$2 group by s.seller_id,s.team_id,t.supervisor_staff_id,t.manager_staff_id
       `,[officialMonth,runId]);
+    }
+    if (typeof autoDay === 'string' && !automaticWindow(autoDay, extractedAt)) {
+      await db.query('rollback');
+      return res.status(409).json({success:false,message:'Cambió el día operativo durante la carga automática.'});
     }
     await db.query('commit');
     return res.status(200).json({ success: true, runId, ...summary });

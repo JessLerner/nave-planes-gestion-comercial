@@ -67,7 +67,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         if (profile.role === 'admin' || !source.rows.length) return source;
         const result = await pool.query(`
           select sr.* from jsonb_to_recordset($1::jsonb)
-            as sr(id text, brand text, subscription_number text, observed_category text, period text)
+            as sr(id text, brand text, subscription_number text, observed_category text, period text, details jsonb)
           join lateral (
             select (array_agg(o.seller_id))[1] as seller_id
             from public.sales_operations o

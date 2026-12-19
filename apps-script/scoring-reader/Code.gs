@@ -51,25 +51,32 @@ function scoringSources_(settings, includeRows) {
       if (!sheet || sheet.hidden) throw new Error(brand + ': pestaña no disponible');
       const title = "'" + sheet.title.replace(/'/g, "''") + "'!";
       const values = range => read('/values/' + encodeURIComponent(title + range)).values || [];
-      const headers = (values('1:1')[0] || []).map(value => String(value).trim().toUpperCase());
-      const column = name => {
-        let index = headers.indexOf(name);
-        if (index < 0 || index !== headers.lastIndexOf(name)) throw new Error(brand + ': encabezado inválido ' + name);
-        let letters = '';
-        for (index++; index > 0; index = Math.floor((index - 1) / 26)) {
-          letters = String.fromCharCode(65 + (index - 1) % 26) + letters;
-        }
-        return letters;
-      };
-      const sx = column('SX');
-      const state = column('ESTADO');
+      const data = values(includeRows ? 'A1:U' : '1:1');
+      const headers = (data[0] || []).map(value => String(value).trim().toUpperCase().replace(/\s+/g, ' '));
+      const approved = ['FECHA', 'Nº', 'FCA', 'STELLANTIS', 'RASA', 'CISA', 'DOC', 'DOCU', 'SX',
+        'DÉBITO', 'DEBITO', 'PAGO', 'DEBE', 'MODELO', 'CLIENTE', 'VENDEDOR', 'SUPERVISOR', 'ADM',
+        'VIDEOLLAMADA', 'SELFIE DNI', 'MOTIVO RECHAZO 1', 'MOTIVO RECHAZO 2', 'MOTIVO APROBADO',
+        'MOTIVO ANULADO', 'ESTADO', 'COMENTARIOS', 'COMENTARIO', 'SCORING OK'];
+      const selected = headers.filter(name => approved.includes(name));
+      if (!selected.includes('SX') || !selected.includes('ESTADO') || new Set(selected).size !== selected.length) {
+        throw new Error(brand + ': encabezados inválidos');
+      }
       if (!includeRows) continue;
-      const states = values(state + '2:' + state);
-      values(sx + '2:' + sx).forEach((entry, index) => {
-        const subscription = String(entry[0] ?? '').trim();
-        if (subscription) rows.push({
+      const sx = headers.indexOf('SX');
+      const state = headers.indexOf('ESTADO');
+      data.slice(1).forEach((entry, index) => {
+        const subscription = String(entry[sx] ?? '').trim();
+        if (!subscription) return;
+        const details = {};
+        headers.forEach((name, column) => {
+          if (!approved.includes(name) || name === 'SX' || name === 'ESTADO') return;
+          let value = String(entry[column] ?? '').replace(/https?:\/\/\S+/gi, '[enlace privado]');
+          if (['DOC', 'DOCU', 'SELFIE DNI'].includes(name) && /\d{6,}/.test(value)) value = '[documento privado]';
+          details[name] = value;
+        });
+        rows.push({
           id: [brand, tab.sheetId, index + 2].join(':'), brand, period: tab.period,
-          subscription_number: subscription, observed_category: String(states[index]?.[0] ?? ''),
+          subscription_number: subscription, observed_category: String(entry[state] ?? ''), details,
         });
       });
     }

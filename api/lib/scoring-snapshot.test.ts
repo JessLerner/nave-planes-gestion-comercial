@@ -5,7 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { acceptScoringSnapshot, readScoringSnapshot } from './scoring-snapshot';
 
-test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor autenticado', async () => {
+test('Apps Script entrega las fichas de seis libros y omite datos privados y columnas desconocidas', async () => {
   const brands = ['fiat', 'jeep', 'leapmotor', 'renault', 'peugeot', 'citroën'];
   const secret = 's'.repeat(40);
   const endpoint = 'https://gestioncomercial.naveplan.workers.dev/api/internal/scoring-snapshot';
@@ -28,10 +28,13 @@ test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor aut
         return { getResponseCode: () => 204 };
       }
       assert.equal(request.method, undefined);
-      if (!url.includes('?fields=') && !decodeURIComponent(url).endsWith('!1:1')) dataReads++;
-      const result = url.includes('?fields=') ? { sheets: [{ properties: { sheetId: 0, title: 'Diciembre' } }] }
-        : decodeURIComponent(url).endsWith('!1:1') ? { values: [['SX', 'CLIENTE', 'ESTADO']] }
-        : { values: [[decodeURIComponent(url).endsWith('!A2:A') ? '001' : ' En revisión ']] };
+      const header = ['FECHA', 'SX', 'CLIENTE', 'ESTADO', 'MOTIVO  Aprobado', 'COMENTARIOS ', 'DOCU', 'EXTRA'];
+      const metadata = url.includes('?fields=');
+      const withRows = decodeURIComponent(url).endsWith('!A1:U');
+      if (withRows) dataReads++;
+      const values = [header];
+      if (withRows) values.push(['5-dic', '001', 'Prueba', ' En revisión ', 'Control', 'https://example.invalid/document', '12345678', 'omitido']);
+      const result = metadata ? { sheets: [{ properties: { sheetId: 0, title: 'Diciembre' } }] } : { values };
       return { getResponseCode: () => 200, getContentText: () => JSON.stringify(result) };
     } },
   };
@@ -41,7 +44,7 @@ test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor aut
   assert.equal(requests.length, 0);
   settings.SCORING_ENABLED = 'true';
   runInNewContext('refrescarScoring();', vm);
-  assert.equal(dataReads, 12);
+  assert.equal(dataReads, 6);
   const [sent] = requests;
   assert.ok(sent);
   let snapshot: string | null = null;
@@ -58,6 +61,9 @@ test('Apps Script verifica seis libros y entrega sólo SX/ESTADO al receptor aut
   for (const row of read.rows) {
     assert.equal(row.subscription_number, '001');
     assert.equal(row.observed_category, ' En revisión ');
-    assert.deepEqual(Object.keys(row).sort(), ['brand', 'id', 'observed_category', 'period', 'subscription_number']);
+    assert.deepEqual(row.details, {
+      FECHA: '5-dic', CLIENTE: 'Prueba', 'MOTIVO APROBADO': 'Control',
+      COMENTARIOS: '[enlace privado]', DOCU: '[documento privado]',
+    });
   }
 });

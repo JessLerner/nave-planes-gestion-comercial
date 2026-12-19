@@ -110,6 +110,7 @@ export interface ScoringRecord {
 // preserves the category reported by Administración instead of guessing a
 // normalized approval state from it.
 export interface ScoringSourceRow {
+  details?: Record<string, string>;
   period?: string;
   id: string;
   brand: string;

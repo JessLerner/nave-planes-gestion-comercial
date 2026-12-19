@@ -2,6 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 const snapshotKey = 'scoring:latest';
 const brands = new Set(['fiat', 'jeep', 'leapmotor', 'renault', 'peugeot', 'citroën']);
+const detailFields = new Set([
+  'FECHA', 'Nº', 'FCA', 'STELLANTIS', 'RASA', 'CISA', 'DOC', 'DOCU', 'DÉBITO', 'DEBITO',
+  'PAGO', 'DEBE', 'MODELO', 'CLIENTE', 'VENDEDOR', 'SUPERVISOR', 'ADM', 'VIDEOLLAMADA',
+  'SELFIE DNI', 'MOTIVO RECHAZO 1', 'MOTIVO RECHAZO 2', 'MOTIVO APROBADO', 'MOTIVO ANULADO',
+  'COMENTARIOS', 'COMENTARIO', 'SCORING OK',
+]);
+
 export type ScoringSnapshotStore = {
   get(key: string): Promise<string | null>;
   put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
@@ -44,7 +51,15 @@ export async function acceptScoringSnapshot(request: Request, store?: ScoringSna
         typeof row.subscription_number !== 'string' || !row.subscription_number.trim() || row.subscription_number.length > 160 ||
         typeof row.observed_category !== 'string' || row.observed_category.length > 250) return new Response(null, { status: 422 });
     const { id, brand, period, subscription_number, observed_category } = row;
-    rows.push({ id, brand, period, subscription_number, observed_category });
+    const details: Record<string, string> = {};
+    if (row.details !== undefined) {
+      if (!row.details || typeof row.details !== 'object' || Array.isArray(row.details)) return new Response(null, { status: 422 });
+      for (const [name, value] of Object.entries(row.details)) {
+        if (!detailFields.has(name) || typeof value !== 'string' || value.length > 10000) return new Response(null, { status: 422 });
+        details[name] = value.replace(/https?:\/\/\S+/gi, '[enlace privado]');
+      }
+    }
+    rows.push({ id, brand, period, subscription_number, observed_category, details });
   }
   if (new Set(rows.map(row => row.id)).size !== rows.length) return new Response(null, { status: 422 });
   const previous = await store.get(snapshotKey);

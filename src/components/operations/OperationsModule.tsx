@@ -81,6 +81,9 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
 
   const [periodSelection, setPeriodSelection] = useState<{ reader: typeof readScoring; period: string }>();
   const scoringPeriod = periodSelection?.reader === readScoring ? periodSelection.period : '';
+  const [selectedState, setSelectedState] = useState<{ reader: typeof readScoring; value: string }>();
+  const stateFilter = selectedState?.reader === readScoring ? selectedState.value : '';
+  const [expanded, setExpanded] = useState<{ reader: typeof readScoring; id: string }>();
   const [scoringQuery, setScoringQuery] = useState(0);
   const [scoringLoading, setScoringLoading] = useState(false);
   const [scoringResult, setScoringResult] = useState<{
@@ -111,13 +114,13 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const scoringSourceRows = currentScoring?.rows ?? [];
   const visibleScoringRows = scoringSourceRows.filter(row => {
+    if (stateFilter && row.observed_category !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
     if (!searchTerm) return true;
-    const query = searchTerm.toLowerCase();
-    return [row.subscription_number, row.observed_category]
-      .filter(Boolean)
-      .some(value => value!.toLowerCase().includes(query));
+    const query = normalize(searchTerm);
+    return [row.subscription_number, row.observed_category, ...Object.values(row.details ?? {})]
+      .some(value => normalize(value).includes(query));
   });
 
   // Modal states
@@ -286,7 +289,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Buscar por cliente, DNI o suscripción..."
+            placeholder={view === 'scoring' ? 'Buscar SX, cliente, vendedor, motivo…' : 'Buscar por cliente, DNI o suscripción...'}
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-slate-200 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -308,7 +311,15 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             <option value="Leapmotor">Leapmotor</option>
           </select>
 
-          <select
+          {view === 'scoring' ? (
+            <select aria-label="Estado informado" value={stateFilter}
+              onChange={event => setSelectedState({ reader: readScoring, value: event.target.value })}
+              className="bg-slate-950 border border-slate-800 text-slate-300 rounded-lg px-3 py-2">
+              <option value="">Todos los estados</option>
+              {[...new Set(scoringSourceRows.map(row => row.observed_category).filter(Boolean))].sort()
+                .map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
+          ) : <select
             value={filterScoring}
             onChange={e => setFilterScoring(e.target.value)}
             className="bg-slate-950 border border-slate-800 text-slate-300 rounded-lg px-3 py-2 focus:outline-none"
@@ -317,7 +328,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             <option value="approved">Aprobados (Aptos)</option>
             <option value="pending">Pendientes de Calidad</option>
             <option value="rejected">Rechazados (Bloqueados)</option>
-          </select>
+          </select>}
         </div>
       </div>
 
@@ -344,35 +355,68 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             {currentScoring?.unconfigured ? 'Conexión pendiente' : visibleScoringRows.length + ' registros'}
           </span>
         </div>
-        <div className="overflow-x-auto max-h-80 overflow-y-auto">
+        <div className="overflow-auto max-h-[65vh]">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-slate-950/95 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[10px]">
               <tr>
-                <th className="py-3 px-4">SX</th>
-                <th className="py-3 px-4">Marca</th>
-                <th className="py-3 px-4">Período</th>
-                <th className="py-3 px-4">Estado informado</th>
+                {['SX', 'Fecha', 'Cliente / Modelo', 'Marca / Período', 'Estado informado', 'Vendedor / Supervisor', 'Motivos', 'Comentarios'].map(title => (
+                  <th key={title} className="px-3 py-3 whitespace-nowrap">{title}</th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
               {visibleScoringRows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 px-4 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 px-4 text-center text-slate-500">
                     {currentScoring?.unconfigured
                       ? 'La conexión con las hojas de Scoring todavía no está configurada.'
                       : currentScoring && !currentScoring.failed ? 'No hay registros para estos filtros.' : '—'}
                   </td>
                 </tr>
               ) : visibleScoringRows.map(row => {
+                const fields = row.details ?? {};
+                const isOpen = expanded?.reader === readScoring && expanded.id === row.id;
+                const reasons = Object.entries(fields)
+                  .filter(([key, value]) => key.startsWith('MOTIVO ') && value.trim())
+                  .map(([, value]) => value).join(' · ');
+                const comments = fields.COMENTARIOS || fields.COMENTARIO;
                 return (
-                  <tr key={row.id} className="hover:bg-slate-800/40 transition-colors">
-                    <td className="py-3 px-4">
-                      <div className="font-mono font-semibold text-white">{row.subscription_number}</div>
-                    </td>
-                    <td className="py-3 px-4 text-slate-200">{row.brand}</td>
-                    <td className="py-3 px-4">{row.period}</td>
-                    <td className="py-3 px-4 whitespace-pre-wrap">{row.observed_category || 'Sin estado informado'}</td>
-                  </tr>
+                  <React.Fragment key={row.id}>
+                    <tr className="align-top hover:bg-slate-800/40">
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <button type="button" aria-expanded={isOpen}
+                          onClick={() => setExpanded(isOpen ? undefined : { reader: readScoring, id: row.id })}
+                          className="text-left text-blue-300 hover:underline">
+                          <span className="block font-mono font-semibold text-white">{row.subscription_number}</span>
+                          {isOpen ? 'Cerrar ficha' : 'Ver ficha'}
+                        </button>
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">{fields.FECHA || '—'}</td>
+                      <td className="px-3 py-3 min-w-40">
+                        <div className="font-medium text-white">{fields.CLIENTE || '—'}</div>
+                        <div className="text-slate-400">{fields.MODELO || '—'}</div>
+                      </td>
+                      <td className="px-3 py-3 capitalize">{row.brand}<div className="text-slate-400 whitespace-nowrap">{row.period}</div></td>
+                      <td className="px-3 py-3 whitespace-pre-wrap font-semibold text-white">{row.observed_category || 'Sin estado informado'}</td>
+                      <td className="px-3 py-3 min-w-40">{fields.VENDEDOR || '—'}<div className="text-slate-400">{fields.SUPERVISOR || '—'}</div></td>
+                      <td className="px-3 py-3 min-w-36"><div className="line-clamp-2 break-words">{reasons || '—'}</div></td>
+                      <td className="px-3 py-3 min-w-48"><div className="line-clamp-2 break-words">{comments || '—'}</div></td>
+                    </tr>
+                    {isOpen && <tr className="bg-slate-950/70">
+                      <td colSpan={8} className="p-4">
+                        {Object.keys(fields).length ? (
+                          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-4">
+                            {Object.entries(fields).map(([name, value]) => (
+                              <div key={name} className={name.startsWith('COMENTARIO') ? 'col-span-full' : ''}>
+                                <dt className="text-[10px] font-semibold text-slate-400">{name}</dt>
+                                <dd className="mt-1 whitespace-pre-wrap break-words text-slate-100">{value || '—'}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : 'La última lectura todavía no incluye la ficha.'}
+                      </td>
+                    </tr>}
+                  </React.Fragment>
                 );
               })}
             </tbody>

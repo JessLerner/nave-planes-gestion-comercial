@@ -4,7 +4,9 @@
 
 ### Uso y alcance
 
-En Operaciones, abrí Scoring. Podés buscar la SX y filtrar por período. La tabla muestra la marca y el ESTADO literal que informa cada hoja. Conserva los registros repetidos y los ceros iniciales de la SX. El período corresponde a la pestaña configurada. El estado informado no cambia la aprobación de una operación.
+En Operaciones, abrí Scoring. Buscá por SX, cliente, vendedor, supervisor, modelo, motivos o comentarios. Filtrá por marca, período o estado literal. La tabla muestra fecha, SX, cliente y modelo, marca y período, estado, vendedor, supervisor, motivos y comentarios. «Ver ficha» despliega los campos completos, incluidos número, fabricante, control documental, débito, pago, deuda, ADM, videollamada o selfie y las cuatro columnas de motivos. Renault agrega SCORING OK. El guion indica una celda vacía. Se respeta el formato visible de la fecha.
+
+El lector solicita los valores formateados de A a U en cada pestaña configurada. Sólo transmite los encabezados previstos para estas seis marcas. Los enlaces privados se ocultan y los campos de control documental enmascaran identificadores numéricos largos. Los nombres informados en la hoja sirven para la consulta. La autorización sigue dependiendo de Legajos. Conserva los registros repetidos y los ceros iniciales de la SX. El período corresponde a la pestaña configurada. El estado informado no cambia la aprobación de una operación.
 
 La vista consulta `GET /api/operational-data?view=scoring` al abrir, al pulsar «Actualizar consulta» y cada cinco minutos tras terminar la consulta anterior si la pestaña está visible. La actualización de la pantalla es independiente del envío programado desde Google.
 
@@ -49,7 +51,7 @@ Debe incluir el encabezado `x-ingest-secret` con el secreto configurado en Supab
 
 ## Conexión de las seis hojas mediante Apps Script
 
-El código de `apps-script/scoring-reader/` consulta seis libros por Google Sheets REST con scope de sólo lectura. Envía SX y ESTADO literal, marca y período al receptor autenticado del Worker cada cinco minutos. El receptor guarda una copia temporal en un KV dedicado y la consulta autenticada existente sigue aplicando el alcance por Legajos. KV puede tardar en reflejar una actualización entre regiones. La copia se marca desactualizada a los siete minutos y deja de servirse a los quince. Las contraseñas y el contenido de filas quedan fuera del registro de ejecución.
+El código de `apps-script/scoring-reader/` consulta seis libros por Google Sheets REST con scope de sólo lectura. Envía SX, ESTADO literal, marca, período y los campos de la ficha al receptor autenticado del Worker cada cinco minutos. El receptor guarda una copia temporal en un KV dedicado y la consulta autenticada existente sigue aplicando el alcance por Legajos. KV puede tardar en reflejar una actualización entre regiones. La copia se marca desactualizada a los siete minutos y deja de servirse a los quince. Las contraseñas y el contenido de filas quedan fuera del registro de ejecución.
 
 **Preparar, con el envío deshabilitado**
 

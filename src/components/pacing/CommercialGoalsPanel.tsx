@@ -1,3 +1,5 @@
+import { GoalOverview } from './GoalOverview';
+import type { Report } from './PacingDashboard';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
@@ -14,8 +16,8 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
 
-export function CommercialGoalsPanel() {
-  const { session } = useAuth();
+export function CommercialGoalsPanel({ report }: { report?: Report }) {
+  const { session, user } = useAuth();
   const token = session?.access_token;
   const calendar = useOperationalCalendar();
   const periodId = calendar.selected?.id ?? '';
@@ -72,6 +74,7 @@ export function CommercialGoalsPanel() {
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
+      {report && user && <GoalOverview report={report} role={user.role} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
       <div className={`${panel} space-y-4 p-4 sm:p-5`}>
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

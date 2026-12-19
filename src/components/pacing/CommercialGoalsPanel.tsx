@@ -85,7 +85,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
               const latest = goals.find(row => row.recipient_id === target.recipient_id);
               return <GoalForm key={[period.id, brand, kind, target.recipient_id, latest?.id].join('/')}
                 target={target} latest={latest} token={token} periodId={period.id} brand={brand}
-                onSaved={() => { setConfigOpen(false); setRefresh(value => value + 1); }}
+                onSaved={() => { setRefresh(value => value + 1); }}
                 onRefresh={() => setRefresh(value => value + 1)} />;
             })}
           </div>

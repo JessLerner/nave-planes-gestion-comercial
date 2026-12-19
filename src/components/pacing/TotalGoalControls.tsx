@@ -48,7 +48,7 @@ export function TotalGoalControls({ report }: { report?: Report }) {
       const data=await response.json();
       if(!response.ok) throw new Error(data.message);
       if(path.endsWith('calendar')) calendar.acceptSave(data.period);
-      setOpen(false);setMessage('Guardado.');setRefresh(n=>n+1);
+      setMessage('Guardado.');setRefresh(n=>n+1);
     } catch(error) {
       setMessage(error instanceof Error?error.message:'No se pudo guardar.');
     } finally {setBusy(false);}

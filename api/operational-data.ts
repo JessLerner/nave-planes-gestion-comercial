@@ -1,7 +1,7 @@
 import { checkScoringSession } from './lib/scoring-auth';
 import { databasePool } from './lib/database';
 import { readScoringSheets } from './lib/scoring-sheets';
-import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
+import { readScoringSnapshot, resolveRejections, type ScoringSnapshotStore } from './lib/scoring-snapshot';
 import type { ApiRequest, ApiResponse } from './lib/http';
 
 // This endpoint runs in the server-side API adapter. It keeps the database connection string
@@ -98,7 +98,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         if (final.id !== identity.id) return res.status(401).json({ success: false });
       }
       return res.status(200).json({ success: true, data: {
-        scoring_rows: scoring.rows, scoring_status: scoring.status,
+        scoring_rows: 'catalog' in scoring && scoring.catalog
+          ? scoring.rows.map((row: { details?: Record<string, string> }) => ({
+              ...row, rejections: resolveRejections(row.details, scoring.catalog),
+            }))
+          : scoring.rows,
+        scoring_status: scoring.status,
         scoring_refreshed_at: 'refreshed_at' in scoring ? scoring.refreshed_at : undefined,
       } });
     }

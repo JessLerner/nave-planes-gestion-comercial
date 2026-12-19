@@ -14,15 +14,15 @@ La versión de consulta retira las filas del espejo histórico de la carga gener
 
 El servidor exige una coincidencia única de marca y SX con una operación para atribuir una fila a un vendedor activo, su Legajo y un equipo comercial activo. Comprueba el cargo y Legajo activo del usuario de gerencia o supervisión. Las coincidencias por nombre no habilitan acceso. Administración tiene alcance global mediante el perfil `admin`. Toda consulta exige Legajo activo con cargo coincidente, incluida Administración. Si la tabla de operaciones está vacía, Gerencia y Supervisión reciben cero filas aunque existan datos en Sheets. El rol `direccion` separado carece de acceso en esta versión.
 
-### Plan de vinculación de los motivos de rechazo
+### Equivalencias de rechazo en «Ver ficha»
 
-El catálogo indicado por Dirección es la pestaña «27/10/2026 NUEVO» (gid 1433584886). El relevamiento del 19/12 identifica 47 códigos de rechazo entre las columnas B a E, 19 de anulación en F y 2 de vencimiento en G. Las aprobaciones de A tienen otra estructura. En diciembre se identificaron 31 códigos distintos de rechazo con correspondencia. Hay una celda de segundo motivo sin código reconocible.
+Preparadas para el lector existente. Antes de publicar, comparar el proyecto activo con `apps-script/scoring-reader/Code.gs`. Usar la propiedad privada `SCORING_REJECTIONS_BOOK_ID` para el ID del libro oficial. El mismo ciclo de cinco minutos consulta en lectura la pestaña «27/10/2026 NUEVO» por gid 1433584886, rango B3:E. No crear disparadores, tablas ni servicios. Confirmar que la identidad del lector tiene acceso al catálogo.
 
-1. Configurar el identificador privado del libro en las propiedades del lector. Consultar sólo la pestaña indicada con el permiso de lectura actual. Separar por columna la familia, el código y la descripción textual completa. Actualizar el catálogo al detectar cambios y conservar la última versión válida si falla la lectura.
-2. Leer todos los códigos de MOTIVO RECHAZO 1 y 2 en orden, incluso varios en una celda. Normalizar espacios, guiones y mayúsculas sólo para el cruce. Unificar RM- 001 y RM-001. Mantener prefijos y ceros iniciales. Identificar los duplicados entre campos conservando su procedencia.
-3. Resolver cada código por coincidencia exacta bajo el mismo alcance de Legajos de la fila. En «Ver ficha» agrupar por motivo de origen y mostrar código, familia y texto íntegro del catálogo. Mantener el texto original. Distinguir una anulación o vencimiento de un rechazo, incluso cuando compartan el mismo número.
-4. Mostrar «Sin código identificado», «Código sin catálogo» o «Definición ambigua» según corresponda. Evitar equivalencias por parecido y conservar los fragmentos sin resolver. Ante catálogo desactualizado mostrar la fecha de la última lectura correcta.
-5. Verificar la ficha con código único, varios, repetidos, espacios internos, prefijos distintos, texto libre, clave ausente y definiciones duplicadas. Cotejar contra la hoja y comprobar el alcance de cada perfil. Registrar cobertura y casos pendientes sin copiar datos personales.
+El receptor admite copias anteriores. Guarda el diccionario en la misma copia temporal. La consulta sólo resuelve los códigos después del filtro de Legajos y la validación de sesión. El navegador recibe las equivalencias de las filas autorizadas. Se conservan los campos originales. Sólo se interpretan MOTIVO RECHAZO 1 y 2, en orden y por separado. Se toleran diferencias de espacios, guiones, mayúsculas, ceros iniciales y códigos contiguos. No se elige entre descripciones contradictorias. Los valores sin equivalencia se muestran con su texto original y un aviso. Los campos vacíos se omiten.
+
+Si falla el catálogo, continúa la lectura de las seis marcas sin equivalencias. Para habilitar tras autorización, publicar primero el receptor y la interfaz compatibles, luego configurar el lector existente y comprobar la siguiente actualización en una sesión autorizada. Para desactivar el cruce, retirar sólo la propiedad del catálogo y esperar la siguiente copia.
+
+Validación previa del 19/12/2026 sobre la copia real de Scoring, sin escritura. Las 47 descripciones coincidieron con la hoja. De 138 registros, 69 tenían motivos y 12 tenían ambos campos. Se resolvieron 153 apariciones de 31 códigos distintos. Una celda sin código reconocible conservó el original. Pendiente comprobar la versión integrada en una sesión de plataforma.
 
 ### Verificación y reversión
 

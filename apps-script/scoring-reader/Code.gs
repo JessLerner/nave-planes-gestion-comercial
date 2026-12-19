@@ -90,6 +90,27 @@ function verificarMetadatosScoring() {
   console.log(JSON.stringify(result.summary));
 }
 
+function scoringRejections_(settings) {
+  const book = settings.SCORING_REJECTIONS_BOOK_ID;
+  if (!book) return undefined;
+  try {
+    if (!/^[\w-]+$/.test(book)) throw new Error();
+    const base = 'https://sheets.googleapis.com/v4/spreadsheets/' + book;
+    const token = ScriptApp.getOAuthToken();
+    const read = path => scoringGoogle_(base + path, token, 'Rechazos');
+    const sheet = read('?fields=sheets(properties(sheetId,title,hidden))').sheets
+      .find(entry => entry.properties.sheetId === 1433584886)?.properties;
+    if (!sheet || sheet.hidden) throw new Error();
+    const range = "'" + sheet.title.replace(/'/g, "''") + "'!B3:E";
+    const values = read('/values/' + encodeURIComponent(range)).values;
+    if (!values?.length || JSON.stringify(values).length > 100000) throw new Error();
+    return values;
+  } catch (_) {
+    console.warn('Catálogo de rechazos no disponible. Se conservan los motivos originales.');
+    return undefined;
+  }
+}
+
 function refrescarScoring() {
   const settings = PropertiesService.getScriptProperties().getProperties();
   if (settings.SCORING_ENABLED !== 'true') return;
@@ -107,6 +128,7 @@ function refrescarScoring() {
       headers: { Authorization: 'Bearer ' + secret },
       payload: JSON.stringify({
         refreshed_at: new Date().toISOString(), sources: Object.keys(result.summary), rows: result.rows,
+        rejectionCatalog: scoringRejections_(settings),
       }),
       followRedirects: false, muteHttpExceptions: true,
     });

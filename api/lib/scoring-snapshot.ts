@@ -14,6 +14,52 @@ export type ScoringSnapshotStore = {
   put(key: string, value: string, options: { expirationTtl: number }): Promise<void>;
 };
 
+// B:E del catálogo oficial. Dos textos distintos para la misma clave impiden resolverla.
+export function rejectionCatalog(values: unknown) {
+  const catalog: Record<string, string | null> = {};
+  if (!Array.isArray(values)) return catalog;
+  for (const row of values) {
+    if (!Array.isArray(row)) continue;
+    row.slice(0, 4).forEach((cell, column) => {
+      if (typeof cell !== 'string' || /https?:\/\//i.test(cell)) return;
+      const match = cell.trim().match(/^R([ILMG])\s*[-‐‑–—−]?\s*(\d{3})(?:\s*:\s*|\s+)([\s\S]+)$/i);
+      if (!match || match[1].toUpperCase() !== 'ILMG'[column]) return;
+      const key = 'R' + match[1].toUpperCase() + '-' + match[2];
+      const text = match[3].trim();
+      catalog[key] = key in catalog && catalog[key] !== text ? null : text;
+    });
+  }
+  return catalog;
+}
+
+export function resolveRejections(details: Record<string, string> = {}, catalog: ReturnType<typeof rejectionCatalog>) {
+  const groups: Record<string, { code: string; description?: string }[]> = {};
+  for (const name of ['MOTIVO RECHAZO 1', 'MOTIVO RECHAZO 2']) {
+    const value = details[name]?.trim();
+    if (!value) continue;
+    const items: { code: string; description?: string }[] = [];
+    const unknown = (raw: string) => {
+      if (/^[\s,;|/+·.‐‑–—−-]*$/.test(raw)) return;
+      const code = raw.replace(/^[\s,;|/+·]+|[\s,;|/+·]+$/g, '');
+      if (code) items.push({ code });
+    };
+    let end = 0;
+    // También se reciben códigos contiguos, por ejemplo RL-001RM-002.
+    for (const match of value.matchAll(/R\s*([ILMG])\s*[-‐‑–—−]?\s*(\d{1,3})(?=$|[^\p{L}\d_]|R\s*[ILMG]\s*[-‐‑–—−]?\s*\d)/giu)) {
+      const start = match.index!;
+      if (start > end && /[\p{L}\d_]/u.test(value[start - 1])) continue;
+      unknown(value.slice(end, start));
+      const code = 'R' + match[1].toUpperCase() + '-' + match[2].padStart(3, '0');
+      const description = catalog[code];
+      items.push(description ? { code, description } : { code: match[0] });
+      end = start + match[0].length;
+    }
+    if (end) unknown(value.slice(end));
+    groups[name] = items.some(item => item.description) ? items : [{ code: value }];
+  }
+  return groups;
+}
+
 export async function readScoringSnapshot(store: ScoringSnapshotStore) {
   const raw = await store.get(snapshotKey);
   if (raw) {
@@ -21,6 +67,7 @@ export async function readScoringSnapshot(store: ScoringSnapshotStore) {
     const age = Date.now() - Date.parse(snapshot.refreshed_at);
     if (age >= 0 && age < 15 * 60_000) return {
       rows: snapshot.rows, refreshed_at: snapshot.refreshed_at,
+      catalog: snapshot.catalog,
       status: age < 7 * 60_000 ? 'available' : 'stale',
     };
   }
@@ -64,6 +111,7 @@ export async function acceptScoringSnapshot(request: Request, store?: ScoringSna
   if (new Set(rows.map(row => row.id)).size !== rows.length) return new Response(null, { status: 422 });
   const previous = await store.get(snapshotKey);
   if (previous && Date.parse(JSON.parse(previous).refreshed_at) >= timestamp) return new Response(null, { status: 409 });
-  await store.put(snapshotKey, JSON.stringify({ refreshed_at: new Date(timestamp).toISOString(), rows }), { expirationTtl: 900 });
+  const catalog = rejectionCatalog(input.rejectionCatalog);
+  await store.put(snapshotKey, JSON.stringify({ refreshed_at: new Date(timestamp).toISOString(), rows, catalog }), { expirationTtl: 900 });
   return new Response(null, { status: 204 });
 }

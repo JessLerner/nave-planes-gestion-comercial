@@ -414,12 +414,26 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
                       <td colSpan={8} className="p-4">
                         {Object.keys(fields).length ? (
                           <dl className="grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-4">
-                            {Object.entries(fields).map(([name, value]) => (
-                              <div key={name} className={name.startsWith('COMENTARIO') ? 'col-span-full' : ''}>
-                                <dt className="text-[10px] font-semibold text-slate-400">{name}</dt>
-                                <dd className="mt-1 whitespace-pre-wrap break-words text-slate-100">{value || '—'}</dd>
-                              </div>
-                            ))}
+                            {Object.entries(fields).map(([name, value]) => {
+                              const rejection = name === 'MOTIVO RECHAZO 1' || name === 'MOTIVO RECHAZO 2';
+                              if (rejection && !value.trim()) return null;
+                              const items = row.rejections?.[name] ?? [{ code: value, description: undefined }];
+                              return (
+                                <div key={name} className={rejection ? 'col-span-2 min-w-0' : name.startsWith('COMENTARIO') ? 'col-span-full' : ''}>
+                                  <dt className="text-[10px] font-semibold text-slate-400">{name}</dt>
+                                  {rejection ? (
+                                    <dd className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-xs leading-4 text-slate-100">
+                                      {items.map(({ code, description }, index) => (
+                                        <React.Fragment key={index}>
+                                          {index > 0 && <br />}
+                                          <strong>{code}</strong> · {description ?? 'No se encontró su equivalencia'}
+                                        </React.Fragment>
+                                      ))}
+                                    </dd>
+                                  ) : <dd className="mt-1 whitespace-pre-wrap break-words text-slate-100">{value || '—'}</dd>}
+                                </div>
+                              );
+                            })}
                           </dl>
                         ) : 'La última lectura todavía no incluye la ficha.'}
                       </td>

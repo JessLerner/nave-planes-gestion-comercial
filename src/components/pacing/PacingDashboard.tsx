@@ -9,7 +9,8 @@ import { configuredCommercialTarget, commercialIndicators } from '../../utils/co
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
-type Report = {
+export type Report = {
+  sales_coverage_certified?: boolean;
   teams: Team[];
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];

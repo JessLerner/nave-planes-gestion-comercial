@@ -48,3 +48,9 @@ Este expediente se preparó en local. No habilita aplicar la migración, publica
 El resumen usa las revisiones devueltas por el servidor cuando coinciden la sesión, el ID del período seleccionado y el rango del reporte. Para un equipo, la meta independiente tiene prioridad sobre la aprobada, que a su vez prevalece sobre la meta anterior. Una propuesta pendiente no se usa como meta. En el panorama global, la meta empresa explícita prevalece sobre la suma por equipo.
 
 La prueba focalizada de render reprodujo 5/70 = 7,1 % antes del cambio y 5/31 = 16,1 % con la meta independiente. También verificó la meta aprobada como alternativa, la propuesta sin aprobar, la meta empresa y el avance sin acreditar cuando falta cobertura. TypeScript y build pasaron. El bloqueo de consumo de meta efectiva indicado arriba queda resuelto localmente.
+
+## Revalidación sobre main ba24b3c
+
+El candidato incorporó main ba24b3cb6edcc581786369862c9cfc173f69afb6 mediante el merge local b165472, sin conflictos. El diff frente a esta base sigue limitado a Objetivos y su migración. Worker, Wrangler y api/price-lists.ts siguen idénticos a main. Pasaron diff --check, TypeScript, build:cloudflare y el rechazo de Pacing sin sesión.
+
+La señal sales_coverage_certified sigue ausente del API. El candidato puede mostrar metas con cobertura sin certificar; acreditar avance real requiere una fuente certificada. Siguiente control: lectura autenticada por perfil y comprobación autenticada de Listas. Revalidar SHA remoto, versión activa, coordinación y mecanismo de publicación cuando exista autorización.

@@ -35,3 +35,10 @@ El circuito antiguo conserva sus permisos. El formulario de metas totales cierra
 - **Datos:** conservar las revisiones y los vínculos a las propuestas. Corregir por una nueva revisión autorizada o restauración selectiva verificada. No borrar ni reescribir historial como parte de la reversión rutinaria.
 
 Este expediente se preparó en local. No habilita aplicar la migración, publicar ni editar metas reales.
+
+## Verificación HTTP y Listas sobre 0c1ccf4
+
+- Handler real de /api/commercial-goals por HTTP local, migración real en PostgreSQL en memoria y fixtures de identidad y alcance. Supervisión propuso 20; Gerencia aprobó 24; Administración fijó 31 y Dirección registró metas de equipo y empresa. El historial conserva los tres valores. Se comprobaron 401 sin sesión válida, 403 fuera de equipo o rol, 409 con revisión antigua, y relectura acotada para Gerencia y Supervisión. No prueba JWT ni el alcance real de Legajos.
+- Render del componente con cinco operaciones (dos grupales sin vendedor y tres individuales). Con cobertura sin certificar muestra cinco registradas y deja el avance sin acreditar. Con cobertura sintética certificada suma cinco una vez. **Bloqueo:** con meta independiente 31 y meta anterior del equipo 70, el resumen muestra 70 y 7,1 %. La meta independiente se muestra en otro bloque y aún no alimenta avance, faltante ni proyección.
+- HTTPS de lectura en gestioncomercial.naveplan.workers.dev: portada 200 y GET /api/price-lists sin sesión 401 JSON. Cloudflare reporta f44347d8-bbd2-42af-9e01-a11b6a925ff0 con 100 % de tráfico. Esto confirma presencia y rechazo anónimo, no el recorrido autenticado ni toda la barrera de Listas.
+- No se verificó ninguna sesión real en este bloque. Pendiente obtener una sesión autorizada de consulta para cada perfil y contrastar con su alcance vigente.

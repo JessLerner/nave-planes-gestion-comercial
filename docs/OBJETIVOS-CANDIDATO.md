@@ -42,3 +42,9 @@ Este expediente se preparó en local. No habilita aplicar la migración, publica
 - Render del componente con cinco operaciones (dos grupales sin vendedor y tres individuales). Con cobertura sin certificar muestra cinco registradas y deja el avance sin acreditar. Con cobertura sintética certificada suma cinco una vez. **Bloqueo:** con meta independiente 31 y meta anterior del equipo 70, el resumen muestra 70 y 7,1 %. La meta independiente se muestra en otro bloque y aún no alimenta avance, faltante ni proyección.
 - HTTPS de lectura en gestioncomercial.naveplan.workers.dev: portada 200 y GET /api/price-lists sin sesión 401 JSON. Cloudflare reporta f44347d8-bbd2-42af-9e01-a11b6a925ff0 con 100 % de tráfico. Esto confirma presencia y rechazo anónimo, no el recorrido autenticado ni toda la barrera de Listas.
 - No se verificó ninguna sesión real en este bloque. Pendiente obtener una sesión autorizada de consulta para cada perfil y contrastar con su alcance vigente.
+
+## Corrección de meta efectiva
+
+El resumen usa las revisiones devueltas por el servidor cuando coinciden la sesión, el ID del período seleccionado y el rango del reporte. Para un equipo, la meta independiente tiene prioridad sobre la aprobada, que a su vez prevalece sobre la meta anterior. Una propuesta pendiente no se usa como meta. En el panorama global, la meta empresa explícita prevalece sobre la suma por equipo.
+
+La prueba focalizada de render reprodujo 5/70 = 7,1 % antes del cambio y 5/31 = 16,1 % con la meta independiente. También verificó la meta aprobada como alternativa, la propuesta sin aprobar, la meta empresa y el avance sin acreditar cuando falta cobertura. TypeScript y build pasaron. El bloqueo de consumo de meta efectiva indicado arriba queda resuelto localmente.

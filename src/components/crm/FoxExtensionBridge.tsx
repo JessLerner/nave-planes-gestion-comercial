@@ -31,7 +31,7 @@ export function FoxExtensionBridge() {
         current.onMessage.addListener((data) => {
           if (typeof data?.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.id)) return;
           const sessionValid = () => !!session.expires_at && session.expires_at * 1000 > Date.now() + 5000;
-          if (data.type === 'navefox:health') { current.postMessage({type:'navefox:health-result',id:data.id,ready:sessionValid()}); return; }
+          if (data.type === 'navefox:health') { current.postMessage({type:'navefox:health-result',id:data.id,ready:sessionValid(),autoDaySupported:true}); return; }
           if (data.type === 'navefox:check-persisted') {
             void (async () => {
               let found = false, stored = 0, importedAt: string | undefined;
@@ -54,8 +54,8 @@ export function FoxExtensionBridge() {
           }
           if (data.reportMode !== undefined && data.reportMode !== 'official_month' && data.reportMode !== 'custom') { reply({success:false,message:'Modo de reporte inválido.'}); return; }
           busy = true;
-          void importConnectorReport({accessToken:session.access_token,base64:data.base64,periodStart:data.periodStart,periodEnd:data.periodEnd,extractedAt:data.extractedAt,reportMode:data.reportMode})
-            .then(result => reply({success:true, stored:result.stored, runId:result.runId, repeated:result.repeated}))
+          void importConnectorReport({accessToken:session.access_token,base64:data.base64,periodStart:data.periodStart,periodEnd:data.periodEnd,extractedAt:data.extractedAt,reportMode:data.reportMode,autoDay:data.autoDay})
+            .then(result => reply({success:true, stored:result.stored, runId:result.runId, repeated:result.repeated,alreadyCovered:result.alreadyCovered}))
             .catch(() => reply({success:false, message:'No se confirmó la importación. Verificá el último corte antes de reintentar.'}))
             .finally(() => { busy = false; });
         });

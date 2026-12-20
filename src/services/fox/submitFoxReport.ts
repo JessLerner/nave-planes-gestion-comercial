@@ -1,6 +1,6 @@
 import type { FoxLeadReportPreview } from './parseFoxLeadReport';
 
-export type FoxImportResult = { success?: boolean; message?: string; stored?: number; unmappedRows?: number; runId?: string; repeated?: boolean };
+export type FoxImportResult = { success?: boolean; message?: string; stored?: number; unmappedRows?: number; runId?: string; alreadyCovered?: boolean; repeated?: boolean };
 
 /** Shared authenticated transport for the manual importer and connector. */
 export async function submitFoxReport(input: {
@@ -10,6 +10,7 @@ export async function submitFoxReport(input: {
   extractedAt: string;
   fileName: string;
   preview: FoxLeadReportPreview;
+  autoDay?: string;
   reportMode?: 'official_month' | 'custom';
 }): Promise<FoxImportResult> {
   const { accessToken, snapshotDate, periodStart, extractedAt, fileName, preview } = input;
@@ -19,7 +20,7 @@ export async function submitFoxReport(input: {
   const response = await fetch('/api/fox-leads-import', {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName, fileHash: preview.sha256, leads: preview.rows, reportMode:input.reportMode }),
+    body: JSON.stringify({ snapshotDate, periodStart, periodEnd: snapshotDate, extractedAt: new Date(extractedAt).toISOString(), fileName, fileHash: preview.sha256, leads: preview.rows, reportMode:input.reportMode,autoDay:input.autoDay }),
   });
   const result = await response.json() as FoxImportResult;
   if (!response.ok || !result.success) throw new Error(result.message || 'La importación fue rechazada.');

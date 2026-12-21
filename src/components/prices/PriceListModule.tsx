@@ -13,6 +13,8 @@ export const PriceListModule: React.FC = () => {
   const [message, setMessage] = useState('');
   const [working, setWorking] = useState(false);
   const [results, setResults] = useState<PriceSheetResult[]>([]);
+  const [search, setSearch] = useState('');
+  const [planFilter, setPlanFilter] = useState('Todos');
 
   const [job, setJob] = useState<PriceSheetJob | null>(null);
 
@@ -82,10 +84,14 @@ export const PriceListModule: React.FC = () => {
     segments: data.segments ?? [], includeCuota1: data.scope === 'manage',
   } : undefined;
   const table = options ? priceListRows(options) : undefined;
+  const planTypes = options ? Array.from(new Set(options.items.map(item => item.plan_type))) : [];
+  const filteredRows = options && table ? options.items.map((item, index) => ({ item, row: table.values[index] })).filter(({ item }) =>
+    (!search || item.model.toLowerCase().includes(search.toLowerCase())) && (planFilter === 'Todos' || item.plan_type === planFilter)
+  ) : [];
 
-  return <section className="space-y-5 rounded-2xl border border-slate-700/80 bg-slate-900 p-5 text-slate-100 shadow-xl shadow-slate-950/30">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-xl font-bold tracking-tight">Listas de precios</h2>
+  return <section className="space-y-5 rounded-2xl border border-slate-700/80 bg-slate-950 p-5 text-slate-100 shadow-2xl shadow-blue-950/30">
+    <div className="flex flex-wrap items-center justify-between gap-4">
+      <div><h2 className="text-2xl font-bold tracking-tight">Listas de precios</h2><p className="mt-1 text-sm text-slate-400">Consulta, descarga y gestión de listas publicadas por marca.</p></div>
       {data?.can_sync && <button type="button" disabled={working || jobActive} onClick={() => void update()} className="rounded bg-blue-600 px-4 py-2 disabled:opacity-60">
         {working ? 'Actualizando…' : 'Actualizar'}
       </button>}
@@ -112,6 +118,16 @@ export const PriceListModule: React.FC = () => {
       </select>
     </label> : data && <p>Todavía no hay listas importadas desde Google Sheets.</p>}
     {options && table && <>
+      <div className="grid gap-3 md:grid-cols-4">
+        <div className="rounded-xl border border-cyan-500/50 bg-gradient-to-br from-cyan-950/50 to-slate-900 p-4"><div className="text-xs uppercase tracking-wider text-cyan-300">Modelos</div><div className="mt-2 text-3xl font-bold">{options.items.length}</div><div className="text-xs text-slate-400">en esta lista</div></div>
+        <div className="rounded-xl border border-violet-500/50 bg-gradient-to-br from-violet-950/50 to-slate-900 p-4"><div className="text-xs uppercase tracking-wider text-violet-300">Tipos de plan</div><div className="mt-2 text-3xl font-bold">{planTypes.length}</div><div className="text-xs text-slate-400">configurados</div></div>
+        <div className="rounded-xl border border-fuchsia-500/50 bg-gradient-to-br from-fuchsia-950/50 to-slate-900 p-4"><div className="text-xs uppercase tracking-wider text-fuchsia-300">Cuotas máximas</div><div className="mt-2 text-3xl font-bold">{Math.max(...options.items.map(item => item.total_installments))}</div><div className="text-xs text-slate-400">meses</div></div>
+        <div className="rounded-xl border border-emerald-500/50 bg-gradient-to-br from-emerald-950/50 to-slate-900 p-4"><div className="text-xs uppercase tracking-wider text-emerald-300">Estado</div><div className="mt-2 text-xl font-bold text-emerald-300">Publicada</div><div className="text-xs text-slate-400">vigencia {selected?.effective_date.slice(0,10)}</div></div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/80 p-3">
+        <div className="flex gap-2 overflow-x-auto">{['Todos', ...planTypes].map(type => <button type="button" key={type} onClick={() => setPlanFilter(type)} className={`rounded-lg px-3 py-2 text-xs font-semibold ${planFilter === type ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{type}{type === 'Todos' ? ` (${options.items.length})` : ` (${options.items.filter(item => item.plan_type === type).length})`}</button>)}</div>
+        <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Buscar modelo…" className="ml-auto min-w-56 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-blue-500" />
+      </div>
       <div className="flex gap-3">
         <button type="button" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700" onClick={() => {
           try { printPriceListPdf(options); } catch (error) { setMessage((error as Error).message); }
@@ -123,7 +139,7 @@ export const PriceListModule: React.FC = () => {
       <div className="overflow-auto rounded-xl border border-slate-700/80">
         <table className="min-w-full border-collapse text-left text-sm">
           <thead className="bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950/40 text-[11px] font-bold uppercase tracking-wider text-slate-300"><tr>{table.headers.map(header => <th scope="col" className="whitespace-nowrap border-b border-blue-500/30 px-4 py-4" key={header}>{header}</th>)}</tr></thead>
-          <tbody>{table.values.map((row,index) => <tr key={options.items[index].id} className={`${index % 2 ? 'bg-slate-800/30' : 'bg-slate-950/20'} transition-colors hover:bg-blue-950/40`}>
+          <tbody>{filteredRows.map(({item,row},index) => <tr key={item.id} className={`${index % 2 ? 'bg-slate-800/30' : 'bg-slate-950/20'} transition-colors hover:bg-blue-950/40`}>
             {row.map((value,column) => <td className={`${column === 0 ? 'font-semibold text-white' : 'text-slate-200'} border-b border-slate-800 px-4 py-4 tabular-nums`} key={table.headers[column]}>
               {typeof value === 'number' && column >= 3 ? money.format(value) : value ?? '—'}
             </td>)}

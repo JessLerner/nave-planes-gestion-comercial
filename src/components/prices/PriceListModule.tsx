@@ -83,9 +83,9 @@ export const PriceListModule: React.FC = () => {
   } : undefined;
   const table = options ? priceListRows(options) : undefined;
 
-  return <section className="space-y-4 rounded-xl bg-slate-900 p-4 text-slate-100">
+  return <section className="space-y-5 rounded-2xl border border-slate-700/80 bg-slate-900 p-5 text-slate-100 shadow-xl shadow-slate-950/30">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-xl font-semibold">Listas de precios</h2>
+      <h2 className="text-xl font-bold tracking-tight">Listas de precios</h2>
       {data?.can_sync && <button type="button" disabled={working || jobActive} onClick={() => void update()} className="rounded bg-blue-600 px-4 py-2 disabled:opacity-60">
         {working ? 'Actualizando…' : 'Actualizar'}
       </button>}
@@ -105,7 +105,7 @@ export const PriceListModule: React.FC = () => {
     </div>
     {versions.length ? <label className="grid max-w-lg gap-1">
       Lista publicada
-      <select value={selected?.id} onChange={event => setVersionId(event.target.value)} className="rounded border border-slate-600 bg-slate-950 p-2">
+      <select value={selected?.id} onChange={event => setVersionId(event.target.value)} className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 font-medium shadow-inner">
         {versions.map(version => <option value={version.id} key={version.id}>
           {version.brand} · {version.effective_date.slice(0,10)} · v{version.version_number}
         </option>)}
@@ -113,18 +113,18 @@ export const PriceListModule: React.FC = () => {
     </label> : data && <p>Todavía no hay listas importadas desde Google Sheets.</p>}
     {options && table && <>
       <div className="flex gap-3">
-        <button type="button" className="rounded border border-slate-600 px-3 py-2" onClick={() => {
+        <button type="button" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700" onClick={() => {
           try { printPriceListPdf(options); } catch (error) { setMessage((error as Error).message); }
         }}>PDF</button>
-        <button type="button" className="rounded border border-slate-600 px-3 py-2" onClick={() => {
+        <button type="button" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 font-semibold hover:bg-slate-700" onClick={() => {
           try { exportPriceListXlsx(options); } catch { setMessage('No se pudo descargar la lista en Excel.'); }
         }}>XLSX</button>
       </div>
-      <div className="overflow-auto">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead><tr>{table.headers.map(header => <th scope="col" className="border-b border-slate-700 p-2" key={header}>{header}</th>)}</tr></thead>
-          <tbody>{table.values.map((row,index) => <tr key={options.items[index].id}>
-            {row.map((value,column) => <td className="border-b border-slate-800 p-2" key={table.headers[column]}>
+      <div className="overflow-auto rounded-xl border border-slate-700/80">
+        <table className="min-w-full border-collapse text-left text-sm">
+          <thead className="bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950/40 text-[11px] font-bold uppercase tracking-wider text-slate-300"><tr>{table.headers.map(header => <th scope="col" className="whitespace-nowrap border-b border-blue-500/30 px-4 py-4" key={header}>{header}</th>)}</tr></thead>
+          <tbody>{table.values.map((row,index) => <tr key={options.items[index].id} className={`${index % 2 ? 'bg-slate-800/30' : 'bg-slate-950/20'} transition-colors hover:bg-blue-950/40`}>
+            {row.map((value,column) => <td className={`${column === 0 ? 'font-semibold text-white' : 'text-slate-200'} border-b border-slate-800 px-4 py-4 tabular-nums`} key={table.headers[column]}>
               {typeof value === 'number' && column >= 3 ? money.format(value) : value ?? '—'}
             </td>)}
           </tr>)}</tbody>

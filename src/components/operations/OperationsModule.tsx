@@ -1,3 +1,4 @@
+import { scoringList } from './scoringList';
 import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
 import { SellerSourceReview } from './SellerSourceReview';
 import { PresentationSaleSelector } from './PresentationSaleSelector';
@@ -126,7 +127,10 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const scoringSourceRows = currentScoring?.rows ?? [];
   const canLink = currentUser.role === 'admin';
   const pendingCount = scoringSourceRows.filter(row => row.assignment && !row.assignment.manual).length;
-  const visibleScoringRows = scoringSourceRows.filter(row => {
+  const [order, setOrder] = useState('recent');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const visibleScoringRows = scoringList(scoringSourceRows.filter(row => {
     if (canLink && pendingOnly && (!row.assignment || row.assignment.manual)) return false;
     if (stateFilter && scoringStateGroup(row.observed_category) !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
@@ -135,7 +139,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     const query = normalize(searchTerm);
     return [row.subscription_number, row.observed_category, ...Object.values(row.details ?? {})]
       .some(value => normalize(value).includes(query));
-  });
+  }), order, from, to);
 
   // Modal states
   const [showNewOpModal, setShowNewOpModal] = useState(false);
@@ -353,6 +357,22 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
               .map(period => <option key={period}>{period}</option>)}
           </select>}
+          {view === 'scoring' && <>
+            <select aria-label="Ordenar fichas" value={order} onChange={e => setOrder(e.target.value)}
+              className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-slate-300">
+              <option value="recent">Fecha · Más recientes</option>
+              <option value="old">Fecha · Más antiguas</option>
+              <option value="az">Cliente · A–Z</option>
+              <option value="za">Cliente · Z–A</option>
+            </select>
+            <label className="text-sm text-slate-300">Desde <input type="date" value={from} max={to || undefined}
+              className="rounded-lg border border-slate-800 bg-slate-950 p-2 [color-scheme:dark]" onChange={e => setFrom(e.target.value)} /></label>
+            <label className="text-sm text-slate-300">Hasta <input type="date" value={to} min={from || undefined}
+              className="rounded-lg border border-slate-800 bg-slate-950 p-2 [color-scheme:dark]" onChange={e => setTo(e.target.value)} /></label>
+            {(from || to || scoringPeriod) && <button type="button" className="text-sm text-sky-300"
+              onClick={() => { setFrom(''); setTo(''); setPeriodSelection(undefined); }}>Limpiar período</button>}
+            {from && to && from > to && <span role="alert" className="text-amber-300">La fecha inicial debe ser anterior o igual a la final.</span>}
+          </>}
         </div>
         {view === 'scoring' && <>
           {canLink && (pendingCount > 0 || pendingOnly) && (

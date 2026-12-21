@@ -20,6 +20,8 @@ type Environment = {
   HYPERDRIVE?: { connectionString: string };
   DATABASE_URL?: string;
   POSTGRES_URL?: string;
+  PRICE_SHEETS_SPREADSHEET_ID?: string;
+  PRICE_SHEETS_BRIDGE_MODE?: string;
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
@@ -82,6 +84,9 @@ function configureLegacyEnvironment(environment: Environment) {
     process.env.DATABASE_URL = connectionString;
     process.env.POSTGRES_URL = connectionString;
     process.env.CLOUDFLARE_HYPERDRIVE = environment.HYPERDRIVE?.connectionString ? 'true' : '';
+  }
+  for (const key of ['PRICE_SHEETS_SPREADSHEET_ID','PRICE_SHEETS_BRIDGE_MODE'] as const) {
+    if (environment[key]) process.env[key] = environment[key];
   }
   if (environment.SUPABASE_URL) process.env.SUPABASE_URL = environment.SUPABASE_URL;
   const key = environment.SUPABASE_PUBLISHABLE_KEY || environment.SUPABASE_ANON_KEY;
@@ -154,6 +159,7 @@ export default {
     if (isLegacyLocalEtlPath(path)) {
       return Response.json({ success: false, message: 'Esta ruta ETL sólo existe en el entorno local aislado.' }, { status: 404 });
     }
+    if (path === '/api/price-sheet-bridge') return new Response(null,{status:404});
     const loader = handlers[path];
     if (!loader) return assetOrSpa(request, environment);
 

@@ -1,0 +1,59 @@
+import type { PoolClient } from 'pg';
+
+export type SheetJob = {
+  id: string;
+  state: 'pending' | 'running' | 'success' | 'error';
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  results: Array<{ brand: string; status: 'published' | 'unchanged' | 'error' }> | null;
+  message: string | null;
+};
+const fields = 'id,state,created_at,started_at,finished_at,results,message';
+
+export async function expireSheetJobs(db: PoolClient) {
+  await db.query(`update public.price_sheet_jobs
+    set state='error', finished_at=clock_timestamp(), lease_until=null,
+        message='Se agotaron los intentos. Podés volver a solicitar la actualización.'
+    where state='running' and attempts>=3 and lease_until<=clock_timestamp()`);
+}
+
+export async function latestSheetJob(db: PoolClient) {
+  await expireSheetJobs(db);
+  return (await db.query<SheetJob>(`select ${fields} from public.price_sheet_jobs order by created_at desc limit 1`)).rows[0] ?? null;
+}
+
+export async function enqueueSheetJob(db: PoolClient, userId: string) {
+  await expireSheetJobs(db);
+  return (await db.query<SheetJob>(`insert into public.price_sheet_jobs(requested_by)
+    values($1) on conflict ((true)) where state in ('pending','running')
+    do update set requested_by=public.price_sheet_jobs.requested_by returning ${fields}`,[userId])).rows[0];
+}
+
+export async function claimSheetJob(db: PoolClient, claimId: string, autoAdminId?: string) {
+  await expireSheetJobs(db);
+  await db.query("delete from public.price_sheet_claims where created_at < clock_timestamp()-interval '10 minutes'");
+  const inserted = await db.query('insert into public.price_sheet_claims(id) values($1) on conflict do nothing',[claimId]);
+  if (!inserted.rowCount) {
+    return (await db.query<{ id: string }>(`select j.id from public.price_sheet_claims c
+      join public.price_sheet_jobs j on j.id=c.job_id where c.id=$1 and j.lease_id=$1
+      and j.state='running' and j.lease_until>clock_timestamp()`,[claimId])).rows[0] ?? null;
+  }
+  // Only a fresh signed claim may schedule work. A manual request takes priority.
+  if (autoAdminId) {
+    await db.query(`insert into public.price_sheet_jobs(requested_by)
+      select p.id from public.profiles p
+      where p.id=$1 and p.role='admin'
+        and not exists (select 1 from public.price_sheet_jobs
+          where created_at >= statement_timestamp() - interval '15 minutes')
+      on conflict ((true)) where state in ('pending','running') do nothing`, [autoAdminId]);
+  }
+  const job = (await db.query<{ id: string }>(`update public.price_sheet_jobs
+    set state='running', attempts=attempts+1, lease_id=$1,
+        started_at=clock_timestamp(), lease_until=clock_timestamp()+interval '3 minutes'
+    where id=(select id from public.price_sheet_jobs
+      where attempts<3 and (state='pending' or (state='running' and lease_until<=clock_timestamp()))
+      order by created_at for update skip locked limit 1) returning id`,[claimId])).rows[0];
+  if (job) await db.query('update public.price_sheet_claims set job_id=$2 where id=$1',[claimId,job.id]);
+  return job ?? null;
+}

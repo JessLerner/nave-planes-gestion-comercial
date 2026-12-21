@@ -1,4 +1,4 @@
-export type PriceListScope = 'manage' | 'manager' | 'supervisor';
+export type PriceListScope = 'manage' | 'supervisor';
 
 export type PriceListVersion = {
   id: string;
@@ -6,14 +6,6 @@ export type PriceListVersion = {
   name: string;
   effective_date: string;
   version_number?: number;
-  status?: 'draft' | 'published_to_managers' | 'archived';
-};
-
-export type PriceListConfirmation = Omit<PriceListVersion, 'id' | 'status'> & {
-  id: string;
-  price_list_version_id: string;
-  confirmed_at: string | null;
-  status: 'pending' | 'confirmed' | 'superseded';
 };
 
 export type PriceListItemView = {
@@ -24,12 +16,12 @@ export type PriceListItemView = {
   total_installments: number;
   basic_value: number;
   pure_installment: number;
-  upfront_stamp_value?: number;
   delivery_terms: string | null;
   cuota_1_value?: number;
-  base_surcharge?: number;
-  surcharge_amount?: number;
-  subscription_value: number;
+  first_header?: string | null;
+  normal_1?: number | null;
+  normal_3?: number | null;
+  ultra?: number | null;
 };
 
 export type PriceListSegmentView = {
@@ -38,15 +30,16 @@ export type PriceListSegmentView = {
   installment_from: number;
   installment_to: number;
   total_value: number;
+  source_label?: string | null;
   sort_order: number;
 };
 
 export type PriceListsResponse = {
+  can_sync?: boolean;
   success: boolean;
   message?: string;
   scope?: PriceListScope;
   versions?: PriceListVersion[];
-  confirmations?: PriceListConfirmation[];
   items?: PriceListItemView[];
   segments?: PriceListSegmentView[];
 };
@@ -62,11 +55,17 @@ async function request<T>(token: string, init?: RequestInit): Promise<T> {
 }
 
 export const getPriceLists = (token: string) => request<PriceListsResponse>(token);
-export const publishPriceList = (token: string, versionId: string) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'publish', version_id: versionId }) });
-export const saveSurcharges = (token: string, versionId: string, surcharges: Array<{ item_id: string; surcharge_amount: number }>) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'save_surcharges', version_id: versionId, surcharges }) });
-export const confirmPriceList = (token: string, versionId: string) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'confirm', version_id: versionId }) });
-export const createRenaultDraft = (token: string, draft: Record<string, unknown>) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'create_renault_draft', ...draft }) });
-export const createMgDraft = (token: string, draft: Record<string, unknown>) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'create_mg_draft', ...draft }) });
-export const getBnaRate = (token: string) => request<{ success: boolean; exchange_rate: number; exchange_rate_source: string }>(token, { method: 'POST', body: JSON.stringify({ action: 'get_bna_rate' }) });
-export const archivePriceList = (token: string, versionId: string) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'archive', version_id: versionId }) });
-export const saveOfficialValues = (token: string, versionId: string, items: unknown[]) => request<PriceListsResponse>(token, { method: 'POST', body: JSON.stringify({ action: 'save_official_values', version_id: versionId, items }) });
+export type PriceSheetResult = { brand: string; status: 'published' | 'unchanged' | 'error'; message?: string };
+export type PriceSheetJob = {
+  id: string;
+  state: 'pending' | 'running' | 'success' | 'error';
+  message: string | null;
+  results: PriceSheetResult[] | null;
+};
+export const getPriceSheetJob = (token: string, signal: AbortSignal) =>
+  request<{ job: PriceSheetJob | null }>(token, {
+    signal, method: 'POST', body: JSON.stringify({ action: 'sheet_job_status' }),
+  });
+export const syncMonthlyPriceSheet = (token: string) => request<{ success: boolean; job: PriceSheetJob }>(token, {
+  method: 'POST', body: JSON.stringify({ action: 'sync_google_sheet' }),
+});

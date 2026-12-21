@@ -1,8 +1,9 @@
+import { enqueueSheetJob, latestSheetJob } from './price-sheet-jobs';
 import { databasePool } from './lib/database';
 
 type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: unknown };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
-type Profile = { id: string; role: 'direccion' | 'admin' | 'gerente' | 'supervisor' | 'rrhh'; staff_member_id: string | null; can_manage_price_lists: boolean };
+type Profile = { role: string };
 
 const connectionString = process.env.POSTGRES_URL || process.env.DATABASE_URL || '';
 const pool = databasePool(connectionString);
@@ -17,179 +18,49 @@ async function authenticatedUserId(request: Request) {
   return result.ok ? ((await result.json() as { id?: string }).id || null) : null;
 }
 
-const isUuid = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value);
-const numberValue = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
-
 export default async function handler(request: Request, response: Response) {
   if (!connectionString) return response.status(503).json({ success: false, message: 'La base operativa no está configurada.' });
   const userId = await authenticatedUserId(request);
   if (!userId) return response.status(401).json({ success: false, message: 'Sesión no válida o vencida.' });
-
   const db = await pool.connect();
+  let transaction = false;
   try {
-    const profileResult = await db.query<Profile>(
-      "select id,role,staff_member_id,(role='direccion' or can_manage_price_lists) as can_manage_price_lists from public.profiles where id=$1 limit 1",
-      [userId],
-    );
-    const profile = profileResult.rows[0];
-    if (!profile) return response.status(403).json({ success: false, message: 'Tu cuenta no tiene perfil operativo asignado.' });
-
-    if (request.method === 'GET') {
-      if (profile.can_manage_price_lists) {
-        const [versions, items, segments, sources] = await Promise.all([
-          db.query(`select id,brand,name,effective_date,version_number,status,source_currency,display_currency,exchange_rate,exchange_rate_source,exchange_rate_overridden,published_for_managers_at from public.price_list_versions order by effective_date desc,brand,version_number desc`),
-          db.query(`select id,price_list_version_id,source_key,model,plan_type,total_installments,basic_value,pure_installment,cuota_1_value,upfront_stamp_value,base_surcharge,delivery_terms,sort_order from public.price_list_items order by sort_order,model`),
-          db.query(`select id,price_list_item_id,installment_from,installment_to,quota_value,stamp_value,total_value,source_label,sort_order from public.price_list_installment_segments order by installment_from`),
-          db.query(`select source.price_list_version_id,document.id,document.original_filename,document.document_type,document.effective_date from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
-        ]);
-        return response.status(200).json({ success: true, scope: 'manage', versions: versions.rows, items: items.rows, segments: segments.rows, sources: sources.rows });
+    const profile = (await db.query<Profile>('select role from public.profiles where id=$1',[userId])).rows[0];
+    if (!profile) return response.status(403).json({ success: false, message: 'Tu cuenta no tiene perfil operativo.' });
+    const isAdmin = profile.role === 'admin';
+    const canSync = isAdmin && process.env.PRICE_SHEETS_BRIDGE_MODE === 'edge';
+    const canReadFactory = profile.role === 'direccion' || isAdmin;
+    if (request.method === 'POST') {
+      if (!isAdmin) return response.status(403).json({ success:false,message:'Sólo Administración General puede actualizar listas.' });
+      if (!canSync) return response.status(503).json({success:false,message:'La actualización de Listas está temporalmente deshabilitada.'});
+      const action = (request.body as {action?:unknown} | null)?.action;
+      if (action === 'sheet_job_status') {
+        return response.status(200).json({success:true,job:await latestSheetJob(db)});
       }
-
-      if (!profile.staff_member_id) return response.status(403).json({ success: false, message: 'Tu perfil no está vinculado a una estructura comercial.' });
-      const managerScope = profile.role === 'gerente';
-      const confirmations = await db.query(managerScope ? `
-        select confirmation.id,confirmation.price_list_version_id,confirmation.status,confirmation.confirmed_at,
-               version.brand,version.name,version.effective_date
-          from public.price_list_structure_confirmations confirmation
-          join public.price_list_versions version on version.id=confirmation.price_list_version_id
-         where confirmation.manager_staff_id=$1 and version.status='published_to_managers'
-         order by version.effective_date desc,version.brand
-      ` : `
-        select confirmation.id,confirmation.price_list_version_id,confirmation.status,confirmation.confirmed_at,
-               version.brand,version.name,version.effective_date
-          from public.price_list_structure_confirmations confirmation
-          join public.price_list_versions version on version.id=confirmation.price_list_version_id
-          join public.teams team on team.manager_staff_id=confirmation.manager_staff_id
-         where team.supervisor_staff_id=$1 and team.active and team.is_sales_team
-           and confirmation.status='confirmed' and version.status='published_to_managers'
-         order by version.effective_date desc,version.brand
-      `, [profile.staff_member_id]);
-      const confirmationIds = confirmations.rows.map(row => row.id);
-      if (!confirmationIds.length) return response.status(200).json({ success: true, scope: managerScope ? 'manager' : 'supervisor', confirmations: [], items: [], segments: [] });
-
-      const items = await db.query(managerScope ? `
-        select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,
-               item.cuota_1_value,item.delivery_terms,surcharge.surcharge_amount,(item.cuota_1_value+surcharge.surcharge_amount) as subscription_value
-          from public.price_list_item_surcharges surcharge
-          join public.price_list_items item on item.id=surcharge.price_list_item_id
-         where surcharge.confirmation_id=any($1::uuid[])
-         order by item.sort_order,item.model
-      ` : `
-        select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,
-               item.delivery_terms,(item.cuota_1_value+surcharge.surcharge_amount) as subscription_value
-          from public.price_list_item_surcharges surcharge
-          join public.price_list_items item on item.id=surcharge.price_list_item_id
-         where surcharge.confirmation_id=any($1::uuid[])
-         order by item.sort_order,item.model
-      `, [confirmationIds]);
-      const itemIds = items.rows.map(row => row.id);
-      const segments = itemIds.length ? await db.query(
-        `select price_list_item_id,installment_from,installment_to,total_value,source_label,sort_order from public.price_list_installment_segments where price_list_item_id=any($1::uuid[]) order by installment_from`,
-        [itemIds],
-      ) : { rows: [] };
-      return response.status(200).json({ success: true, scope: managerScope ? 'manager' : 'supervisor', confirmations: confirmations.rows, items: items.rows, segments: segments.rows });
+      if (action !== 'sync_google_sheet') {
+        return response.status(400).json({success:false,message:'La lista se actualiza desde la hoja oficial.'});
+      }
+      if (!process.env.PRICE_SHEETS_SPREADSHEET_ID) return response.status(503).json({success:false,message:'La fuente de Listas no está configurada.'});
+      return response.status(202).json({success:true,job:await enqueueSheetJob(db,userId)});
     }
-
-    if (request.method !== 'POST') return response.status(405).json({ success: false, message: 'Método no permitido.' });
-    const body = request.body as { action?: unknown; version_id?: unknown; surcharges?: unknown };
-    const action = typeof body?.action === 'string' ? body.action : '';
-    const versionId = body?.version_id;
-    if (!['create_renault_draft', 'get_bna_rate', 'create_mg_draft'].includes(action) && !isUuid(versionId)) return response.status(400).json({ success: false, message: 'Lista inválida.' });
-
-    await db.query('begin');
-    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [userId]);
-    if (action === 'get_bna_rate') {
-      const bna = await fetch('https://www.bna.com.ar/Personas');
-      const page = await bna.text();
-      const match = page.match(/Dolar U\.S\.A[\s\S]{0,300}?<td[^>]*>\s*([\d.,]+)\s*<\/td>/i);
-      const sale = page.match(/Dolar U\.S\.A[\s\S]{0,500}?Venta[\s\S]{0,500}?([\d.,]+)/i);
-      const value = Number((sale?.[1] || match?.[1] || '').replace(/\./g, '').replace(',', '.'));
-      if (!bna.ok || !Number.isFinite(value) || value <= 0) throw new Error('No se pudo obtener el dólar vendedor de Banco Nación. Ingresalo manualmente.');
-      await db.query('commit');
-      return response.status(200).json({ success: true, exchange_rate: value, exchange_rate_source: 'Banco Nación · dólar billete vendedor' });
-    }
-    if (action === 'create_renault_draft' || action === 'create_mg_draft') {
-      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para crear borradores.');
-      const draft = body as { name?: unknown; effective_date?: unknown; base_surcharge?: unknown; exchange_rate?: unknown; exchange_rate_source?: unknown; document?: { filename?: unknown; path?: unknown; mime_type?: unknown; byte_size?: unknown }; documents?: Array<{ filename?: unknown; path?: unknown; mime_type?: unknown; byte_size?: unknown }>; items?: Array<{ sourceKey?: string; model?: string; planType?: string; totalInstallments?: number; basicValue?: number; pureInstallment?: number; cuota1Value?: number; upfrontStampValue?: number; segments?: Array<{ from?: number; to?: number; quotaValue?: number }> }> };
-      const base = numberValue(draft.base_surcharge);
-      if (!draft.document || !Array.isArray(draft.items) || !draft.items.length || !base || base <= 0 || typeof draft.effective_date !== 'string') throw new Error('Completá vigencia, sobrepauta base y datos del archivo.');
-      const document = draft.document;
-      if (typeof document.filename !== 'string' || typeof document.path !== 'string' || typeof document.mime_type !== 'string' || !numberValue(document.byte_size)) throw new Error('El archivo no se subió correctamente.');
-      const brand = action === 'create_mg_draft' ? 'MG' : 'Renault';
-      const rate = action === 'create_mg_draft' ? numberValue(draft.exchange_rate) : null;
-      if (action === 'create_mg_draft' && (!rate || rate <= 0)) throw new Error('Ingresá una cotización válida de dólar vendedor.');
-      const version = await db.query<{ id: string }>(`insert into public.price_list_versions(brand,name,effective_date,source_currency,exchange_rate,exchange_rate_source,exchange_rate_overridden,created_by) values($1,$2,$3,$4,$5,$6,$7,$8) returning id`, [brand, typeof draft.name === 'string' ? draft.name : `Lista ${brand} ${draft.effective_date}`, draft.effective_date, rate ? 'USD' : 'ARS', rate, rate ? (typeof draft.exchange_rate_source === 'string' ? draft.exchange_rate_source : 'Manual') : null, rate ? !String(draft.exchange_rate_source || '').includes('Banco Nación') : false, userId]);
-      for (const source of draft.documents || [document]) { if (typeof source.filename !== 'string' || typeof source.path !== 'string' || typeof source.mime_type !== 'string' || !numberValue(source.byte_size)) throw new Error('Uno de los archivos no se subió correctamente.'); const storedDocument = await db.query<{ id: string }>(`insert into public.commercial_documents(original_filename,storage_path,mime_type,byte_size,confirmed_brand,effective_date,document_type,uploaded_by) values($1,$2,$3,$4,$5,$6,'price_list',$7) returning id`, [source.filename, source.path, source.mime_type, source.byte_size, brand, draft.effective_date, userId]); await db.query(`insert into public.price_list_sources(price_list_version_id,commercial_document_id) values($1,$2)`, [version.rows[0].id, storedDocument.rows[0].id]); }
-      for (const [sortOrder, item] of draft.items.entries()) {
-        if (!item.sourceKey || !item.model || !item.planType || !numberValue(item.totalInstallments) || !numberValue(item.basicValue) || !numberValue(item.pureInstallment) || !numberValue(item.cuota1Value) || !item.segments?.length) throw new Error('El Excel contiene un plan incompleto.');
-        const multiplier = rate || 1; const basicValue = Number(item.basicValue) * multiplier; const pureValue = Number(item.pureInstallment) * multiplier; const cuota1Value = Number(item.cuota1Value) * multiplier;
-        const upfrontStamp = numberValue(item.upfrontStampValue) || 0;
-        if (upfrontStamp === null || upfrontStamp < 0) throw new Error('El Excel contiene un sellado Renault inválido.');
-        const saved = await db.query<{ id: string }>(`insert into public.price_list_items(price_list_version_id,source_key,model,plan_type,total_installments,basic_value,pure_installment,cuota_1_value,upfront_stamp_value,base_surcharge,sort_order) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`, [version.rows[0].id, item.sourceKey, item.model, item.planType, item.totalInstallments, basicValue, pureValue, cuota1Value, upfrontStamp * multiplier, base, sortOrder]);
-        for (const [segmentOrder, segment] of item.segments.entries()) {
-          if (!numberValue(segment.from) || !numberValue(segment.to) || numberValue(segment.quotaValue) === null) throw new Error('El Excel contiene un tramo inválido.');
-          await db.query(`insert into public.price_list_installment_segments(price_list_item_id,installment_from,installment_to,quota_value,sort_order) values($1,$2,$3,$4,$5)`, [saved.rows[0].id, segment.from, segment.to, Number(segment.quotaValue) * multiplier, segmentOrder]);
-        }
-      }
-    } else if (action === 'archive') {
-      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para retirar listas de precios.');
-      const archived = await db.query(`update public.price_list_versions set status='archived',archived_at=now() where id=$1 and status <> 'archived' returning id`, [versionId]);
-      if (!archived.rowCount) throw new Error('La lista ya fue retirada o no existe.');
-    } else if (action === 'save_official_values') {
-      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para editar listas de precios.');
-      const updates = (body as { items?: unknown }).items;
-      if (!Array.isArray(updates) || updates.length === 0 || updates.length > 300) throw new Error('Los valores de la lista no tienen un formato válido.');
-      for (const entry of updates as Array<{ item_id?: unknown; basic_value?: unknown; pure_installment?: unknown; cuota_1_value?: unknown; upfront_stamp_value?: unknown; delivery_terms?: unknown; segments?: Array<{ id?: unknown; quota_value?: unknown }> }>) {
-        const values = [entry.basic_value, entry.pure_installment, entry.cuota_1_value, entry.upfront_stamp_value].map(numberValue);
-        if (!isUuid(entry.item_id) || values.some(value => value === null || value < 0) || !Array.isArray(entry.segments)) throw new Error('Hay un modelo con valores inválidos.');
-        const saved = await db.query(`update public.price_list_items set basic_value=$1,pure_installment=$2,cuota_1_value=$3,upfront_stamp_value=$4,delivery_terms=$5 where id=$6 and price_list_version_id=$7 returning id`, [...values, typeof entry.delivery_terms === 'string' ? entry.delivery_terms || null : null, entry.item_id, versionId]);
-        if (!saved.rowCount) throw new Error('Uno de los modelos no pertenece a esta lista.');
-        for (const segment of entry.segments) {
-          const quota = numberValue(segment.quota_value);
-          if (!isUuid(segment.id) || quota === null || quota < 0) throw new Error('Hay una cuota inválida.');
-          const updated = await db.query(`update public.price_list_installment_segments set quota_value=$1 where id=$2 and price_list_item_id=$3`, [quota, segment.id, entry.item_id]);
-          if (!updated.rowCount) throw new Error('Uno de los tramos no pertenece al modelo.');
-        }
-      }
-    } else if (action === 'publish') {
-      if (!profile.can_manage_price_lists) throw new Error('No tenés permiso para publicar listas de precios.');
-      await db.query('select public.publish_price_list_to_managers($1::uuid)', [versionId]);
-    } else {
-      if (profile.role !== 'gerente' || !profile.staff_member_id) throw new Error('Sólo Gerencia puede confirmar sobrepautas.');
-      const confirmation = await db.query<{ id: string }>(`
-        select confirmation.id from public.price_list_structure_confirmations confirmation
-        join public.price_list_versions version on version.id=confirmation.price_list_version_id
-        where confirmation.price_list_version_id=$1 and confirmation.manager_staff_id=$2
-          and confirmation.status in ('pending','confirmed') and version.status='published_to_managers'
-      `, [versionId, profile.staff_member_id]);
-      if (!confirmation.rows[0]) throw new Error('No hay una lista pendiente para tu estructura.');
-
-      if (action === 'save_surcharges') {
-        if (!Array.isArray(body.surcharges) || body.surcharges.length === 0 || body.surcharges.length > 300) throw new Error('Las sobrepautas no tienen un formato válido.');
-        for (const entry of body.surcharges as Array<{ item_id?: unknown; surcharge_amount?: unknown }>) {
-          if (!isUuid(entry.item_id) || numberValue(entry.surcharge_amount) === null) throw new Error('Hay una sobrepauta inválida.');
-          const saved = await db.query(`
-            update public.price_list_item_surcharges surcharge
-               set surcharge_amount=$1,carried_from_previous=false,updated_by=$2
-              from public.price_list_items item
-             where surcharge.confirmation_id=$3 and surcharge.price_list_item_id=$4 and item.id=surcharge.price_list_item_id
-               and $1 >= surcharge.surcharge_amount and $1 >= item.base_surcharge
-             returning surcharge.id
-          `, [entry.surcharge_amount, userId, confirmation.rows[0].id, entry.item_id]);
-          if (!saved.rowCount) throw new Error('Uno de los modelos no pertenece a tu lista pendiente.');
-        }
-      } else if (action === 'confirm') {
-        await db.query('select public.confirm_price_list_for_my_structure($1::uuid)', [versionId]);
-      } else {
-        throw new Error('Acción no válida.');
-      }
-    }
+    if (request.method !== 'GET') return response.status(405).json({success:false,message:'Método no permitido.'});
+    await db.query('begin isolation level repeatable read read only');
+    transaction = true;
+    const versions = await db.query("select id,brand,name,effective_date,version_number from public.price_list_versions where status='published_to_managers' and sheet_snapshot_hash is not null order by effective_date desc,version_number desc,brand");
+    const ids = versions.rows.map(row=>row.id);
+    const factoryColumns = canReadFactory ? ",factory.cuota_1_value,item.source_details->>'firstHeader' as first_header" : '';
+    const factoryJoin = canReadFactory ? 'left join public.price_list_factory_values factory on factory.price_list_item_id=item.id' : '';
+    const items = await db.query(
+      'select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.delivery_terms,item.subscription_normal_1 as normal_1,item.subscription_normal_3 as normal_3,item.subscription_ultra as ultra'
+      +factoryColumns+' from public.price_list_items item '+factoryJoin+' where item.price_list_version_id=any($1::uuid[]) order by item.sort_order,item.id',[ids]);
+    const segments = await db.query(
+      'select s.price_list_item_id,s.installment_from,s.installment_to,s.total_value,s.sort_order,s.source_label from public.price_list_installment_segments s join public.price_list_items i on i.id=s.price_list_item_id where i.price_list_version_id=any($1::uuid[]) order by s.installment_from',[ids]);
     await db.query('commit');
-    return response.status(200).json({ success: true });
+    transaction = false;
+    return response.status(200).json({success:true,scope:canReadFactory?'manage':'supervisor',can_sync:canSync,versions:versions.rows,items:items.rows,segments:segments.rows});
   } catch (error) {
-    await db.query('rollback');
-    return response.status(400).json({ success: false, message: error instanceof Error ? error.message : 'No se pudo procesar la lista.' });
-  } finally {
-    db.release();
-  }
+    if (transaction) await db.query('rollback');
+    const message = error instanceof Error && !('code' in error) ? error.message : 'No se pudo procesar la lista.';
+    return response.status(400).json({success:false,message});
+  } finally { db.release(); }
 }

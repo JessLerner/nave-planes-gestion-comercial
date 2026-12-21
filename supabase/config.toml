@@ -418,5 +418,9 @@ enabled = true
 [functions.sync-app-control-sales]
 verify_jwt = true
 
+[functions.ingest-price-sheet]
+verify_jwt = false
+import_map = "./functions/ingest-price-sheet/deno.json"
+
 [functions.parte-diario-sellers]
 verify_jwt = true

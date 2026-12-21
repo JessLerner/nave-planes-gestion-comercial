@@ -38,7 +38,7 @@ export default async function handler(request: Request, response: Response) {
       if (profile.can_manage_price_lists) {
         const [versions, items, segments, sources] = await Promise.all([
           db.query(`select id,brand,name,effective_date,version_number,status,source_currency,display_currency,exchange_rate,exchange_rate_source,exchange_rate_overridden,published_for_managers_at from public.price_list_versions order by effective_date desc,brand,version_number desc`),
-          db.query(`select id,price_list_version_id,source_key,model,plan_type,total_installments,basic_value,pure_installment,cuota_1_value,upfront_stamp_value,base_surcharge,delivery_terms,sort_order from public.price_list_items order by sort_order,model`),
+          db.query(`select item.id,item.price_list_version_id,item.source_key,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,factory.cuota_1_value,item.upfront_stamp_value,item.base_surcharge,item.delivery_terms,item.sort_order from public.price_list_items item join public.price_list_factory_values factory on factory.price_list_item_id=item.id order by item.sort_order,item.model`),
           db.query(`select id,price_list_item_id,installment_from,installment_to,quota_value,stamp_value,total_value,source_label,sort_order from public.price_list_installment_segments order by installment_from`),
           db.query(`select source.price_list_version_id,document.id,document.original_filename,document.document_type,document.effective_date from public.price_list_sources source join public.commercial_documents document on document.id=source.commercial_document_id order by source.source_order`),
         ]);
@@ -69,16 +69,18 @@ export default async function handler(request: Request, response: Response) {
 
       const items = await db.query(managerScope ? `
         select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,
-               item.cuota_1_value,item.delivery_terms,surcharge.surcharge_amount,(item.cuota_1_value+surcharge.surcharge_amount) as subscription_value
+               factory.cuota_1_value,item.delivery_terms,surcharge.surcharge_amount,(factory.cuota_1_value+surcharge.surcharge_amount) as subscription_value
           from public.price_list_item_surcharges surcharge
-          join public.price_list_items item on item.id=surcharge.price_list_item_id
+         join public.price_list_items item on item.id=surcharge.price_list_item_id
+         join public.price_list_factory_values factory on factory.price_list_item_id=item.id
          where surcharge.confirmation_id=any($1::uuid[])
          order by item.sort_order,item.model
       ` : `
         select item.id,item.price_list_version_id,item.model,item.plan_type,item.total_installments,item.basic_value,item.pure_installment,item.upfront_stamp_value,
-               item.delivery_terms,(item.cuota_1_value+surcharge.surcharge_amount) as subscription_value
+               item.delivery_terms,(factory.cuota_1_value+surcharge.surcharge_amount) as subscription_value
           from public.price_list_item_surcharges surcharge
-          join public.price_list_items item on item.id=surcharge.price_list_item_id
+         join public.price_list_items item on item.id=surcharge.price_list_item_id
+         join public.price_list_factory_values factory on factory.price_list_item_id=item.id
          where surcharge.confirmation_id=any($1::uuid[])
          order by item.sort_order,item.model
       `, [confirmationIds]);
@@ -125,7 +127,8 @@ export default async function handler(request: Request, response: Response) {
         const multiplier = rate || 1; const basicValue = Number(item.basicValue) * multiplier; const pureValue = Number(item.pureInstallment) * multiplier; const cuota1Value = Number(item.cuota1Value) * multiplier;
         const upfrontStamp = numberValue(item.upfrontStampValue) || 0;
         if (upfrontStamp === null || upfrontStamp < 0) throw new Error('El Excel contiene un sellado Renault inválido.');
-        const saved = await db.query<{ id: string }>(`insert into public.price_list_items(price_list_version_id,source_key,model,plan_type,total_installments,basic_value,pure_installment,cuota_1_value,upfront_stamp_value,base_surcharge,sort_order) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`, [version.rows[0].id, item.sourceKey, item.model, item.planType, item.totalInstallments, basicValue, pureValue, cuota1Value, upfrontStamp * multiplier, base, sortOrder]);
+        const saved = await db.query<{ id: string }>(`insert into public.price_list_items(price_list_version_id,source_key,model,plan_type,total_installments,basic_value,pure_installment,upfront_stamp_value,base_surcharge,sort_order) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`, [version.rows[0].id, item.sourceKey, item.model, item.planType, item.totalInstallments, basicValue, pureValue, upfrontStamp * multiplier, base, sortOrder]);
+        await db.query(`insert into public.price_list_factory_values(price_list_item_id,cuota_1_value) values($1,$2)`, [saved.rows[0].id, cuota1Value]);
         for (const [segmentOrder, segment] of item.segments.entries()) {
           if (!numberValue(segment.from) || !numberValue(segment.to) || numberValue(segment.quotaValue) === null) throw new Error('El Excel contiene un tramo inválido.');
           await db.query(`insert into public.price_list_installment_segments(price_list_item_id,installment_from,installment_to,quota_value,sort_order) values($1,$2,$3,$4,$5)`, [saved.rows[0].id, segment.from, segment.to, Number(segment.quotaValue) * multiplier, segmentOrder]);
@@ -142,8 +145,9 @@ export default async function handler(request: Request, response: Response) {
       for (const entry of updates as Array<{ item_id?: unknown; basic_value?: unknown; pure_installment?: unknown; cuota_1_value?: unknown; upfront_stamp_value?: unknown; delivery_terms?: unknown; segments?: Array<{ id?: unknown; quota_value?: unknown }> }>) {
         const values = [entry.basic_value, entry.pure_installment, entry.cuota_1_value, entry.upfront_stamp_value].map(numberValue);
         if (!isUuid(entry.item_id) || values.some(value => value === null || value < 0) || !Array.isArray(entry.segments)) throw new Error('Hay un modelo con valores inválidos.');
-        const saved = await db.query(`update public.price_list_items set basic_value=$1,pure_installment=$2,cuota_1_value=$3,upfront_stamp_value=$4,delivery_terms=$5 where id=$6 and price_list_version_id=$7 returning id`, [...values, typeof entry.delivery_terms === 'string' ? entry.delivery_terms || null : null, entry.item_id, versionId]);
+        const saved = await db.query(`update public.price_list_items set basic_value=$1,pure_installment=$2,upfront_stamp_value=$3,delivery_terms=$4 where id=$5 and price_list_version_id=$6 returning id`, [values[0], values[1], values[3], typeof entry.delivery_terms === 'string' ? entry.delivery_terms || null : null, entry.item_id, versionId]);
         if (!saved.rowCount) throw new Error('Uno de los modelos no pertenece a esta lista.');
+        await db.query(`update public.price_list_factory_values set cuota_1_value=$1,updated_at=now() where price_list_item_id=$2`, [values[2], entry.item_id]);
         for (const segment of entry.segments) {
           const quota = numberValue(segment.quota_value);
           if (!isUuid(segment.id) || quota === null || quota < 0) throw new Error('Hay una cuota inválida.');

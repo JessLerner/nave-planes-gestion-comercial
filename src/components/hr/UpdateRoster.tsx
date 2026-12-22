@@ -27,7 +27,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   const [busy,setBusy] = useState(false);
   const pending = useRef(false);
   const [message,setMessage] = useState('');
-  const [filter,setFilter] = useState<'pending'|'errors'|'all'>('pending');
+  const [filter,setFilter] = useState<'individual'|'pending'|'errors'|'all'>('individual');
   const [selected,setSelected] = useState<number[]>([]);
   const [approved,setApproved] = useState<number[]>([]);
   const [exits,setExits] = useState<Record<string,{date:string; reason:string; approved:boolean}>>({});
@@ -37,7 +37,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
     setApproved([]); setExits({}); setShowExits(false);
   }
   function clear() {
-    setFilter('pending'); resetChoices(); setSelected([]); setSource(undefined); setReview(undefined); setMessage(''); setDirty(false);
+    setFilter('individual'); resetChoices(); setSelected([]); setSource(undefined); setReview(undefined); setMessage(''); setDirty(false);
   }
   function edit(lines:number[], patch:Partial<BatchRow>) {
     if (!source) return;
@@ -87,7 +87,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       if (confirm) {
         clear(); setMessage('Operaciones aprobadas aplicadas.'); onApplied();
       } else {
-        if (replacement) {setSource(replacement);setFilter('pending');}
+        if (replacement) {setSource(replacement);setFilter('individual');}
         setReview(result.data); resetChoices(); setSelected([]); setDirty(mode==='manual');
       }
     } catch (error) {
@@ -110,10 +110,14 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   const summary=review?.summary;
   const problems=new Set([...(summary?.errors??[]),...(summary?.incomplete??[])].map(i=>i.line));
   const pendingRows=new Set(review?.proposals.map(p=>p.line));
-  function members(lines:number[]) {
+  const groupedLines=new Set(review?.groups.flatMap(g=>g.lines));
+  const referenceLines=new Set(review?.references.flatMap(g=>g.lines));
+  function members(lines:number[], showChanges=false) {
     return <details><summary>Ver personas incluidas ({lines.length})</summary>
       <ul>{source?.rows.filter(row=>lines.includes(row.line)).map(row=>
-        <li key={row.line}>Fila {row.line} · {row.name}</li>)}</ul></details>;
+        <li key={row.line}>Fila {row.line} · {row.name}
+          {showChanges && ' · '+review?.proposals.find(p=>p.line===row.line)?.differences.join(' · ')}
+        </li>)}</ul></details>;
   }
   function resolveGroup(group:Review['references'][number]) {
     if (!source || dirty || pending.current) return;
@@ -141,28 +145,30 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
         {summary.errors.filter(e=>!e.line).map(e=><p key={e.message}>{e.message}</p>)}
       </div>}
       {!source.manual && review && !dirty && <>
-        <p>Primero corregí referencias. Después aprobá los cambios reales y confirmá al pie. Las ausencias quedan activas.</p>
+        <p>1. Corregí referencias. 2. Revisá los grupos y los casos individuales. 3. Confirmá al pie. Las ausencias quedan activas.</p>
         {review.references.map(group=><section key={group.field+group.text} className="space-y-2 rounded border border-amber-700 p-3">
           <h5 className="font-semibold">{group.field==='manager'?'Gerencia':'Supervisión'} · {group.lines.length} personas</h5>
           <p>En Excel figura «{group.text}». ¿Corresponde a {group.label} para todo el grupo?</p>
           {members(group.lines)}
           <button type="button" className={button} onClick={()=>resolveGroup(group)}>Sí, corregir y recalcular ({group.lines.length})</button>
-          <p>Solo modifica la vista previa. Si hay excepciones, corregilas por fila.</p>
+          <p>Solo modifica la vista previa. Para corregir por fila, elegí “Todos los cambios y pendientes”.</p>
         </section>)}
+        {review.groups.length>0 && <h5 className="font-semibold">{groupedLines.size} modificaciones en {review.groups.length} grupos. Para elegir personas por separado, usá “Todos los cambios y pendientes”.</h5>}
         {review.groups.map(group=>{
           const all=group.lines.every(l=>approved.includes(l));
           return <section key={group.lines.join('-')} className="space-y-2 rounded border border-indigo-600 p-3">
             <h5>{group.text}</h5>
-            {members(group.lines)}
+            {members(group.lines,true)}
             <button type="button" className={button} onClick={()=>setApproved(all
               ? approved.filter(l=>!group.lines.includes(l)) : [...new Set([...approved,...group.lines])])}>
-              {all?'Quitar aprobación de':'Aprobar el mismo cambio en'} {group.lines.length} personas
+              {all?'Quitar aprobación de':'Aprobar grupo de'} {group.lines.length} personas
             </button>
           </section>;
         })}
         <label>Mostrar <select className="rounded bg-slate-900 p-2" value={filter}
           onChange={e=>setFilter(e.target.value as typeof filter)}>
-          <option value="pending">Cambios y pendientes</option>
+          <option value="individual">Solo casos individuales</option>
+          <option value="pending">Todos los cambios y pendientes</option>
           <option value="errors">Solo filas a corregir ({problems.size})</option>
           <option value="all">Todas las filas</option>
         </select></label>
@@ -175,6 +181,8 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       <div className="max-h-[56vh] space-y-2 overflow-auto">
         {source.rows.map(row=>{
           const line=row.line;
+          if (!source.manual && !dirty && filter==='individual' &&
+              (groupedLines.has(line) || (referenceLines.has(line) && !summary?.errors.some(e=>e.line===line)))) return null;
           if (!source.manual && !dirty && filter!=='all' && !problems.has(line) &&
               (filter==='errors'||!pendingRows.has(line))) return null;
           const proposal=review?.proposals.find(p=>p.line===line);

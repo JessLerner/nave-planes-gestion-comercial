@@ -148,3 +148,18 @@ test('mismo cambio de gerencia forma grupo sin mezclar cambios de legajo, ausenc
   assert.ok(preview.proposals?.find(p=>p.line===4)?.differences.some(d=>d.includes('Legajo')));
   assert.equal(preview.absences?.length,1);
 });
+
+test('renumeraciones por modalidad mantienen el número por DNI y excluyen diferencias adicionales',async()=>{
+  const people=[2,3,4,5,6,7].map(n=>({...member(n),legajo:String(n),nomina:n>=5?'COACHING':'ANTERIOR',coaching:n>=5}));
+  const rows=[2,3,4,5,6,7].map(n=>({...row(n),legajo:String(100+n),nomina:'NUEVA'}));
+  rows[2].name='Identidad diferente';
+  rows[5].legajo='XX';
+  const db={query:async(sql:string)=>({rowCount:1,rows:sql.includes('from public.hr_roles r')?roles:
+    sql.includes('select s.id, s.full_name')?people:[]})} as unknown as Parameters<typeof reviewRosterBatch>[0];
+  const view=await reviewRosterBatch(db,'owner',rows,'hash');
+  assert.deepEqual(view.groups?.map(g=>g.lines),[[2,3],[5,6]]);
+  assert.match(view.groups![1].text,/Sale de Coaching/);
+  const selected=apply(rows,people,view.groups![0].lines.map(line=>({line,action:'update'})));
+  assert.deepEqual(selected.changes.map(e=>[e.key,e.legajo]),[['id2','102'],['id3','103']]);
+  assert.deepEqual(selected.departures,[]);
+});

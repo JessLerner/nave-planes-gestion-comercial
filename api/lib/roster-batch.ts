@@ -65,12 +65,28 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       const grouped = new Map<string,{ text:string; lines:number[] }>();
       for (const entry of review.changes) {
         const m=entry.member;
-        if (!m?.active || m.linked || entry.incomplete || entry.manual ||
+        if (!m?.active || entry.incomplete || m.incomplete || m.name!==entry.row.name ||
+            m.ownTeamSales!==entry.ownTeamSales || m.freelance!==entry.freelance ||
+            m.area!==entry.role?.areaId || m.role!==entry.role?.id || m.manual!==entry.manual ||
             summary.errors.some(err=>!err.line || err.line===entry.row.line)) continue;
-        // Exact old and new values, including hidden flags, are required for a shared decision.
-        if (m.incomplete || m.name!==entry.row.name || m.legajo!==entry.legajo ||
-            m.ownTeamSales!==entry.ownTeamSales || m.coaching!==entry.coaching || m.freelance!==entry.freelance ||
-            m.area!==entry.role?.areaId || m.role!==entry.role?.id || m.nomina!==entry.row.nomina) continue;
+        const renumber = m.legajo!==entry.legajo;
+        if (m.parent===entry.parent && m.manager===entry.manager) {
+          // Each number belongs to its own verified DNI. Group the operation, never the value.
+          if (renumber && !/^\d+$/.test(entry.legajo ?? '')) continue;
+          if (entry.coaching && !m.coaching) continue;
+          const leavingCoaching=m.coaching && !entry.coaching;
+          const key=JSON.stringify(['contract',m.nomina,entry.row.nomina,renumber,leavingCoaching]);
+          const text=[
+            m.nomina!==entry.row.nomina ? (m.nomina||'Sin modalidad')+' → '+entry.row.nomina : entry.row.nomina,
+            renumber ? 'Asignar a cada persona su número de legajo del Excel' : 'Conservar números de legajo',
+            leavingCoaching ? 'Sale de Coaching' : '',
+          ].filter(Boolean).join(' · ');
+          const group=grouped.get(key) ?? {text,lines:[] as number[]};
+          group.lines.push(entry.row.line);
+          grouped.set(key,group);
+          continue;
+        }
+        if (m.linked || entry.manual || renumber || m.coaching!==entry.coaching || m.nomina!==entry.row.nomina) continue;
         const differences=[];
         const oldName=(id:string|null)=>members.find(x=>x.id===id)?.name ?? 'Sin asignar';
         if (m.parent!==entry.parent) differences.push('Responsable de '+oldName(m.parent)+' a '+label(entry.parent));

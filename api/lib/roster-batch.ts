@@ -1,31 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { deactivateStaff } from './deactivate-staff';
+import { approvedPlan, operation } from './roster-approval';
 import { digest } from './read-roster-preview';
 import { ReviewError } from './confirm-roster';
 import { planRosterBatch, type BatchMember, type BatchRow } from './roster-batch-plan';
 import type { Role } from './roster-preview';
 
 const stale = () => new ReviewError(409, 'Cambió el archivo o la nómina. Volvé a revisar el resumen.');
-const sourceName = 'ESTRUCTURA RRHH ACTIVA OK';
+
 
 export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: string, rows: BatchRow[],
-  fileHash: string, confirmation?: string) {
+  fileHash: string, confirmation?: string, approvals?: unknown, manual = false) {
+  const sourceName = manual ? 'Alta manual de Legajos' : 'ESTRUCTURA RRHH ACTIVA OK';
+  if (manual && rows.length !== 1) throw new ReviewError(400, 'Se admite un único legajo nuevo.');
   await db.query(confirmation ? 'begin' : 'begin isolation level repeatable read read only');
   try {
-    const assertOwner = async () => {
-      const allowed = await db.query(`select 1 from public.profiles p
+    const assertAccess = async () => {
+      const allowed = await db.query(manual ? "select 1 from public.profiles where id=$1 and role='admin'" : `select 1 from public.profiles p
         join naveplan_private.platform_owner o on o.profile_id=p.id where p.id=$1 and p.role='admin'`, [actor]);
       if (!allowed.rowCount) throw new ReviewError(403, 'Actualizar nómina requiere Administración General.');
     };
-    await assertOwner();
+    await assertAccess();
     if (confirmation) {
       // Serialize changes and recheck access after acquiring the locks.
       await db.query("set local lock_timeout = '5s'");
-      await db.query('lock table public.staff_members, public.profiles, public.teams, public.sellers, public.hr_roles, public.hr_role_source_labels, naveplan_private.platform_owner in share row exclusive mode');
-      await assertOwner();
+      await db.query('lock table public.staff_members, public.profiles, public.teams, public.sellers, public.hr_roles, public.hr_role_source_labels, public.staff_departure_notices, naveplan_private.platform_owner in share row exclusive mode');
+      await assertAccess();
     }
 
     const members = (await db.query<BatchMember>(`select s.id, s.full_name as name, s.dni::text, s.legajo, s.employment_type as nomina,
+      exists(select 1 from public.staff_departure_notices n where n.staff_member_id=s.id
+        and n.status in ('PENDIENTE_REVISION','OBSERVADO')) as notice,
       s.active, s.role_id as role, s.area_id as area, s.responsible_staff_id as parent, s.effective_manager_staff_id as manager,
       s.effective_manager_source='manual' as manual, coalesce(s.is_coaching,false) as coaching, coalesce(s.is_freelance,false) as freelance,
       exists(select 1 from public.profiles p where p.staff_member_id=s.id) as linked,
@@ -36,15 +42,46 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
     const roles = (await db.query<Role>(`select r.id,r.name,r.area_id as "areaId",r.app_role_mapping as mapping,
       r.creates_seller_record as seller,l.source_label as alias from public.hr_roles r
       left join public.hr_role_source_labels l on l.role_id=r.id where r.active order by r.id,l.source_label`)).rows;
-    const plan = planRosterBatch(rows, members, roles);
-    const token = digest([actor, fileHash, rows, members, roles, plan.summary]);
-    if (!confirmation) return { summary: plan.summary, token };
-    if (confirmation !== token || plan.summary.errors.length) throw stale();
-    if (!plan.changes.length && !plan.departures.length) {
-      await db.query('commit');
-      return { summary: plan.summary, token };
+    const review = planRosterBatch(rows, members, roles);
+    const { summary } = review;
+    if (manual) {
+      summary.protected = summary.departures = 0;
+      if (review.entries[0]?.member) summary.errors.push({ line: rows[0].line, message: 'El DNI ya existe. Revisá el Legajo vigente.' });
     }
-
+    const token = digest([actor, manual, fileHash, rows, members, roles, summary]);
+    if (!confirmation) {
+      const options = members.flatMap(m => {
+        const role = roles.find(r => r.id === m.role);
+        return m.active && !m.incomplete && role && !role.seller ? [{
+          value: '@' + m.id, label: [m.name, role.name, m.nomina, m.legajo].filter(Boolean).join(' · '),
+          manager: ['admin','gerente','direccion'].includes(role.mapping),
+        }] : [];
+      });
+      const label = (key: string | null) => {
+        if (!key) return '—';
+        const source = review.entries.find(e => e.key === key);
+        return source ? source.row.name + ' · fila ' + source.row.line : members.find(m => m.id === key)?.name;
+      };
+      const proposals = review.changes.filter(e => !manual || !e.member).map(e => ({
+        line: e.row.line, action: operation(e), manual: e.manual,
+        parent: label(e.parent), manager: label(e.manager), legajo: e.legajo,
+        previous: e.member && [e.member.name, e.member.nomina, e.member.legajo, roles.find(r => r.id === e.member.role)?.name,
+          members.find(m => m.id === e.member.parent)?.name, members.find(m => m.id === e.member.manager)?.name].filter(Boolean).join(' · '),
+      }));
+      const absences = manual ? [] : review.departures.map(m => ({
+        id: m.id, label: [m.name, m.nomina, m.legajo].filter(Boolean).join(' · '),
+        blocked: !m.dni || m.linked || !!m.notice,
+      }));
+      return { summary, token, options, proposals, absences, categories: [...new Set(roles.map(r => r.name))] };
+    }
+    if (confirmation !== token) throw stale();
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+    const plan = approvedPlan(review, members, approvals, manual, today);
+    if (plan.departures.length && (await db.query(`select 1 from public.sellers s
+      join jsonb_to_recordset($1::jsonb) as d(id uuid,date date) on d.id=s.staff_member_id
+      where s.active and s.hire_date > d.date limit 1`,[JSON.stringify(plan.departures.map(({id,date})=>({id,date})))])).rowCount) {
+      throw new ReviewError(400, 'La fecha de baja no puede ser anterior al ingreso del vendedor.');
+    }
     const profileFingerprint = async () => (await db.query<{ value: string }>(
       'select md5(coalesce(string_agg(to_jsonb(p)::text, chr(10) order by p.id),\'\')) as value from public.profiles p'
     )).rows[0].value;
@@ -59,8 +96,14 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       coaching: entry.coaching, freelance: entry.freelance, incomplete: entry.incomplete, "ownTeamSales": entry.ownTeamSales,
     }));
     const payload = JSON.stringify(changes);
+    const affected = [...changes.map(c => c.id), ...plan.departures.map(d => d.id)];
+    const untouched = async () => (await db.query<{value: string}>(`select md5(coalesce(string_agg(
+      jsonb_build_array(id,active,role_id,area_id,responsible_staff_id,effective_manager_staff_id,
+        effective_manager_source, (select jsonb_agg(jsonb_build_array(s.id,s.active,s.team_id,s.termination_date) order by s.id)
+          from public.sellers s where s.staff_member_id=staff_members.id))::text, ',' order by id),'')) as value
+      from public.staff_members where not (id=any($1::uuid[]))`, [affected])).rows[0].value;
+    const priorHierarchy = await untouched();
     await db.query("select set_config('nave.roster_rebuild_deferred', 'true', true)");
-    await db.query("select set_config('nave.allow_manual_manager_reset', 'true', true)");
     // Create every identity before resolving foreign keys, including new parents.
     await db.query(`insert into public.staff_members
       (id,full_name,dni,legajo,employment_type,active,role_id,area_id,is_coaching,is_freelance,source_label)
@@ -78,18 +121,20 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       from jsonb_to_recordset($1::jsonb) as r(id uuid,name text,legajo text,nomina text,role uuid,area uuid,
         coaching boolean,freelance boolean,parent uuid,manager uuid,manual boolean,incomplete text,"ownTeamSales" boolean) where s.id=r.id`, [payload]);
 
-    const departureIds = plan.departures.map(member => member.id);
-    const reason = 'Ausente en la nómina completa confirmada por Administración General.';
-    if (departureIds.length) {
-      await db.query(`insert into public.staff_status_events
-        (staff_member_id,event_type,reason,supervisor_staff_id,manager_staff_id,created_by)
-        select id,'administrative_correction',$2,responsible_staff_id,effective_manager_staff_id,$3
-        from public.staff_members where id=any($1::uuid[])`, [departureIds, reason, actor]);
-      await db.query(`update public.staff_members set active=false,deactivated_at=now(),
-        deactivation_type='administrative_correction',deactivation_reason=$2,updated_at=now() where id=any($1::uuid[])`, [departureIds, reason]);
+    const departingSellers = await db.query<{id:string; staff:string}>(`select id, staff_member_id as staff from public.sellers
+      where active and staff_member_id=any($1::uuid[])`, [plan.departures.map(d => d.id)]);
+    for (const departure of plan.departures) {
+      await deactivateStaff(db, departure.id, actor, departure.date, departure.reason);
     }
     await db.query("select set_config('nave.roster_preserve_profiles', 'true', true)");
     await db.query('select public.rebuild_roster_projections_from_legajos()');
+    if (priorHierarchy !== await untouched()) {
+      throw new ReviewError(409, 'La operación alteraría la jerarquía de Legajos sin aprobación. Se revirtió el lote.');
+    }
+    for (const departure of plan.departures) {
+      await db.query('update public.sellers set termination_date=$2::date where id=any($1::uuid[]) and not active',
+        [departingSellers.rows.filter(s => s.staff === departure.id).map(s => s.id), departure.date]);
+    }
     const reactivated = plan.changes.filter(entry => entry.member && !entry.member.active).map(entry => entry.member!.id);
     if (reactivated.length) {
       await db.query('update public.sellers set termination_date=null where active and staff_member_id=any($1::uuid[])', [reactivated]);
@@ -117,10 +162,12 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       join public.staff_members s on s.id=r.id`, [JSON.stringify(audit), actor]);
     await db.query(`insert into public.hr_import_runs(source_name,status,received_rows,summary,created_by)
       values($1,'applied',$2,$3::jsonb,$4)`, [sourceName, rows.length, JSON.stringify({
-      ...plan.summary, mode: 'replace', fileHash,
+      mode: manual ? 'manual' : 'approved', fileHash,
+      applied: plan.changes.map(e => ({ line: e.row.line, action: operation(e), id: resolveId(e.key) })),
+      departures: plan.departures.map(({ id, date }) => ({ id, date })),
     }), actor]);
     await db.query('commit');
-    return { summary: plan.summary, token };
+    return { summary, token };
   } catch (error) {
     if (confirmation) await db.query('rollback');
     if (['40001', '40P01', '55P03', '23505'].includes((error as { code?: string }).code ?? '')) throw stale();

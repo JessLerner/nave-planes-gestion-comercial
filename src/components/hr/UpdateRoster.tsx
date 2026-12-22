@@ -1,136 +1,185 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { BatchRow, BatchSummary } from '../../../api/lib/roster-batch-plan';
+import type { Approval } from '../../../api/lib/roster-approval';
 import { parseRosterWorkbook } from './parseRosterWorkbook';
 
-type Source = { rows: BatchRow[]; fileHash: string };
-type Preview = { source: Source; summary: BatchSummary; token: string };
-const counts = {
-  hires: 'Altas', updates: 'Actualizaciones', reactivations: 'Reactivaciones', departures: 'Bajas',
-  unchanged: 'Sin cambios', protected: 'Ausentes con cuenta protegida', excluded: 'Fuera del alcance',
-} as const;
+type Source = { rows: BatchRow[]; fileHash: string; manual: boolean };
+type Review = {
+  summary: BatchSummary; token: string; categories: string[];
+  options: {value:string; label:string; manager:boolean}[];
+  proposals: {line:number; action:'hire'|'update'|'reactivate'; previous?:string; manual:boolean;
+    parent:string; manager:string; legajo:string|null}[];
+  absences: {id:string; label:string; blocked:boolean}[];
+};
+type Props = { accessToken:string; allowBatch:boolean; onApplied:()=>void };
+const labels = {hire:'Alta', update:'Modificación', reactivate:'Reactivación'};
+const fields = {name:'Nombre y apellido', dni:'DNI', nomina:'Modalidad', legajo:'N.º de legajo', category:'Cargo', status:'Estado'};
+const control = 'w-full rounded border border-slate-600 bg-slate-900 p-2 text-white';
+const button = 'rounded bg-indigo-600 px-3 py-2 text-white disabled:bg-slate-700';
+const blank: BatchRow = {line:2, name:'', dni:'', nomina:'', legajo:'', category:'', supervisor:'', manager:'', status:'ACTIVO', coaching:false};
 
-export function UpdateRoster({ accessToken, onApplied }: { accessToken: string; onApplied: () => void }) {
-  const [preview, setPreview] = useState<Preview>();
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
-  const sequence = useRef(0);
+export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
+  const [source,setSource] = useState<Source>();
+  const [review,setReview] = useState<Review>();
+  const [dirty,setDirty] = useState(false);
+  const [busy,setBusy] = useState(false);
   const pending = useRef(false);
+  const [message,setMessage] = useState('');
+  const [selected,setSelected] = useState<number[]>([]);
+  const [approved,setApproved] = useState<number[]>([]);
+  const [exits,setExits] = useState<Record<string,{date:string; reason:string; approved:boolean}>>({});
+  const [showExits,setShowExits] = useState(false);
 
-  useEffect(() => {
-    setPreview(undefined);
-    setStatus('');
-    setError('');
-    setBusy(false);
-    pending.current = false;
-    return () => { sequence.current++; };
-  }, [accessToken]);
-
-  async function send(action: 'batch-preview' | 'batch-confirm', source: Source, choice?: string) {
-    const response = await fetch('/api/hr-import', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, ...source, choice }),
-    });
-    const result = await response.json();
-    if (!response.ok || !result.success) throw new Error(result.message || 'La nómina no pudo procesarse.');
-    return result.data as { summary: BatchSummary; token: string };
+  function resetChoices() {
+    setApproved([]); setExits({}); setShowExits(false);
   }
+  function clear() {
+    resetChoices(); setSelected([]); setSource(undefined); setReview(undefined); setMessage(''); setDirty(false);
+  }
+  function edit(lines:number[], patch:Partial<BatchRow>) {
+    if (!source) return;
+    setSource({...source, rows:source.rows.map(r=>{
+      if (!lines.includes(r.line)) return r;
+      const next={...r,...patch};
+      if ('legajo' in patch || 'nomina' in patch) {
+        next.coaching=[next.legajo,next.nomina].some(v=>v.trim().toUpperCase()==='COACHING');
+      }
+      return next;
+    })});
+    setDirty(true); resetChoices(); setMessage('');
+  }
+  const approvals: Approval[] = (review?.proposals ?? []).filter(p=>approved.includes(p.line))
+    .map(({line,action})=>({line,action}));
+  if (showExits) for (const [id,item] of Object.entries(exits)) {
+    if (item.approved) approvals.push({action:'terminate',id,date:item.date,reason:item.reason});
+  }
+  const exitCount = approvals.length-approved.length;
 
-  async function inspect(file?: File) {
-    if (!file || pending.current) return;
-    const request = ++sequence.current;
-    setPreview(undefined);
-    setError('');
-    setStatus('Revisando la nómina…');
-    setBusy(true);
-    pending.current = true;
+  async function process(mode:'manual'|'file'|'review'|'confirm', file?:File) {
+    if (pending.current) return;
+    const confirm = mode==='confirm';
+    if (confirm && (!review || dirty || !approvals.length || !window.confirm(
+      '¿Aplicar ' + approved.length + ' altas o cambios y ' + exitCount + ' desvinculaciones autorizadas?'))) return;
+    pending.current=true; setBusy(true); setMessage('');
     try {
-      const contents = await file.arrayBuffer();
-      const { reviewRows: rows } = parseRosterWorkbook(contents, true);
-      const hash = await crypto.subtle.digest('SHA-256', contents);
-      const fileHash = Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('');
-      const source = { rows, fileHash };
-      const result = await send('batch-preview', source);
-      if (request === sequence.current) {
-        setPreview({ source, ...result });
-        setStatus('');
+      let draft=source;
+      if (mode==='file' || mode==='manual') {
+        clear();
+        const bytes=file ? await file.arrayBuffer() : new TextEncoder().encode(crypto.randomUUID());
+        const rows=file ? parseRosterWorkbook(bytes as ArrayBuffer,true).reviewRows.map(row=>
+          row.nomina==='CONTRATO 450' && row.legajo.toUpperCase()==='CONTRATO 450' ? {...row,legajo:''} : row
+        ) : [blank];
+        const digest=await crypto.subtle.digest('SHA-256',bytes);
+        draft={manual:mode==='manual',rows,fileHash:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')};
+        setSource(draft);
       }
-    } catch (cause) {
-      if (request === sequence.current) {
-        setStatus('');
-        setError(cause instanceof Error ? cause.message : 'No se pudo revisar la nómina.');
+      if (!draft) return;
+      const response=await fetch('/api/hr-import',{
+        method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},
+        body:JSON.stringify(confirm ? {...draft,action:'batch-confirm',choice:review!.token,approvals}
+          : {...draft,action:'batch-preview'}),
+      });
+      const result=await response.json();
+      if (!response.ok || !result.success) throw new Error(result.message || 'No se pudo procesar la nómina.');
+      if (confirm) {
+        clear(); setMessage('Operaciones aprobadas aplicadas.'); onApplied();
+      } else {
+        setReview(result.data); resetChoices(); setSelected([]); setDirty(mode==='manual');
       }
-    } finally {
-      if (request === sequence.current) { setBusy(false); pending.current = false; }
-    }
+    } catch (error) {
+      setDirty(true); resetChoices(); setMessage(error instanceof Error ? error.message : 'Volvé a revisar.');
+    } finally {pending.current=false; setBusy(false);}
   }
 
-  async function confirm() {
-    if (!preview || pending.current || preview.summary.errors.length) return;
-    const request = ++sequence.current;
-    pending.current = true;
-    setBusy(true);
-    setError('');
-    setStatus('Actualizando la nómina…');
-    try {
-      await send('batch-confirm', preview.source, preview.token);
-      if (request === sequence.current) {
-        setPreview(undefined);
-        setStatus('Nómina actualizada.');
-        onApplied();
-      }
-    } catch (cause) {
-      if (request === sequence.current) {
-        setPreview(undefined);
-        setStatus('');
-        setError(cause instanceof Error ? cause.message : 'No se pudo confirmar la actualización.');
-      }
-    } finally {
-      if (request === sequence.current) { setBusy(false); pending.current = false; }
-    }
+  function selector(field:'manager'|'supervisor',lines:number[],value='') {
+    const title=field==='manager'?'Gerencia':'Responsable / supervisión';
+    return <label className="min-w-0">{title}
+      <select className={control} value={value} disabled={!lines.length} onChange={e=>edit(lines,{[field]:e.target.value})}>
+        <option value="">{value?'Quitar referencia':'Elegir Legajo'}</option>
+        {value && !value.startsWith('@') && !value.startsWith('#') && <option value={value}>{value}</option>}
+        {review?.options.filter(o=>field!=='manager'||o.manager).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+        {!source?.manual && review?.proposals.filter(p=>p.action!=='update').map(p=>
+          <option key={p.line} value={'#'+p.line}>Fila {p.line} · {source?.rows.find(r=>r.line===p.line)?.name}</option>)}
+      </select>
+    </label>;
   }
-
-  const summary = preview?.summary;
-  const errorsByMessage = new Map<string, number[]>();
-  for (const { message, line } of summary?.errors ?? []) {
-    const lines = errorsByMessage.get(message) ?? [];
-    if (line) lines.push(line);
-    errorsByMessage.set(message, lines);
-  }
-  return <form className="space-y-3 rounded border border-slate-700 p-3 text-sm"
-    aria-labelledby="roster-batch-title" action="/api/hr-import" method="post"
-    onSubmit={event => { event.preventDefault(); void confirm(); }}>
-    <h4 id="roster-batch-title" className="font-semibold text-white">Actualizar nómina</h4>
-    <p id="roster-batch-scope">El archivo debe contener la nómina activa completa de NAVE.Plan. La nómina Convencional queda excluida.</p>
-    <label>Archivo Excel de nómina completa <input name="roster-workbook" type="file" accept=".xlsx,.xls" disabled={busy}
-      aria-describedby="roster-batch-scope" onChange={event => {
-        const file = event.currentTarget.files?.[0];
-        event.currentTarget.value = '';
-        void inspect(file);
-      }} /></label>
-    {status && <p role="status">{status}</p>}
-    {error && <p role="alert">{error}</p>}
-    {summary && <section aria-label="Resumen de actualización">
-      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {Object.entries(counts).map(([key, label]) =>
-          <div key={key}><dt>{label}</dt><dd>{summary[key as keyof typeof counts]}</dd></div>)}
-        <div><dt>Errores bloqueantes</dt><dd>{summary.errors.length}</dd></div><div><dt>Incompletos</dt><dd>{summary.incomplete.length}</dd></div>
-      </dl>
-      {summary.errors.length > 0 && <ul className="my-3 list-disc pl-5" aria-label="Errores que impiden actualizar">
-        {[...errorsByMessage].map(([message, lines]) =>
-          <li key={message}>{message}{lines.length > 0 && ' · Filas ' + lines.join(', ')}</li>)}
-      </ul>}
-      {summary.incomplete.length > 0 && <details className="my-3">
-        <summary>Legajos incompletos que quedan pendientes ({summary.incomplete.length})</summary>
-        <ul className="list-disc pl-5">{summary.incomplete.map(({ line, message }) =>
-          <li key={line}>Fila {line} · {message}</li>)}</ul>
-      </details>}
-      <button type="submit" disabled={busy || summary.errors.length > 0 ||
-        !(summary.hires + summary.updates + summary.reactivations + summary.departures)}
-        className="mt-3 rounded bg-indigo-600 px-3 py-2 font-semibold text-white disabled:bg-slate-700">
-        Confirmar actualización de nómina completa
-      </button>
-    </section>}
-  </form>;
+  const summary=review?.summary;
+  return <fieldset className="min-w-0 space-y-3 rounded border border-slate-700 p-3 text-sm" disabled={busy}>
+    <legend>Legajos · Administración</legend>
+    {!source && <div className="flex flex-wrap items-center gap-3">
+      <button className={button} type="button" onClick={()=>void process('manual')}>Nuevo legajo</button>
+      {allowBatch && <label>Actualizar nómina sin bajas · Excel completo <input type="file" accept=".xlsx,.xls"
+        onChange={e=>{const file=e.target.files?.[0]; if(file) void process('file',file);}} /></label>}
+    </div>}
+    {busy && <p role="status">Procesando…</p>}
+    {message && <p role="alert">{message}</p>}
+    {source && <>
+      <button type="button" className="underline" onClick={clear}>Cerrar y descartar vista previa</button>
+      <h4 className="font-semibold">{source.manual?'Nuevo legajo activo':'Actualizar nómina · Sin bajas por defecto'}</h4>
+      {dirty && <p className="text-amber-300">Revalidá para aprobar. Cada edición borra las aprobaciones.</p>}
+      {summary && !dirty && <div aria-live="polite">
+        <p>{summary.hires} altas · {summary.updates} modificaciones · {summary.reactivations} reactivaciones · {summary.unchanged} sin cambios</p>
+        {!source.manual && <p>{summary.departures} ausencias para revisar · {summary.protected} protegidos · {summary.excluded} excluidos</p>}
+        <p>{summary.errors.length} errores · {summary.incomplete.length} incompletos</p>
+        {summary.errors.filter(e=>!e.line).map(e=><p key={e.message}>{e.message}</p>)}
+      </div>}
+      {!source.manual && <div className="grid gap-2 md:grid-cols-3">
+        <p>Corregir {selected.length} filas marcadas. Esta selección no aprueba cambios.</p>
+        {selector('supervisor',selected)}{selector('manager',selected)}
+      </div>}
+      <datalist id="roster-categories">{review?.categories.map(c=><option key={c}>{c}</option>)}</datalist>
+      <div className="max-h-[56vh] space-y-2 overflow-auto">
+        {source.rows.map(row=>{
+          const line=row.line;
+          const proposal=review?.proposals.find(p=>p.line===line);
+          const issues=dirty||!summary?[]:[...summary.errors,...summary.incomplete].filter(e=>e.line===line);
+          return <article key={line} className="rounded border border-slate-700 p-2">
+            {!source.manual && <label><input type="checkbox" checked={selected.includes(line)}
+              onChange={e=>setSelected(e.target.checked?[...selected,line]:selected.filter(l=>l!==line))}/> Corregir fila {line} · </label>}
+            <strong>{row.name}</strong>
+            {!dirty && proposal && <label className="ml-3"><input type="checkbox" disabled={!!issues.length}
+              checked={approved.includes(line)} onChange={e=>setApproved(e.target.checked?[...approved,line]:approved.filter(l=>l!==line))}/>
+              Aprobar {labels[proposal.action]}</label>}
+            {issues.map(issue=><p className="text-amber-300" key={issue.message}>{issue.message}</p>)}
+            {!dirty && proposal && <>
+              {proposal.previous && <p>Actual · {proposal.previous}</p>}
+              <p>Propuesta · {row.nomina} · {proposal.legajo||'Sin número'} · {row.category} · Responsable {proposal.parent} · Gerencia {proposal.manager} {proposal.manual?'(manual)':''}</p>
+            </>}
+            <details open={source.manual || undefined}><summary>Revisar y editar datos</summary>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {(Object.keys(fields) as (keyof typeof fields)[]).map(k=><label key={k}>{fields[k]}
+                  <input className={control} value={row[k]} maxLength={300} list={k==='category'?'roster-categories':undefined}
+                    onChange={e=>edit([line],{[k]:e.target.value})}/></label>)}
+                {selector('supervisor',[line],row.supervisor)}{selector('manager',[line],row.manager)}
+              </div>
+            </details>
+          </article>;
+        })}
+      </div>
+      {review && !dirty && review.absences.length>0 && <>
+        <label><input type="checkbox" checked={showExits} onChange={e=>{setShowExits(e.target.checked);setExits({});}}/>
+          Revisar ausencias y autorizar desvinculaciones individuales</label>
+        {showExits && <div className="space-y-2">
+          {!!summary?.errors.length && <p>Resolvé los errores antes de autorizar bajas.</p>}
+          {review.absences.map(m=>{
+            const item=exits[m.id]??{date:'',reason:'',approved:false};
+            const change=(patch:Partial<typeof item>)=>setExits({...exits,[m.id]:{...item,approved:false,...patch}});
+            return <fieldset key={m.id} className="grid gap-2 sm:grid-cols-3" disabled={m.blocked||!!summary?.errors.length}>
+              <legend>{m.label} {m.blocked?'· Revisar cuenta, aviso o identidad':''}</legend>
+              <label>Fecha efectiva<input className={control} type="date" value={item.date} onChange={e=>change({date:e.target.value})}/></label>
+              <label>Motivo<input className={control} maxLength={2000} value={item.reason} onChange={e=>change({reason:e.target.value})}/></label>
+              <label><input type="checkbox" checked={item.approved} disabled={!item.date||!item.reason.trim()}
+                onChange={e=>change({approved:e.target.checked})}/> Autorizar desvinculación de {m.label}</label>
+            </fieldset>;
+          })}
+        </div>}
+      </>}
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className={button} onClick={()=>void process('review')}>Revalidar vista previa</button>
+        <button type="button" className={button} disabled={dirty||!approvals.length} onClick={()=>void process('confirm')}>
+          Confirmar solo aprobados · {approved.length} altas o cambios · {exitCount} bajas
+        </button>
+      </div>
+    </>}
+  </fieldset>;
 }

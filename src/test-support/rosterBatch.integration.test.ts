@@ -41,8 +41,9 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
       create table profiles(id uuid primary key, role app_role, staff_member_id uuid references staff_members, team_id uuid references teams);
       create table naveplan_private.platform_owner(profile_id uuid references profiles);
       create table profile_access_permissions(profile_id uuid references profiles, capability text);
+      create table staff_departure_notices(staff_member_id uuid,status text);
       create table staff_status_events(staff_member_id uuid references staff_members,event_type text,reason text,
-        supervisor_staff_id uuid,manager_staff_id uuid,created_by uuid);
+        supervisor_staff_id uuid,manager_staff_id uuid,created_by uuid,occurred_at timestamptz);
       create table hr_import_runs(source_name text,status text,received_rows int,summary jsonb,created_by uuid);
       create table roster_change_log(entity_type text,entity_id uuid,action text,before_value jsonb,after_value jsonb,changed_by uuid);
       create table synthetic_sales(seller_id uuid references sellers);
@@ -62,7 +63,7 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     await db.query(await migration('20261031_032_legajos_atomic_roster_sync.sql'));
     await db.query(await migration('20261031_025_preserve_manual_manager_override.sql'));
     await db.query(await migration('20261130_053_preserve_profiles_during_roster_batch.sql'));
-    await db.query("update staff_members set effective_manager_staff_id=$2,effective_manager_source='manual' where id=$1", [uid(20), uid(21)]);
+    await db.query("update staff_members set effective_manager_staff_id=$2,effective_manager_source='inherited' where id=$1", [uid(20), uid(21)]);
     await db.query('insert into synthetic_sales select id from sellers where staff_member_id=$1', [uid(20)]);
     const sale = (await db.query('select seller_id from synthetic_sales')).rows[0].seller_id;
     await db.query('update staff_members set active=false where id=$1', [uid(20)]);
@@ -86,13 +87,18 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     assert.equal((await db.query('select count(*)::int as count from staff_members')).rows[0].count, 3);
     await assert.rejects(reviewRosterBatch(db, uid(100), rows, 'b'.repeat(64), view.token), { status: 409 });
 
+    const approvals = [
+      { line: 4, action: 'reactivate' }, ...[2,3,5].map(line => ({ line, action: 'hire' })),
+      { id: uid(21), action:'terminate', date:'2026-01-01', reason:'Fixture' },
+    ];
+    await assert.rejects(reviewRosterBatch(db, uid(100), rows, hash, view.token), {status:400});
     await db.query('alter table hr_import_runs add constraint simulate_failure check (false)');
-    await assert.rejects(reviewRosterBatch(db, uid(100), rows, hash, view.token), { code: '23514' });
+    await assert.rejects(reviewRosterBatch(db, uid(100), rows, hash, view.token, approvals), { code: '23514' });
     assert.equal((await db.query('select count(*)::int as count from staff_members')).rows[0].count, 3);
     assert.equal((await db.query('select count(*)::int as count from staff_status_events')).rows[0].count, 0);
     await db.query('alter table hr_import_runs drop constraint simulate_failure');
 
-    await reviewRosterBatch(db, uid(100), rows, hash, view.token);
+    await reviewRosterBatch(db, uid(100), rows, hash, view.token, approvals);
     const current = (await db.query(`select staff.id,seller.active,seller.id as seller_id,seller.termination_date,
       supervisor.full_name as supervisor,manager.full_name as manager from staff_members staff
       join sellers seller on seller.staff_member_id=staff.id join staff_members supervisor on supervisor.id=staff.responsible_staff_id
@@ -102,12 +108,12 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     assert.deepEqual((await db.query('select active from staff_members where id=$1', [uid(21)])).rows[0], { active: false });
     assert.deepEqual((await db.query('select role,team_id from profiles where id=$1', [uid(100)])).rows[0], { role: 'admin', team_id: null });
     assert.deepEqual((await db.query('select staff_member_id,event_type from staff_status_events')).rows,
-      [{ staff_member_id: uid(21), event_type: 'administrative_correction' }]);
+      [{ staff_member_id: uid(21), event_type: 'termination' }]);
     assert.equal((await db.query('select seller_id from synthetic_sales')).rows[0].seller_id, sale);
     const transfer = (await db.query('select before_value,after_value from roster_change_log where entity_id=$1', [uid(20)])).rows[0];
     assert.equal(transfer.before_value.event, 'seller_transfer');
     assert.equal(transfer.before_value.active, false);
-    assert.equal(transfer.before_value.manager_source, 'manual');
+    assert.equal(transfer.before_value.manager_source, 'inherited');
     assert.equal(transfer.before_value.manager_staff_id, uid(21));
     assert.equal(transfer.after_value.manager_source, 'inherited');
     assert.equal(transfer.after_value.active, true);
@@ -122,24 +128,15 @@ test('lote de nómina: lectura, vigencia, rollback, cuentas y UUID de ventas', {
     const incomplete = (await db.query(`select staff.active,staff.roster_incomplete_reason,seller.id as seller_id
       from staff_members staff left join sellers seller on seller.staff_member_id=staff.id
       where staff.dni in ('19000006','19000007') order by staff.dni`)).rows;
-    assert.equal(incomplete.length, 2);
-    for (const entry of incomplete) {
-      assert.equal(entry.active, true);
-      assert.ok(entry.roster_incomplete_reason);
-      assert.equal(entry.seller_id, null);
-    }
-    await assert.rejects(reviewRosterBatch(db, uid(100), rows, hash, view.token), { status: 409 });
+    assert.equal(incomplete.length, 0);
+    await assert.rejects(reviewRosterBatch(db, uid(100), rows, hash, view.token, approvals), { status: 409 });
     const incompleteExisting = rows.map(entry => entry.line === 4 ? { ...entry, supervisor: '' } : entry);
     const pending = await reviewRosterBatch(db, uid(100), incompleteExisting, hash);
     assert.deepEqual(pending.summary.incomplete.map(item => item.line), [4, 6, 7]);
-    await reviewRosterBatch(db, uid(100), incompleteExisting, hash, pending.token);
-    const suspended = (await db.query(`select s.active as employed,s.roster_incomplete_reason,seller.id,seller.active,seller.termination_date
-      from staff_members s join sellers seller on seller.staff_member_id=s.id where s.id=$1`, [uid(20)])).rows[0];
-    assert.equal(suspended.employed, true);
-    assert.equal(suspended.active, false);
-    assert.equal(suspended.termination_date, null);
-    assert.equal(suspended.id, sale);
-    assert.ok(suspended.roster_incomplete_reason);
+    await assert.rejects(reviewRosterBatch(db, uid(100), incompleteExisting, hash, pending.token,
+      [{line:4, action:'update'}]), {status:409});
+    // Seed a pre-existing incomplete record to retain coverage of the repair endpoint.
+    await db.query("update staff_members set roster_incomplete_reason='fixture', responsible_staff_id=null where id=$1",[uid(20)]);
     const editEnvironment = {
       POSTGRES_URL: url!, CLOUDFLARE_HYPERDRIVE: 'true',
       SUPABASE_URL: 'https://supabase-fixture.invalid', SUPABASE_ANON_KEY: 'test-only',

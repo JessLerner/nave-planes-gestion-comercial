@@ -8,7 +8,7 @@ type ImportRow = {
   line?: number; name?: string; dni?: string; legajo?: string; nomina?: string;
   category?: string; supervisor?: string; manager?: string; decision?: string; status?: string; coaching?: boolean;
 };
-type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: { action?: string; rows?: ImportRow[]; selection?: unknown; choice?: unknown; fileHash?: string } };
+type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: { action?: string; rows?: ImportRow[]; selection?: unknown; choice?: unknown; approvals?: unknown; manual?: boolean; fileHash?: string } };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
 type Role = { id: string; name: string; area_id: string; can_supervise_sales_team: boolean; creates_seller_record: boolean; app_role_mapping?: string | null; source_label?: string | null };
 type Created = { id: string; full_name: string; role: Role; row: Required<Omit<ImportRow, 'status' | 'coaching'>> };
@@ -70,11 +70,11 @@ export default async function handler(request: Request, response: Response) {
   const userId = await authenticatedUserId(request);
   if (!userId) return response.status(401).json({ success: false, message: 'Sesión no válida.' });
   if (request.body?.action === 'batch-preview' || request.body?.action === 'batch-confirm') {
-    const { rows, fileHash, choice } = request.body;
+    const { rows, fileHash, choice, approvals, manual = false } = request.body;
     const confirming = request.body.action === 'batch-confirm';
     const hash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
     const fields = ['name', 'dni', 'legajo', 'nomina', 'category', 'supervisor', 'manager', 'status'] as const;
-    if (!hash(fileHash) || (confirming && !hash(choice)) || !Array.isArray(rows) || !rows.length || rows.length > 1000 ||
+    if (typeof manual !== 'boolean' || (manual && rows?.length !== 1) || !hash(fileHash) || (confirming && !hash(choice)) || !Array.isArray(rows) || !rows.length || rows.length > 1000 ||
       rows.some(row => !row || !Number.isSafeInteger(row.line) || row.line! < 2 || typeof row.coaching !== 'boolean' ||
         fields.some(key => typeof row[key] !== 'string' || row[key]!.length > 300)) ||
       new Set(rows.map(row => row.line)).size !== rows.length) {
@@ -87,7 +87,7 @@ export default async function handler(request: Request, response: Response) {
     }));
     const db = await pool.connect();
     try {
-      const data = await reviewRosterBatch(db, userId, parsed, fileHash, confirming ? choice as string : undefined);
+      const data = await reviewRosterBatch(db, userId, parsed, fileHash, confirming ? choice as string : undefined, approvals, manual);
       return response.status(200).json({ success: true, data });
     } catch (error) {
       if (error instanceof ReviewError) return response.status(error.status).json({ success: false, message: error.message });

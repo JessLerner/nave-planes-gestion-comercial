@@ -237,7 +237,7 @@ export const LegajosDirectory: React.FC = () => {
         window.dispatchEvent(new Event('naveplan:roster-updated'));
         void load();
       }} />}
-    {user?.isPlatformOwner && session && <UpdateRoster accessToken={session.access_token} onApplied={() => {
+    {!bulk && user?.role === 'admin' && session && <UpdateRoster key={user.id} allowBatch={!!user.isPlatformOwner} accessToken={session.access_token} onApplied={() => {
       clearComparison();
       window.dispatchEvent(new Event('naveplan:roster-updated'));
       void load();

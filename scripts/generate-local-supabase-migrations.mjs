@@ -68,6 +68,7 @@ const dependencyNotes = {
 };
 
 const candidateDependencyNotes = {
+  '20261222170000_legajos_skip_unchanged_projections.sql': ['032/053: staff projections and incomplete roster safeguards'],
   '20261130170000_atomic_app_control_sales.sql': ['001/045: sales operations and source synchronization'],
   '20261130170100_seller_source_alias_approvals.sql': ['005/20261130170000: staff and atomic sale receipts'],
   '20261210171500_fox_monthly_aggregates.sql': [],

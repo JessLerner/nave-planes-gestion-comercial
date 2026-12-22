@@ -1,3 +1,4 @@
+import { preserveName, referenceGroups, type ReferenceGroup } from './roster-groups';
 import type { Role, SheetRow } from './roster-preview';
 
 export type BatchRow = SheetRow & { status: string; coaching: boolean };
@@ -49,10 +50,16 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
   if (!roster.length) issue('La planilla debe incluir al menos un Legajo dentro del alcance.');
   const present = new Set(rows.map(row => identity(row.dni)).filter(Boolean));
   const roleById = new Map(roles.map(role => [role.id, role]));
-  const entries = roster.flatMap(row => {
+  const unresolved: {field:ReferenceGroup['field'];row:BatchRow}[] = [];
+  const entries = roster.flatMap(input => {
+    const row = {...input};
     const dni = identity(row.dni);
     const matches = members.filter(member => dni && identity(member.dni) === dni);
     const member = matches[0];
+    if (matches.length === 1) {
+      row.name = preserveName(member.name, row.name);
+      if (member.nomina && normalize(row.nomina) === normalize(member.nomina)) row.nomina = member.nomina;
+    }
     if (!dni || (!member && !/^\d{7,8}$/.test(dni))) {
       issue('Identificación «' + row.dni + '»: no coincide con un Legajo existente y no tiene formato de DNI argentino. Se requiere definir el tipo y país emisor para incorporarla.', row.line);
     }
@@ -108,6 +115,24 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     }
     if (label.startsWith('#')) return candidates.find((_, i) => String(entries[i].row.line) === label.slice(1));
     return label ? resolveReference(label, candidates) : undefined;
+  }
+  for (const {row} of entries) {
+    if (row.manager && !lookup(row.manager)) unresolved.push({field:'manager',row});
+    if (row.supervisor && !lookup(row.supervisor)) unresolved.push({field:'supervisor',row});
+  }
+  const references = referenceGroups(roster, members, roles, unresolved);
+  // Keep a previously assigned UUID only if the same employee and manager are both
+  // anchored by DNI. A new or changed assignment always requires a decision.
+  for (const group of references) {
+    group.lines = group.lines.filter(line => {
+      const entry = entries.find(e=>e.row.line===line)!;
+      const m = entry.member;
+      const previous = group.field==='manager' ? m?.manager : m?.parent;
+      if (!m?.active || m.manual || !previous || '@'+previous!==group.target ||
+          preserveName(m.name,entry.row.name)!==m.name || !byKey.has(previous)) return true;
+      entry.row[group.field]=group.target;
+      return false;
+    });
   }
   for (const entry of entries) {
     const { row, role, key, legajo, reasons } = entry;
@@ -199,5 +224,6 @@ export function planRosterBatch(rows: BatchRow[], members: BatchMember[], roles:
     }
     return true;
   });
-  return { summary, changes, departures, entries };
+  return { summary, changes, departures, entries,
+    references: references.filter(group=>group.lines.length>0) };
 }

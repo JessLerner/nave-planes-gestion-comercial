@@ -62,8 +62,48 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
         const source = review.entries.find(e => e.key === key);
         return source ? source.row.name + ' · fila ' + source.row.line : members.find(m => m.id === key)?.name;
       };
+      const grouped = new Map<string,{ text:string; lines:number[] }>();
+      for (const entry of review.changes) {
+        const m=entry.member;
+        if (!m?.active || m.linked || entry.incomplete || entry.manual ||
+            summary.errors.some(err=>!err.line || err.line===entry.row.line)) continue;
+        // Exact old and new values, including hidden flags, are required for a shared decision.
+        if (m.incomplete || m.name!==entry.row.name || m.legajo!==entry.legajo ||
+            m.ownTeamSales!==entry.ownTeamSales || m.coaching!==entry.coaching || m.freelance!==entry.freelance ||
+            m.area!==entry.role?.areaId || m.role!==entry.role?.id || m.nomina!==entry.row.nomina) continue;
+        const differences=[];
+        const oldName=(id:string|null)=>members.find(x=>x.id===id)?.name ?? 'Sin asignar';
+        if (m.parent!==entry.parent) differences.push('Responsable de '+oldName(m.parent)+' a '+label(entry.parent));
+        if (m.manager!==entry.manager) differences.push('Gerencia de '+oldName(m.manager)+' a '+label(entry.manager));
+        if (!differences.length) continue;
+        const key=JSON.stringify([m.parent!==entry.parent?[m.parent,entry.parent]:null,
+          m.manager!==entry.manager?[m.manager,entry.manager]:null]);
+        const group=grouped.get(key) ?? {text:differences.join(' · '),lines:[] as number[]};
+        group.lines.push(entry.row.line);
+        grouped.set(key,group);
+      }
+      const differences = (e:typeof review.changes[number]) => {
+        const m=e.member;
+        if (!m || e.incomplete) return [];
+        const result:string[]=[];
+        const changed=(name:string, before:unknown, after:unknown)=>{
+          if (before!==after) result.push(name+' · '+(before??'—')+' → '+(after??'—'));
+        };
+        changed('Nombre',m.name,e.row.name);
+        changed('Legajo',m.legajo,e.legajo);
+        changed('Modalidad',m.nomina,e.row.nomina);
+        if (m.role!==e.role?.id) changed('Cargo',roles.find(r=>r.id===m.role)?.name,e.role?.name);
+        if (m.parent!==e.parent) changed('Responsable',members.find(x=>x.id===m.parent)?.name,label(e.parent));
+        if (m.manager!==e.manager) changed('Gerencia',members.find(x=>x.id===m.manager)?.name,label(e.manager));
+        if (m.area!==e.role?.areaId) result.push('Cambio de área según el cargo');
+        if (m.incomplete) result.push('Legajo completado');
+        if (m.coaching!==e.coaching) result.push(e.coaching?'Entra en Coaching':'Sale de Coaching');
+        if (m.freelance!==e.freelance) result.push(e.freelance?'Pasa a freelance':'Deja de ser freelance');
+        if (m.ownTeamSales!==e.ownTeamSales) result.push(e.ownTeamSales?'Vende en equipo propio':'Deja de vender en equipo propio');
+        return result;
+      };
       const proposals = review.changes.filter(e => !manual || !e.member).map(e => ({
-        line: e.row.line, action: operation(e), manual: e.manual,
+        line: e.row.line, differences:differences(e), name: e.row.name, action: operation(e), manual: e.manual,
         parent: label(e.parent), manager: label(e.manager), legajo: e.legajo,
         previous: e.member && [e.member.name, e.member.nomina, e.member.legajo, roles.find(r => r.id === e.member.role)?.name,
           members.find(m => m.id === e.member.parent)?.name, members.find(m => m.id === e.member.manager)?.name].filter(Boolean).join(' · '),
@@ -72,7 +112,8 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
         id: m.id, label: [m.name, m.nomina, m.legajo].filter(Boolean).join(' · '),
         blocked: !m.dni || m.linked || !!m.notice,
       }));
-      return { summary, token, options, proposals, absences, categories: [...new Set(roles.map(r => r.name))] };
+      return { summary, token, options, proposals, absences, references:review.references,
+        groups:[...grouped.values()].filter(g=>g.lines.length>1), categories: [...new Set(roles.map(r => r.name))] };
     }
     if (confirmation !== token) throw stale();
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());

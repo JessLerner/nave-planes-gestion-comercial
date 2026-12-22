@@ -5,9 +5,11 @@ import { parseRosterWorkbook } from './parseRosterWorkbook';
 
 type Source = { rows: BatchRow[]; fileHash: string; manual: boolean };
 type Review = {
+  references: import('../../../api/lib/roster-groups').ReferenceGroup[];
+  groups: {text:string;lines:number[]}[];
   summary: BatchSummary; token: string; categories: string[];
   options: {value:string; label:string; manager:boolean}[];
-  proposals: {line:number; action:'hire'|'update'|'reactivate'; previous?:string; manual:boolean;
+  proposals: {line:number; differences:string[]; name:string; action:'hire'|'update'|'reactivate'; previous?:string; manual:boolean;
     parent:string; manager:string; legajo:string|null}[];
   absences: {id:string; label:string; blocked:boolean}[];
 };
@@ -25,6 +27,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   const [busy,setBusy] = useState(false);
   const pending = useRef(false);
   const [message,setMessage] = useState('');
+  const [filter,setFilter] = useState<'pending'|'errors'|'all'>('pending');
   const [selected,setSelected] = useState<number[]>([]);
   const [approved,setApproved] = useState<number[]>([]);
   const [exits,setExits] = useState<Record<string,{date:string; reason:string; approved:boolean}>>({});
@@ -34,7 +37,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
     setApproved([]); setExits({}); setShowExits(false);
   }
   function clear() {
-    resetChoices(); setSelected([]); setSource(undefined); setReview(undefined); setMessage(''); setDirty(false);
+    setFilter('pending'); resetChoices(); setSelected([]); setSource(undefined); setReview(undefined); setMessage(''); setDirty(false);
   }
   function edit(lines:number[], patch:Partial<BatchRow>) {
     if (!source) return;
@@ -55,14 +58,14 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   }
   const exitCount = approvals.length-approved.length;
 
-  async function process(mode:'manual'|'file'|'review'|'confirm', file?:File) {
+  async function process(mode:'manual'|'file'|'review'|'confirm', file?:File, replacement?:Source) {
     if (pending.current) return;
     const confirm = mode==='confirm';
     if (confirm && (!review || dirty || !approvals.length || !window.confirm(
       '¿Aplicar ' + approved.length + ' altas o cambios y ' + exitCount + ' desvinculaciones autorizadas?'))) return;
     pending.current=true; setBusy(true); setMessage('');
     try {
-      let draft=source;
+      let draft=replacement ?? source;
       if (mode==='file' || mode==='manual') {
         clear();
         const bytes=file ? await file.arrayBuffer() : new TextEncoder().encode(crypto.randomUUID());
@@ -84,6 +87,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       if (confirm) {
         clear(); setMessage('Operaciones aprobadas aplicadas.'); onApplied();
       } else {
+        if (replacement) {setSource(replacement);setFilter('pending');}
         setReview(result.data); resetChoices(); setSelected([]); setDirty(mode==='manual');
       }
     } catch (error) {
@@ -104,6 +108,19 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
     </label>;
   }
   const summary=review?.summary;
+  const problems=new Set([...(summary?.errors??[]),...(summary?.incomplete??[])].map(i=>i.line));
+  const pendingRows=new Set(review?.proposals.map(p=>p.line));
+  function members(lines:number[]) {
+    return <details><summary>Ver personas incluidas ({lines.length})</summary>
+      <ul>{source?.rows.filter(row=>lines.includes(row.line)).map(row=>
+        <li key={row.line}>Fila {row.line} · {row.name}</li>)}</ul></details>;
+  }
+  function resolveGroup(group:Review['references'][number]) {
+    if (!source || dirty || pending.current) return;
+    if (approvals.length && !window.confirm('Al corregir se borrarán las aprobaciones anteriores. ¿Continuar?')) return;
+    const rows=source.rows.map(row=>group.lines.includes(row.line)?{...row,[group.field]:group.target}:row);
+    void process('review',undefined,{...source,rows});
+  }
   return <fieldset className="min-w-0 space-y-3 rounded border border-slate-700 p-3 text-sm" disabled={busy}>
     <legend>Legajos · Administración</legend>
     {!source && <div className="flex flex-wrap items-center gap-3">
@@ -123,6 +140,33 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
         <p>{summary.errors.length} errores · {summary.incomplete.length} incompletos</p>
         {summary.errors.filter(e=>!e.line).map(e=><p key={e.message}>{e.message}</p>)}
       </div>}
+      {!source.manual && review && !dirty && <>
+        <p>Primero corregí referencias. Después aprobá los cambios reales y confirmá al pie. Las ausencias quedan activas.</p>
+        {review.references.map(group=><section key={group.field+group.text} className="space-y-2 rounded border border-amber-700 p-3">
+          <h5 className="font-semibold">{group.field==='manager'?'Gerencia':'Supervisión'} · {group.lines.length} personas</h5>
+          <p>En Excel figura «{group.text}». ¿Corresponde a {group.label} para todo el grupo?</p>
+          {members(group.lines)}
+          <button type="button" className={button} onClick={()=>resolveGroup(group)}>Sí, corregir y recalcular ({group.lines.length})</button>
+          <p>Solo modifica la vista previa. Si hay excepciones, corregilas por fila.</p>
+        </section>)}
+        {review.groups.map(group=>{
+          const all=group.lines.every(l=>approved.includes(l));
+          return <section key={group.lines.join('-')} className="space-y-2 rounded border border-indigo-600 p-3">
+            <h5>{group.text}</h5>
+            {members(group.lines)}
+            <button type="button" className={button} onClick={()=>setApproved(all
+              ? approved.filter(l=>!group.lines.includes(l)) : [...new Set([...approved,...group.lines])])}>
+              {all?'Quitar aprobación de':'Aprobar el mismo cambio en'} {group.lines.length} personas
+            </button>
+          </section>;
+        })}
+        <label>Mostrar <select className="rounded bg-slate-900 p-2" value={filter}
+          onChange={e=>setFilter(e.target.value as typeof filter)}>
+          <option value="pending">Cambios y pendientes</option>
+          <option value="errors">Solo filas a corregir ({problems.size})</option>
+          <option value="all">Todas las filas</option>
+        </select></label>
+      </>}
       {!source.manual && <div className="grid gap-2 md:grid-cols-3">
         <p>Corregir {selected.length} filas marcadas. Esta selección no aprueba cambios.</p>
         {selector('supervisor',selected)}{selector('manager',selected)}
@@ -131,18 +175,20 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       <div className="max-h-[56vh] space-y-2 overflow-auto">
         {source.rows.map(row=>{
           const line=row.line;
+          if (!source.manual && !dirty && filter!=='all' && !problems.has(line) &&
+              (filter==='errors'||!pendingRows.has(line))) return null;
           const proposal=review?.proposals.find(p=>p.line===line);
           const issues=dirty||!summary?[]:[...summary.errors,...summary.incomplete].filter(e=>e.line===line);
           return <article key={line} className="rounded border border-slate-700 p-2">
             {!source.manual && <label><input type="checkbox" checked={selected.includes(line)}
               onChange={e=>setSelected(e.target.checked?[...selected,line]:selected.filter(l=>l!==line))}/> Corregir fila {line} · </label>}
-            <strong>{row.name}</strong>
-            {!dirty && proposal && <label className="ml-3"><input type="checkbox" disabled={!!issues.length}
+            <strong>{(!dirty && proposal?.name) || row.name}</strong>
+            {!dirty && proposal && !issues.length && <label className="ml-3"><input type="checkbox" disabled={!!issues.length}
               checked={approved.includes(line)} onChange={e=>setApproved(e.target.checked?[...approved,line]:approved.filter(l=>l!==line))}/>
               Aprobar {labels[proposal.action]}</label>}
             {issues.map(issue=><p className="text-amber-300" key={issue.message}>{issue.message}</p>)}
-            {!dirty && proposal && <>
-              {proposal.previous && <p>Actual · {proposal.previous}</p>}
+            {!dirty && proposal && !issues.length && <>
+              {proposal.differences.map(d=><p className="text-indigo-200" key={d}>{d}</p>)}
               <p>Propuesta · {row.nomina} · {proposal.legajo||'Sin número'} · {row.category} · Responsable {proposal.parent} · Gerencia {proposal.manager} {proposal.manual?'(manual)':''}</p>
             </>}
             <details open={source.manual || undefined}><summary>Revisar y editar datos</summary>

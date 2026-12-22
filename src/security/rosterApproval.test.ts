@@ -110,3 +110,41 @@ test('confirmación sintética limita escrituras y auditoría a aprobados y revi
   assert.ok(!calls.some(c=>c.sql.includes('incorporation_requests')));
   assert.equal(calls.at(-1)?.sql,'commit');
 });
+
+test('DNI y nombre parcial conservan la ficha completa y no proponen cambios por forma',()=>{
+  const original={...member(2),name:'PERSONA FICTICIA UNO'};
+  const plan=planRosterBatch([{...row(2),name:'Uno, Pérsona',dni:'90.000.002'}],[original],roles);
+  assert.equal(plan.summary.unchanged,1);
+  assert.equal(plan.entries[0].row.name,original.name);
+  assert.equal(planRosterBatch([{...row(2),name:'Otro Nombre'}],[original],roles).summary.updates,1);
+});
+test('gerencia corregida por DNI y UUID, códigos antiguos agrupados y excepciones sin reasignar',()=>{
+  const manager={...member(9),name:'Persona Gerente Uno',legajo:'12'};
+  const leader={...row(9),name:manager.name,legajo:'12'};
+  const sub={...member(2),role:'supervisor',parent:'id9',manager:'id9'};
+  const rows=[leader,...[2,3,4].map(i=>row(i,'supervisor','','PERSONA GERENTE NP LEG '+(300+i)))];
+  const plan=planRosterBatch(rows,[manager,sub],roles);
+  assert.equal(plan.summary.unchanged,2);
+  assert.deepEqual(plan.references.map(g=>g.lines),[[3,4]]);
+  assert.equal(plan.references[0].target,'@id9');
+  assert.deepEqual(plan.summary.incomplete.map(i=>i.line),[3,4]);
+  assert.equal(rows[1].manager,'PERSONA GERENTE NP LEG 302');
+  const corrected=rows.map(r=>[3,4].includes(r.line)?{...r,manager:'@id9'}:r);
+  assert.deepEqual(planRosterBatch(corrected,[manager,sub],roles).summary.incomplete,[]);
+  const ambiguous=planRosterBatch(rows,[manager,sub,{...member(8),name:'Persona Gerente Dos'}],roles);
+  assert.equal(ambiguous.references.length,0);
+  assert.equal(ambiguous.summary.incomplete.length,3);
+  const collision=planRosterBatch(rows,[manager,sub,{...member(8),legajo:'302'}],roles);
+  assert.ok(collision.summary.incomplete.some(i=>i.line===2));
+});
+test('mismo cambio de gerencia forma grupo sin mezclar cambios de legajo, ausencias o altas',async()=>{
+  const people=[member(8),member(9),...[2,3,4].map(n=>({...member(n),role:'supervisor',parent:'id8',manager:'id8'}))];
+  const rows=[row(9),...[2,3,4,5].map(n=>row(n,'supervisor','','@id9'))];
+  rows[3].legajo='44';
+  const db={query:async(sql:string)=>({rowCount:1,rows:sql.includes('from public.hr_roles r')?roles:
+    sql.includes('select s.id, s.full_name')?people:[]})} as unknown as Parameters<typeof reviewRosterBatch>[0];
+  const preview=await reviewRosterBatch(db,'owner',rows,'hash');
+  assert.deepEqual(preview.groups?.map(g=>g.lines),[[2,3]]);
+  assert.ok(preview.proposals?.find(p=>p.line===4)?.differences.some(d=>d.includes('Legajo')));
+  assert.equal(preview.absences?.length,1);
+});

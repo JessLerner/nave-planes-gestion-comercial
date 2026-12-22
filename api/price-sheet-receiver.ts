@@ -82,7 +82,11 @@ export async function receivePriceSheet(request: Request, connect: (() => Promis
         if (!Array.isArray(values) || values.some(row => !Array.isArray(row))) return undefined;
         return values;
       })).map(({brand,status}) => ({brand,status}));
-      if (results.some(result => result.status==='error')) message = 'Se conservó la última lista válida de cada marca con error.';
+      if (results.some(result => result.status === 'error')) {
+        await db.query('rollback to savepoint sheet_payload');
+        results = results.map(result => result.status === 'published' ? { ...result, status: 'error' } : result);
+        message = 'Una marca no superó la validación. Se conservaron todas las listas vigentes.';
+      }
     } catch {
       await db.query('rollback to savepoint sheet_payload');
       message = 'No se pudo leer o validar la fuente. Se conservaron las listas vigentes.';

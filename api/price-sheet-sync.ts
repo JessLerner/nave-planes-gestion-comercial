@@ -25,6 +25,7 @@ export async function publishPriceSheet(db: PoolClient, userId: string, sourceId
         [brand])).rows[0];
       if (current?.date > source.effectiveDate) throw new Error('La pestaña corresponde a un período anterior al publicado.');
       if (current?.hash === hash) {
+        await db.query(`insert into public.price_list_import_audit(actor_id,source_id,source_tab,brand,effective_date,previous_version_id,previous_snapshot_hash,new_snapshot_hash,outcome,changed_summary) values($1,$2,$3,$4,$5,$6,$7,$8,'unchanged',$9::jsonb)`,[userId,sourceId,tab.title,brand,source.effectiveDate,current?.id ?? null,current?.hash ?? null,hash,JSON.stringify({reason:'snapshot_identical'})]);
         results.push({brand,status:'unchanged'});
       } else {
         const version = (await db.query<{id:string}>(
@@ -39,6 +40,7 @@ export async function publishPriceSheet(db: PoolClient, userId: string, sourceId
             await db.query('insert into public.price_list_installment_segments(price_list_item_id,installment_from,installment_to,quota_value,sort_order,source_label) values($1,$2,$3,$4,$5,$6)',[saved.id,segment.from,segment.to,segment.quotaValue,order,segment.sourceLabel]);
           }
         }
+        await db.query(`insert into public.price_list_import_audit(actor_id,source_id,source_tab,brand,effective_date,previous_version_id,previous_snapshot_hash,new_version_id,new_snapshot_hash,outcome,changed_summary) values($1,$2,$3,$4,$5,$6,$7,$8,$9,'published',$10::jsonb)`,[userId,sourceId,tab.title,brand,source.effectiveDate,current?.id ?? null,current?.hash ?? null,version.id,hash,JSON.stringify({items:source.items.length})]);
         results.push({brand,status:'published'});
       }
       await db.query('release savepoint sheet_brand');

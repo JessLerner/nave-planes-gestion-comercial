@@ -27,11 +27,11 @@ export default async function handler(request: Request, response: Response) {
   try {
     const profile = (await db.query<Profile>('select role from public.profiles where id=$1',[userId])).rows[0];
     if (!profile) return response.status(403).json({ success: false, message: 'Tu cuenta no tiene perfil operativo.' });
-    const isAdmin = profile.role === 'admin';
-    const canSync = isAdmin && process.env.PRICE_SHEETS_BRIDGE_MODE === 'edge';
-    const canReadFactory = profile.role === 'direccion' || isAdmin;
+    const canManage = profile.role === 'admin' || profile.role === 'direccion';
+    const canSync = canManage && process.env.PRICE_SHEETS_BRIDGE_MODE === 'edge';
+    const canReadFactory = canManage;
     if (request.method === 'POST') {
-      if (!isAdmin) return response.status(403).json({ success:false,message:'Sólo Administración General puede actualizar listas.' });
+      if (!canManage) return response.status(403).json({ success:false,message:'Sólo Dirección o Administración General puede actualizar listas.' });
       if (!canSync) return response.status(503).json({success:false,message:'La actualización de Listas está temporalmente deshabilitada.'});
       const action = (request.body as {action?:unknown} | null)?.action;
       if (action === 'sheet_job_status') {
@@ -46,7 +46,7 @@ export default async function handler(request: Request, response: Response) {
     if (request.method !== 'GET') return response.status(405).json({success:false,message:'Método no permitido.'});
     await db.query('begin isolation level repeatable read read only');
     transaction = true;
-    const versions = await db.query("select id,brand,name,effective_date,version_number from public.price_list_versions where status='published_to_managers' and sheet_snapshot_hash is not null order by effective_date desc,version_number desc,brand");
+    const versions = await db.query("select id,brand,name,effective_date,version_number,status from public.price_list_versions where sheet_snapshot_hash is not null and status in ('published_to_managers','archived') order by effective_date desc,version_number desc,brand");
     const ids = versions.rows.map(row=>row.id);
     const factoryColumns = canReadFactory ? ",factory.cuota_1_value,item.source_details->>'firstHeader' as first_header" : '';
     const factoryJoin = canReadFactory ? 'left join public.price_list_factory_values factory on factory.price_list_item_id=item.id' : '';

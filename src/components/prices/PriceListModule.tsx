@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CarFront, Download, Funnel, RefreshCw, Search, Settings2, Tag } from 'lucide-react';
+import { CarFront, Download, Funnel, RefreshCw, Search, Tag } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { getPriceLists, getPriceSheetJob, syncMonthlyPriceSheet, type PriceListsResponse, type PriceSheetResult, type PriceSheetJob } from '../../services/prices/priceListsApi';
 import { exportPriceListXlsx, printPriceListPdf, priceListRows } from '../../services/prices/priceListExport';
@@ -79,7 +79,7 @@ export const PriceListModule: React.FC = () => {
     } finally { setWorking(false); }
   };
   const versions = (data?.versions ?? []).filter(version => !month || version.effective_date.slice(0, 7) === month);
-  const selected = versions.find(version => version.id === versionId) ?? versions[0];
+  const selected = versions.find(version => version.id === versionId) ?? versions.find(version => version.status === 'published_to_managers') ?? versions[0];
   const options = selected && data ? {
     brand: selected.brand, effectiveDate: selected.effective_date.slice(0,10),
     items: (data.items ?? []).filter(item => item.price_list_version_id === selected.id),
@@ -111,9 +111,6 @@ export const PriceListModule: React.FC = () => {
         {data?.can_sync && <button type="button" disabled={working || jobActive} onClick={() => void update()} className="inline-flex items-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3 py-2 text-sm font-semibold text-cyan-100 hover:bg-cyan-500/25 disabled:opacity-60">
           <RefreshCw className="h-4 w-4" />{working ? 'Actualizando…' : 'Actualizar listas'}
         </button>}
-        <button type="button" onClick={() => setMessage('La modificación de suscripciones queda disponible para el rol autorizado.')} className="inline-flex items-center gap-2 rounded-xl border border-violet-400/40 bg-violet-500/10 px-3 py-2 text-sm font-semibold text-violet-100 hover:bg-violet-500/20">
-          <Settings2 className="h-4 w-4" />Modificar suscripciones
-        </button>
       </div>
     </div>
     <div role="status" className="space-y-1 text-sm">
@@ -131,10 +128,10 @@ export const PriceListModule: React.FC = () => {
     </div>
     {versions.length ? <div className="grid gap-4 rounded-2xl border border-blue-400/30 bg-slate-900/70 p-4 shadow-[0_0_28px_rgba(14,165,233,.08)] lg:grid-cols-[1.5fr_1fr_1fr_1fr]">
       <div>
-        <div className="mb-2 text-xs font-bold uppercase tracking-[.18em] text-cyan-300">Lista publicada</div>
+        <div className="mb-2 text-xs font-bold uppercase tracking-[.18em] text-cyan-300">Lista publicada o histórica</div>
         <select value={selected?.id} onChange={event => setVersionId(event.target.value)} className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 font-semibold text-white outline-none focus:border-cyan-400">
           {versions.map(version => <option value={version.id} key={version.id}>
-            {version.brand} · {version.effective_date.slice(0,10)} · v{version.version_number}
+            {version.brand} · {version.effective_date.slice(0,10)} · v{version.version_number} · {version.status === 'archived' ? 'Histórica' : 'Vigente'}
           </option>)}
         </select>
         <div className="mt-3 flex gap-2">
@@ -162,7 +159,7 @@ export const PriceListModule: React.FC = () => {
       </div>
       <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 p-3">
         <div className="text-xs uppercase tracking-wider text-emerald-300">Estado de la lista</div>
-        <div className="mt-3 text-xl font-bold text-emerald-300">Publicada</div>
+        <div className="mt-3 text-xl font-bold text-emerald-300">{selected?.status === 'archived' ? 'Histórica' : 'Publicada'}</div>
         <div className="mt-1 text-xs text-slate-400">{selected?.effective_date.slice(0,10)} · versión {selected?.version_number}</div>
         <div className="mt-3 h-1 rounded bg-gradient-to-r from-emerald-400 via-cyan-400 to-blue-500" />
       </div>

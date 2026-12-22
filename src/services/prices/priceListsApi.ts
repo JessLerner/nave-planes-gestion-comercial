@@ -6,6 +6,7 @@ export type PriceListVersion = {
   name: string;
   effective_date: string;
   version_number?: number;
+  status?: 'published_to_managers' | 'archived';
 };
 
 export type PriceListItemView = {

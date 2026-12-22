@@ -52,7 +52,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
 
   // Advance request form state
   const [showRequestModal, setShowRequestModal] = useState(false);
-  const [targetSellerId, setTargetSellerId] = useState(sellers[0]?.id || 'seller-1');
+  const [targetSellerId, setTargetSellerId] = useState('');
   const [requestAmount, setRequestAmount] = useState<number>(200000);
   const [requestReason, setRequestReason] = useState('');
   const [requestFeedback, setRequestFeedback] = useState<{ success: boolean; msg: string } | null>(null);
@@ -74,7 +74,10 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
     : candidates;
 
   // Selected seller details for live validation check
-  const selectedSeller = sellers.find(s => s.id === targetSellerId);
+  const selectedSeller = visibleSellers.find(s => s.id === targetSellerId && s.active);
+  useEffect(() => {
+    if (targetSellerId && !selectedSeller) setTargetSellerId('');
+  }, [targetSellerId, selectedSeller]);
   const selectedSellerSales = selectedSeller ? (salesBySeller[selectedSeller.id] || 0) : 0;
 
   // Live validation preview
@@ -89,6 +92,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
 
   const handleAdvanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedSeller) return;
     const res = await requestAdvance(targetSellerId, requestAmount, requestReason);
     setRequestFeedback({
       success: res.success,
@@ -465,6 +469,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
                   onChange={e => setTargetSellerId(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-200"
                 >
+                  <option value="">Seleccioná un vendedor activo</option>
                   {visibleSellers.filter(s => s.active).map(s => {
                     const salesCount = salesBySeller[s.id] || 0;
                     return (

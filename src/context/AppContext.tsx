@@ -131,7 +131,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: User; accessToken: string; sessionExpiresAt: number | undefined }> = ({ children, initialUser, accessToken, sessionExpiresAt }) => {
-  const [users] = useState<User[]>([initialUser]);
+  const users = useMemo(() => [initialUser], [initialUser]);
   const [currentUser, setCurrentUser] = useState<User>(initialUser);
 
   // Database Connectors
@@ -140,6 +140,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   const [syncingConnectorId, setSyncingConnectorId] = useState<string | null>(null);
 
   // Real Database entities - Start empty or load from backend
+  useEffect(() => setCurrentUser(initialUser), [initialUser]);
+  const [rosterRevision, setRosterRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRosterRevision(value => value + 1);
+    window.addEventListener('naveplan:roster-updated', refresh);
+    return () => window.removeEventListener('naveplan:roster-updated', refresh);
+  }, []);
   const [teams, setTeams] = useState<Team[]>(EMPTY_TEAMS);
   const [sellers, setSellers] = useState<Seller[]>(EMPTY_SELLERS);
   const [operations, setOperations] = useState<SalesOperation[]>(EMPTY_OPERATIONS);
@@ -163,7 +170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     }
     return { rows: data.scoring_rows as ScoringSourceRow[], choices: data.scoring_choices, stale: data.scoring_status === 'stale',
       refreshedAt: typeof data.scoring_refreshed_at === 'string' ? data.scoring_refreshed_at : undefined };
-  }, [accessToken, sessionExpiresAt]);
+  }, [accessToken, sessionExpiresAt, rosterRevision]);
   const linkScoring = async (key:string, revision:number, target:string|null) => {
     if (!sessionExpiresAt || Date.now() >= sessionExpiresAt*1000) throw new Error('Sesión vencida');
     const response = await fetch('/api/operational-data?view=scoring', {
@@ -198,14 +205,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     };
   }, [accessToken]);
 
-  // Load from backend on start.
+  // Reuse the authenticated initial snapshot on roster changes. Cancel obsolete reads.
   useEffect(() => {
-    fetch('/api/operational-data', { headers: { Authorization: `Bearer ${accessToken}` } })
+    const controller = new AbortController();
+    fetch('/api/operational-data', { signal: controller.signal, cache: 'no-store', headers: { Authorization: `Bearer ${accessToken}` } })
       .then(res => res.json())
       .then(res => {
+        if (controller.signal.aborted) return;
         if (res.success && res.data) {
           const d = res.data;
           if (d.teams) {
+            setSelectedTeamId(current => current === 'all' || d.teams.some((t: Team) => t.id === current) ? current : 'all');
             setTeams(d.teams.map((team: any) => ({
               ...team,
               supervisor_id: team.supervisor_staff_id || '',
@@ -245,36 +255,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
           setLastSyncTime(new Date().toLocaleString('es-AR'));
         }
       })
-      .catch(() => console.log('La conexión operativa todavía no está disponible.'));
-  }, [accessToken]);
-
-  // Legajos is the master roster. A committed roster edit emits this event so
-  // every operational screen refreshes its derived view immediately instead
-  // of retaining the teams/sellers captured at application start.
-  useEffect(() => {
-    const refreshRosterProjection = () => {
-      fetch('/api/operational-data', { headers: { Authorization: `Bearer ${accessToken}` } })
-        .then(res => res.json())
-        .then(res => {
-          if (!res.success || !res.data) return;
-          const d = res.data;
-          const nextTeams = (d.teams || []).map((team: any) => ({
-            ...team,
-            supervisor_id: team.supervisor_staff_id || '',
-            supervisor_name: team.supervisor_name || 'Sin asignar',
-            manager_name: team.manager_name || 'Sin asignar',
-            color: '#2563eb',
-          }));
-          setTeams(nextTeams);
-          setSelectedTeamId(current => current === 'all' || nextTeams.some((team: Team) => team.id === current) ? current : 'all');
-          if (d.sellers) setSellers(d.sellers.map((seller: any) => ({ ...seller, name: seller.full_name, phone: '', email: '', dni: '' })));
-          if (d.operations) setOperations(d.operations.map((operation: any) => ({ ...operation, date: operation.operation_date, client_name: 'Cliente protegido', client_dni: '', client_phone: '' })));
-        })
-        .catch(() => undefined);
-    };
-    window.addEventListener('naveplan:roster-updated', refreshRosterProjection);
-    return () => window.removeEventListener('naveplan:roster-updated', refreshRosterProjection);
-  }, [accessToken]);
+      .catch(() => { if (!controller.signal.aborted) console.warn('No se pudo actualizar la estructura operativa.'); });
+    return () => controller.abort();
+  }, [accessToken, rosterRevision]);
 
   // Save to backend helper
   const syncToBackend = (partialData: any) => {

@@ -1,3 +1,4 @@
+import { protectWrite } from './directorySync';
 import { useEffect, useRef, useState } from 'react';
 import { Layers, X } from 'lucide-react';
 
@@ -9,12 +10,13 @@ type Review = {
 type Props = {
   ids: string[]; token: string; canTerminate: boolean;
   supervisors: { id: string; full_name: string; app_role_mapping?: string | null }[];
+  stage: (rows: Review['rows'], destination?:string) => (ok:boolean) => void;
   clear: () => void; close: () => void; applied: (message: string) => void;
 };
 const field = 'min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
 const primary = 'rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50';
 
-export function BulkStaffActions({ ids, token, canTerminate, supervisors, clear, close, applied }: Props) {
+export function BulkStaffActions({ ids, token, canTerminate, supervisors, stage, clear, close, applied }: Props) {
   const [action, setAction] = useState<'transfer' | 'terminate'>('transfer');
   const [destination, setDestination] = useState('');
   const [date, setDate] = useState('');
@@ -42,14 +44,22 @@ export function BulkStaffActions({ ids, token, canTerminate, supervisors, clear,
   async function send(apply: boolean) {
     if (!ready || busy || (apply && (!review || (terminate && !confirmed)))) return;
     const revision = ++request.current;
+    let finish: ((ok:boolean) => void) | undefined;
     setBusy(true); setError('');
     try {
-      const response = await fetch('/api/resource-update', {
+      const submit = () => fetch('/api/resource-update', {
         method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ bulk: { ids, action, destination, reason, date,
           step: apply ? 'apply' : 'preview', token: review?.token, confirmTermination: confirmed } }),
       });
+      if (apply && review) {
+        finish = stage(review.rows.filter(row => row.changes), terminate ? undefined : destination);
+        dialog.current?.close();
+      }
+      const response = await (apply ? protectWrite(submit) : submit());
       const result = await response.json();
+      finish?.(response.ok && result.success);
+      finish = undefined;
       if (request.current !== revision) return;
       if (!response.ok || !result.success) {
         back(); setError(result.message || 'Actualizá la selección y volvé a revisar.'); return;
@@ -58,6 +68,7 @@ export function BulkStaffActions({ ids, token, canTerminate, supervisors, clear,
       back();
       applied(terminate ? 'Bajas registradas: ' + result.count : 'Cambios de responsable registrados: ' + result.count);
     } catch {
+      finish?.(false);
       if (request.current === revision) {
         back(); setError('No se pudo verificar el resultado. Actualizá Legajos antes de volver a intentar.');
       }

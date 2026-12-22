@@ -50,7 +50,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [configurationError, setConfigurationError] = useState<string | null>(null);
   const [mustSetPassword, setMustSetPassword] = useState(isPasswordSetupLink);
 
+  const profileRead = React.useRef(0);
+  useEffect(() => {
+    if (!session) return;
+    // Invalidate other open tabs without sending identities, tokens or roster fields.
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('naveplan:roster') : null;
+    const remote = new Event('naveplan:roster-updated');
+    if (channel) channel.onmessage = () => {
+      window.dispatchEvent(remote);
+      window.dispatchEvent(new Event('naveplan:directory-invalidated'));
+    };
+    const refresh = (event:Event) => {
+      if (event !== remote) channel?.postMessage('refresh');
+      void hydrateProfile(session);
+    };
+    window.addEventListener('naveplan:roster-updated', refresh);
+    return () => { channel?.close(); window.removeEventListener('naveplan:roster-updated', refresh); };
+  }, [session]);
+
   const hydrateProfile = async (activeSession: Session | null) => {
+    const revision = ++profileRead.current;
     if (!activeSession) {
       setUser(null);
       setLoading(false);
@@ -62,6 +81,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: { Authorization: `Bearer ${activeSession.access_token}` },
       });
       const payload = await response.json();
+      if (revision !== profileRead.current) return;
       if (!response.ok || !payload.success || !payload.profile) {
         setUser(null);
         setConfigurationError(payload.message || 'Tu cuenta todavía no tiene un perfil operativo asignado.');
@@ -70,10 +90,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setConfigurationError(null);
       setUser(toUser(payload.profile, activeSession.user.email || ''));
     } catch {
+      if (revision !== profileRead.current) return;
       setUser(null);
       setConfigurationError('No se pudo validar el perfil de acceso. Intentá nuevamente.');
     } finally {
-      setLoading(false);
+      if (revision === profileRead.current) setLoading(false);
     }
   };
 
@@ -101,6 +122,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Initial authentication is already blocking; subsequent refreshes
       // must update the profile without replacing the mounted application.
       if (!nextSession) {
+        profileRead.current++;
         setUser(null);
         setLoading(false);
         return;

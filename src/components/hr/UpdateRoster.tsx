@@ -1,3 +1,4 @@
+import { protectWrite } from './directorySync';
 import { retainedDecisions, validBatch } from './rosterSave';
 import React, { useRef, useState } from 'react';
 import type { BatchRow, BatchSummary } from '../../../api/lib/roster-batch-plan';
@@ -14,19 +15,20 @@ type Review = {
     parent:string; manager:string; legajo:string|null}[];
   absences: {id:string; label:string; blocked:boolean}[];
 };
-type Props = { accessToken:string; allowBatch:boolean; onApplied:()=>void };
+type Props = { accessToken:string; allowBatch:boolean; beginImport:(label:string, hires:number)=>(ok:boolean)=>void; onApplied:()=>void };
 const labels = {hire:'Alta', update:'Modificación', reactivate:'Reactivación'};
 const fields = {name:'Nombre y apellido', dni:'DNI', nomina:'Modalidad', legajo:'N.º de legajo', category:'Cargo', status:'Estado'};
 const control = 'w-full rounded border border-slate-600 bg-slate-900 p-2 text-white';
 const button = 'rounded bg-indigo-600 px-3 py-2 text-white disabled:bg-slate-700';
 const blank: BatchRow = {line:2, name:'', dni:'', nomina:'', legajo:'', category:'', supervisor:'', manager:'', status:'ACTIVO', coaching:false};
 
-export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
+export function UpdateRoster({ accessToken, allowBatch, beginImport, onApplied }:Props) {
   const [source,setSource] = useState<Source>();
   const [review,setReview] = useState<Review>();
   const [dirty,setDirty] = useState(false);
   const [busy,setBusy] = useState(false);
   const pending = useRef(false);
+  const [syncLabel,setSyncLabel] = useState('');
   const [message,setMessage] = useState('');
   const [filter,setFilter] = useState<'individual'|'pending'|'errors'|'all'>('individual');
   const [selected,setSelected] = useState<number[]>([]);
@@ -107,8 +109,17 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
         : '¿Guardar únicamente la selección de '+approved.length+' altas o cambios y '+exitCount+' desvinculaciones autorizadas?';
       if (!window.confirm(notice)) return;
       sending=true;
-      const saved=await send(current.token,decisions);
-      sending=false;
+      const hires = decisions.filter(d => d.action === 'hire').length;
+      setSyncLabel('Sincronizando ' + decisions.length + ' cambios · ' + hires + ' altas pendientes'
+        + (draft.manual ? ' · ' + draft.rows[0].name : ''));
+      const token=current.token;
+      const finish = beginImport(draft.manual ? draft.rows[0].name : 'Actualización de nómina', hires);
+      const saved = await protectWrite(()=>send(token,decisions)).then(value => {
+        finish(true);
+        return value;
+      }, error => { finish(false); throw error; });
+      sending=false; setSyncLabel('');
+      onApplied();
       const receipt='Guardado confirmado. '+saved.saved+' altas o cambios y '+saved.terminated+' bajas.';
       resetChoices(); setSelected([]);
       if (draft.manual) clear();
@@ -119,16 +130,14 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
           setReview(remaining); setFilter('individual'); setDirty(false);
         } catch {
           setMessage(receipt+' Revalidá para ver los pendientes.');
-          onApplied();
           return;
         }
       }
       setMessage(receipt);
-      onApplied();
     } catch (error) {
       setDirty(true);
       setMessage((sending?'Guardado sin confirmar. ':'')+(error instanceof Error ? error.message : 'Volvé a revisar.'));
-    } finally {pending.current=false; setBusy(false);}
+    } finally {setSyncLabel('');pending.current=false; setBusy(false);}
   }
 
   function selector(field:'manager'|'supervisor',lines:number[],value='') {
@@ -169,7 +178,7 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       {allowBatch && <label>Actualizar nómina sin bajas · Excel completo <input type="file" accept=".xlsx,.xls"
         onChange={e=>{const file=e.target.files?.[0]; if(file) void process('file',file);}} /></label>}
     </div>}
-    {busy && <p role="status">Procesando…</p>}
+    {busy && <p role="status">{syncLabel || 'Procesando…'}</p>}
     {message && <p role="alert">{message}</p>}
     {source && <>
       <button type="button" className="underline" onClick={clear}>Cerrar y descartar vista previa</button>

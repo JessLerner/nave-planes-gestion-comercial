@@ -18,18 +18,22 @@ test('Scoring: el servidor limita las filas por VENDEDOR y resuelve motivos sól
   t.mock.method(Pool.prototype, 'query', async (sql: string, args: unknown[]) => {
     if (sql.includes('from public.profiles ')) return { rows: [{ id: 'actor', role, staff_member_id: 'legajo' }] };
     assert.doesNotMatch(sql, /sales_operations/);
+    if (role === 'direccion') {
+      assert.match(sql, /where \$3 in \('admin','direccion'\)/);
+      assert.doesNotMatch(sql, /insert into|select target,name from choices/);
+    }
     if (sql.includes('select target,name from choices')) return { rows: [{target:'vendedor:fixture',name:'Prueba'}] };
     assert.deepEqual(args.slice(1), ['actor',role,'legajo']);
     const refs = JSON.parse(String(args[0])) as {key:string;vendor:string}[];
     assert.deepEqual(refs.map(r=>r.vendor), ['Equipo Uno', 'Equipo Dos', 'Externo Tres','Solo']);
     assert.doesNotMatch(String(args[0]), /misma-sx|NAVE.PLAN|RL-001/);
-    return { rows: refs.slice(0,role==='admin'?4:role==='supervisor'?1:2).map(({key},i)=>({
+    return { rows: refs.slice(0,role==='admin'||role==='direccion'?4:role==='supervisor'?1:2).map(({key},i)=>({
       key,manual:false,revision:0,target:i===3?null:'vendedor:fixture',
     })) };
   });
   t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 'actor' }));
   for (const [profile, ids] of [['supervisor', ['0']], ['gerente', ['0','1']], ['rrhh', []],
-    ['admin', ['0','1','2','3','4']]] as const) {
+    ['admin', ['0','1','2','3','4']], ['direccion', ['0','1','2','3','4']]] as const) {
     role = profile;
     const response = await worker.fetch(new Request('https://test.invalid/api/operational-data?view=scoring',
       { headers: { authorization: 'Bearer fixture' } }), {
@@ -46,7 +50,20 @@ test('Scoring: el servidor limita las filas por VENDEDOR y resuelve motivos sól
     assert.equal(response.status, 200);
     const body = await response.json() as { data: { scoring_rows: { id: string }[] } };
     assert.deepEqual(body.data.scoring_rows.map(row => row.id), ids);
-    if (profile !== 'admin') assert.doesNotMatch(JSON.stringify(body), /exclusivo|Externo Tres|assignment|scoring_choices/);
+    if (profile === 'direccion') {
+      assert.doesNotMatch(JSON.stringify(body), /assignment|scoring_choices|vendedor:fixture|revision/);
+      assert.deepEqual(body.data.scoring_rows, data.map((row,i)=>({
+        ...row, ...(i===4 ? {unlinked:true} : {}),
+        rejections: { 'MOTIVO RECHAZO 1': [{code:i<2?'RL-001':'RL-002',description:i<2?'visible':'exclusivo'}] },
+      })));
+      const denied = await worker.fetch(new Request('https://test.invalid/api/operational-data?view=scoring',
+        {method:'POST',headers:{authorization:'Bearer fixture','content-type':'application/json'},
+          body:JSON.stringify({key:'a'.repeat(64),revision:0,target:null})}), {
+        ASSETS:{fetch:async()=>new Response(null,{status:404})},
+        DATABASE_URL:'postgres://mock.invalid/test',SUPABASE_URL:'https://auth.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture',
+      });
+      assert.equal(denied.status,403);
+    } else if (profile !== 'admin') assert.doesNotMatch(JSON.stringify(body), /exclusivo|Externo Tres|assignment|scoring_choices/);
     else assert.match(JSON.stringify(body.data.scoring_rows[4]), /assignment/);
   }
 });
@@ -74,6 +91,11 @@ test('Scoring: sólo admin puede vincular una referencia vigente, nunca elegir u
   assert.equal(parseLink({...link,target:'admin:00000000-0000-4000-8000-000000000001'}),undefined);
   assert.equal((await scoringScope(pool,rows,{...actor,role:'supervisor'},link)).saved,false);
   assert.equal((await scoringScope(pool,[{...rows[0],subscription_number:'002'}],actor,link)).saved,false);
+  const direction = {...actor,role:'direccion'};
+  assert.equal((await scoringScope(pool,rows,direction,link)).saved,false);
+  assert.equal((await scoringScope(pool,rows,direction,{...link,target:null})).saved,false);
+  const anonymous = [{...rows[0],details:{VENDEDOR:''}}];
+  assert.deepEqual((await scoringScope(pool,anonymous,direction)).rows,anonymous);
   assert.equal(writes,0);
   assert.equal((await scoringScope(pool,rows,actor,link)).saved,true);
   assert.equal((await scoringScope(pool,rows,actor,link)).saved,false);

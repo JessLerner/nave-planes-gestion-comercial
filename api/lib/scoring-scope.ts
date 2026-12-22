@@ -84,6 +84,7 @@ export function parseLink(body: unknown): Link | undefined {
 
 export async function scoringScope(db: Pool, rows: ScoringSourceRow[], actor: Actor, link?: Link) {
   const admin = actor.role === 'admin';
+  const globalRead = admin || actor.role === 'direccion';
   const refs = rows.map(reference);
   const unique = new Map(refs.filter(r=>r.vendor && r.vendor.length<=250 && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.period || ''))
     .map(r=>[r.key,r]));
@@ -104,12 +105,19 @@ export async function scoringScope(db: Pool, rows: ScoringSourceRow[], actor: Ac
       on conflict do nothing`, [...args,link.key,link.revision,ref.vendor,ref.period+'-01',link.target]);
     return { saved: saved.rowCount === 1 };
   }
-  if (!unique.size) return { rows: admin ? rows : [] };
+  if (!unique.size) return { rows: globalRead ? rows : [] };
   const result = await db.query<Match>(scopeSql + `
     select key,revision,manual,target,name from resolved cross join actor a
-    where $3='admin' or ($3='supervisor' and sup=a.id) or ($3='gerente' and mgr=a.id)`,args);
-  if (admin && result.rows.length !== unique.size) throw new Error('Scoring: alcance de administración no disponible');
+    where $3 in ('admin','direccion') or ($3='supervisor' and sup=a.id) or ($3='gerente' and mgr=a.id)`,args);
+  if (globalRead && result.rows.length !== unique.size) throw new Error('Scoring: alcance global no disponible');
   const visible = new Map(result.rows.map(m=>[m.key,m]));
+  if (actor.role === 'direccion') {
+    // Sólo el indicador del filtro. No enviar destinos, claves ni revisiones de vínculos.
+    return { rows: rows.map((row,i) => {
+      const match = visible.get(refs[i].key);
+      return match && !match.target && !match.manual ? { ...row, unlinked: true } : row;
+    }) };
+  }
   if (!admin) return { rows: rows.filter((_,i)=>visible.has(refs[i].key)) };
   const pending = result.rows.some(m=>!m.target && !m.manual);
   const choices = pending ? (await db.query<{target:string;name:string}>(targets +

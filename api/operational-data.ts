@@ -65,7 +65,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
     // Stable NOW() keeps authorization-dependent reads out of Hyperdrive's query cache.
     scopedTeamFilter.sql = '(' + scopedTeamFilter.sql + ') and now() is not null';
     if (scoringView) {
-      if (!['admin','supervisor','gerente'].includes(profile.role) || (writing && profile.role !== 'admin')) {
+      if (!['admin','direccion','supervisor','gerente'].includes(profile.role) || (writing && profile.role !== 'admin')) {
         return res.status(403).json({ success: false });
       }
       const link = writing ? parseLink(req.body) : undefined;

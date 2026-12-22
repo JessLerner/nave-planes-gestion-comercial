@@ -126,12 +126,14 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const scoringSourceRows = currentScoring?.rows ?? [];
   const canLink = currentUser.role === 'admin';
-  const pendingCount = scoringSourceRows.filter(row => row.assignment && !row.assignment.manual).length;
+  const canFilterPending = canLink || currentUser.role === 'direccion';
+  const isPending = (row: ScoringSourceRow) => row.unlinked || (row.assignment && !row.assignment.manual);
+  const pendingCount = scoringSourceRows.filter(isPending).length;
   const [order, setOrder] = useState('recent');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const visibleScoringRows = scoringList(scoringSourceRows.filter(row => {
-    if (canLink && pendingOnly && (!row.assignment || row.assignment.manual)) return false;
+    if (canFilterPending && pendingOnly && !isPending(row)) return false;
     if (stateFilter && scoringStateGroup(row.observed_category) !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
@@ -375,7 +377,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           </>}
         </div>
         {view === 'scoring' && <>
-          {canLink && (pendingCount > 0 || pendingOnly) && (
+          {canFilterPending && (pendingCount > 0 || pendingOnly) && (
             <button type="button" aria-pressed={pendingOnly} onClick={()=>setPendingOnly(!pendingOnly)}
               className="rounded border border-amber-600/50 px-2 py-1 text-amber-300 aria-pressed:bg-amber-900/50">
               {pendingOnly ? 'Ver todos' : 'Sin vincular · '+pendingCount}

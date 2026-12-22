@@ -1,3 +1,4 @@
+import { retainedDecisions, validBatch } from '../components/hr/rosterSave';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planRosterBatch, type BatchMember, type BatchRow } from '../../api/lib/roster-batch-plan';
@@ -162,4 +163,37 @@ test('renumeraciones por modalidad mantienen el número por DNI y excluyen difer
   const selected=apply(rows,people,view.groups![0].lines.map(line=>({line,action:'update'})));
   assert.deepEqual(selected.changes.map(e=>[e.key,e.legajo]),[['id2','102'],['id3','103']]);
   assert.deepEqual(selected.departures,[]);
+});
+
+test('guardar todos los válidos confirma una vez, incluye ingresos y reingresos y deja pendientes y bajas afuera',async()=>{
+  const members=[member(9),{...member(4),active:false},member(5),{...member(6),linked:true,active:false}];
+  const rows=[row(2),row(3,'supervisor','','#2'),row(4),{...row(5),legajo:'105'},row(6),
+    {...row(7),dni:'?'},row(8,'supervisor','','#7'),row(10,'vendedor','#8')];
+  const calls:{sql:string;args:unknown[]}[]=[];
+  const db={query:async(sql:string,args:unknown[]=[])=>{
+    calls.push({sql:sql.trim(),args});
+    return {rowCount:1,rows:sql.includes('from public.hr_roles r')?roles:
+      sql.includes('select s.id, s.full_name')?members:sql.includes('select md5')?[{value:'same'}]:[]};
+  }} as unknown as Parameters<typeof reviewRosterBatch>[0];
+  const preview=await reviewRosterBatch(db,'owner',rows,'hash');
+  const batch=validBatch(preview.proposals!);
+  assert.equal(batch.label,'2 altas, 1 modificación y 1 reactivación');
+  assert.equal(batch.pending,4);
+  assert.deepEqual(batch.decisions.map(x=>x.line),[2,3,4,5]);
+  assert.equal(preview.absences?.length,1);
+  const saved=await reviewRosterBatch(db,'owner',rows,'hash',preview.token,batch.decisions);
+  assert.equal(saved.saved,4);
+  assert.equal(saved.terminated,0);
+  assert.equal(calls.filter(c=>c.sql==='commit').length,1);
+  assert.ok(!calls.some(c=>c.sql.includes('set active=false')));
+  const audit=calls.find(c=>c.sql.startsWith('insert into public.hr_import_runs'))!;
+  assert.deepEqual(JSON.parse(String(audit.args[2])).applied.map((a:{line:number})=>a.line),[2,3,4,5]);
+});
+test('revalidar conserva decisiones independientes y retira las de una jerarquía editada',async()=>{
+  const db={query:async(sql:string)=>({rowCount:1,rows:sql.includes('from public.hr_roles r')?roles:[]})} as unknown as Parameters<typeof reviewRosterBatch>[0];
+  const rows=[row(2),row(3,'supervisor','','#2'),row(4)];
+  const before=await reviewRosterBatch(db,'owner',rows,'hash');
+  const after=await reviewRosterBatch(db,'owner',[{...rows[0],legajo:'123'},...rows.slice(1)],'hash');
+  assert.deepEqual(retainedDecisions(before.proposals!,after.proposals!,[2,3,4]),[4]);
+  await assert.rejects(reviewRosterBatch(db,'owner',rows,'hash',before.token,[hire(3)]),/fila 2/);
 });

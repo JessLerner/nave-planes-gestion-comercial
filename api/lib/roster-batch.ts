@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { deactivateStaff } from './deactivate-staff';
-import { approvedPlan, operation } from './roster-approval';
+import { approvedPlan, blockedRows, operation } from './roster-approval';
 import { digest } from './read-roster-preview';
 import { ReviewError } from './confirm-roster';
 import { planRosterBatch, type BatchMember, type BatchRow } from './roster-batch-plan';
@@ -50,6 +50,7 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
     }
     const token = digest([actor, manual, fileHash, rows, members, roles, summary]);
     if (!confirmation) {
+      const blocked = blockedRows(review,members);
       const options = members.flatMap(m => {
         const role = roles.find(r => r.id === m.role);
         return m.active && !m.incomplete && role && !role.seller ? [{
@@ -65,7 +66,7 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       const grouped = new Map<string,{ text:string; lines:number[] }>();
       for (const entry of review.changes) {
         const m=entry.member;
-        if (!m?.active || entry.incomplete || m.incomplete || m.name!==entry.row.name ||
+        if (blocked.has(entry.row.line) || !m?.active || entry.incomplete || m.incomplete || m.name!==entry.row.name ||
             m.ownTeamSales!==entry.ownTeamSales || m.freelance!==entry.freelance ||
             m.area!==entry.role?.areaId || m.role!==entry.role?.id || m.manual!==entry.manual ||
             summary.errors.some(err=>!err.line || err.line===entry.row.line)) continue;
@@ -118,8 +119,23 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
         if (m.ownTeamSales!==e.ownTeamSales) result.push(e.ownTeamSales?'Vende en equipo propio':'Deja de vender en equipo propio');
         return result;
       };
+      const byId = new Map(review.entries.map(e=>[e.key,e]));
+      const saved = new Map(members.map(m=>[m.id,m]));
+      function approvalKey(entry:typeof review.entries[number]) {
+        const chain = new Map<string,unknown>();
+        const queue = [entry.key];
+        while(queue.length) {
+          const key = queue.pop()!;
+          if(chain.has(key)) continue;
+          const node = byId.get(key) ?? saved.get(key);
+          chain.set(key,node);
+          if(node?.parent) queue.push(node.parent);
+          if(node?.manager) queue.push(node.manager);
+        }
+        return digest([actor,manual,fileHash,[...chain]]);
+      }
       const proposals = review.changes.filter(e => !manual || !e.member).map(e => ({
-        line: e.row.line, differences:differences(e), name: e.row.name, action: operation(e), manual: e.manual,
+        line: e.row.line, blocked:blocked.get(e.row.line), approvalKey:approvalKey(e), differences:differences(e), name: e.row.name, action: operation(e), manual: e.manual,
         parent: label(e.parent), manager: label(e.manager), legajo: e.legajo,
         previous: e.member && [e.member.name, e.member.nomina, e.member.legajo, roles.find(r => r.id === e.member.role)?.name,
           members.find(m => m.id === e.member.parent)?.name, members.find(m => m.id === e.member.manager)?.name].filter(Boolean).join(' · '),
@@ -224,7 +240,7 @@ export async function reviewRosterBatch(db: Pick<PoolClient, 'query'>, actor: st
       departures: plan.departures.map(({ id, date }) => ({ id, date })),
     }), actor]);
     await db.query('commit');
-    return { summary, token };
+    return { summary, token, saved:plan.changes.length, terminated:plan.departures.length };
   } catch (error) {
     if (confirmation) await db.query('rollback');
     if (['40001', '40P01', '55P03', '23505'].includes((error as { code?: string }).code ?? '')) throw stale();

@@ -1,3 +1,4 @@
+import { retainedDecisions, validBatch } from './rosterSave';
 import React, { useRef, useState } from 'react';
 import type { BatchRow, BatchSummary } from '../../../api/lib/roster-batch-plan';
 import type { Approval } from '../../../api/lib/roster-approval';
@@ -9,7 +10,7 @@ type Review = {
   groups: {text:string;lines:number[]}[];
   summary: BatchSummary; token: string; categories: string[];
   options: {value:string; label:string; manager:boolean}[];
-  proposals: {line:number; differences:string[]; name:string; action:'hire'|'update'|'reactivate'; previous?:string; manual:boolean;
+  proposals: {line:number; blocked?:string; approvalKey:string; differences:string[]; name:string; action:'hire'|'update'|'reactivate'; previous?:string; manual:boolean;
     parent:string; manager:string; legajo:string|null}[];
   absences: {id:string; label:string; blocked:boolean}[];
 };
@@ -49,7 +50,8 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
       }
       return next;
     })});
-    setDirty(true); resetChoices(); setMessage('');
+    setApproved(old=>old.filter(line=>!lines.includes(line)));
+    setExits({}); setShowExits(false); setDirty(true); setMessage('');
   }
   const approvals: Approval[] = (review?.proposals ?? []).filter(p=>approved.includes(p.line))
     .map(({line,action})=>({line,action}));
@@ -58,12 +60,12 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   }
   const exitCount = approvals.length-approved.length;
 
-  async function process(mode:'manual'|'file'|'review'|'confirm', file?:File, replacement?:Source) {
+  async function process(mode:'manual'|'file'|'review'|'confirm'|'all', file?:File, replacement?:Source) {
     if (pending.current) return;
-    const confirm = mode==='confirm';
-    if (confirm && (!review || dirty || !approvals.length || !window.confirm(
-      '¿Aplicar ' + approved.length + ' altas o cambios y ' + exitCount + ' desvinculaciones autorizadas?'))) return;
+    const all=mode==='all';
+    if (mode==='confirm' && (!review || dirty || !approvals.length)) return;
     pending.current=true; setBusy(true); setMessage('');
+    let sending=false;
     try {
       let draft=replacement ?? source;
       if (mode==='file' || mode==='manual') {
@@ -77,21 +79,55 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
         setSource(draft);
       }
       if (!draft) return;
-      const response=await fetch('/api/hr-import',{
-        method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},
-        body:JSON.stringify(confirm ? {...draft,action:'batch-confirm',choice:review!.token,approvals}
-          : {...draft,action:'batch-preview'}),
-      });
-      const result=await response.json();
-      if (!response.ok || !result.success) throw new Error(result.message || 'No se pudo procesar la nómina.');
-      if (confirm) {
-        clear(); setMessage('Operaciones aprobadas aplicadas.'); onApplied();
-      } else {
+      const send=async (choice?:string, decisions?:Approval[])=>{
+        const response=await fetch('/api/hr-import',{
+          method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},
+          body:JSON.stringify(choice ? {...draft,action:'batch-confirm',choice,approvals:decisions}
+            : {...draft,action:'batch-preview'}),
+        });
+        const result=await response.json();
+        if (!response.ok || !result.success) throw new Error(result.message || 'No se pudo procesar la nómina.');
+        return result.data;
+      };
+      let current=review;
+      if (!current || dirty || (mode!=='confirm' && !all)) {
+        const next:Review=await send();
         if (replacement) {setSource(replacement);setFilter('individual');}
-        setReview(result.data); resetChoices(); setSelected([]); setDirty(mode==='manual');
+        setApproved(retainedDecisions(review?.proposals??[],next.proposals,approved));
+        if (review?.token!==next.token) {setExits({});setShowExits(false);}
+        setReview(next); setSelected([]); setDirty(mode==='manual');
+        current=next;
       }
+      if (!all && mode!=='confirm') return;
+      const batch=validBatch(current.proposals);
+      const decisions=all ? batch.decisions : approvals;
+      if (!decisions.length) {setMessage('No hay operaciones válidas pendientes de guardado. Revisá las filas observadas.');return;}
+      const notice=all
+        ? '¿Guardar '+batch.label+'? Incluye todas las filas válidas aunque no estén marcadas. Quedan pendientes '+batch.pending+' propuestas. No se aplican bajas.'
+        : '¿Guardar únicamente la selección de '+approved.length+' altas o cambios y '+exitCount+' desvinculaciones autorizadas?';
+      if (!window.confirm(notice)) return;
+      sending=true;
+      const saved=await send(current.token,decisions);
+      sending=false;
+      const receipt='Guardado confirmado. '+saved.saved+' altas o cambios y '+saved.terminated+' bajas.';
+      resetChoices(); setSelected([]);
+      if (draft.manual) clear();
+      else {
+        setDirty(true);
+        try {
+          const remaining:Review=await send();
+          setReview(remaining); setFilter('individual'); setDirty(false);
+        } catch {
+          setMessage(receipt+' Revalidá para ver los pendientes.');
+          onApplied();
+          return;
+        }
+      }
+      setMessage(receipt);
+      onApplied();
     } catch (error) {
-      setDirty(true); resetChoices(); setMessage(error instanceof Error ? error.message : 'Volvé a revisar.');
+      setDirty(true);
+      setMessage((sending?'Guardado sin confirmar. ':'')+(error instanceof Error ? error.message : 'Volvé a revisar.'));
     } finally {pending.current=false; setBusy(false);}
   }
 
@@ -109,6 +145,8 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   }
   const summary=review?.summary;
   const problems=new Set([...(summary?.errors??[]),...(summary?.incomplete??[])].map(i=>i.line));
+  for (const p of review?.proposals??[]) if (p.blocked) problems.add(p.line);
+  const batch=validBatch(review?.proposals??[]);
   const pendingRows=new Set(review?.proposals.map(p=>p.line));
   const groupedLines=new Set(review?.groups.flatMap(g=>g.lines));
   const referenceLines=new Set(review?.references.flatMap(g=>g.lines));
@@ -121,7 +159,6 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
   }
   function resolveGroup(group:Review['references'][number]) {
     if (!source || dirty || pending.current) return;
-    if (approvals.length && !window.confirm('Al corregir se borrarán las aprobaciones anteriores. ¿Continuar?')) return;
     const rows=source.rows.map(row=>group.lines.includes(row.line)?{...row,[group.field]:group.target}:row);
     void process('review',undefined,{...source,rows});
   }
@@ -137,15 +174,22 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
     {source && <>
       <button type="button" className="underline" onClick={clear}>Cerrar y descartar vista previa</button>
       <h4 className="font-semibold">{source.manual?'Nuevo legajo activo':'Actualizar nómina · Sin bajas por defecto'}</h4>
-      {dirty && <p className="text-amber-300">Revalidá para aprobar. Cada edición borra las aprobaciones.</p>}
+      {dirty && source.manual && <p>Completá los campos y revalidá el alta para aprobarla.</p>}
+      {dirty && !source.manual && <p className="text-amber-300">Cambios sin guardar. Al guardar todos se revisan automáticamente. Revalidar solo actualiza la vista previa.</p>}
       {summary && !dirty && <div aria-live="polite">
         <p>{summary.hires} altas · {summary.updates} modificaciones · {summary.reactivations} reactivaciones · {summary.unchanged} sin cambios</p>
         {!source.manual && <p>{summary.departures} ausencias para revisar · {summary.protected} protegidos · {summary.excluded} excluidos</p>}
         <p>{summary.errors.length} errores · {summary.incomplete.length} incompletos</p>
         {summary.errors.filter(e=>!e.line).map(e=><p key={e.message}>{e.message}</p>)}
       </div>}
+      {!source.manual && <section className="space-y-2 rounded bg-slate-800 p-3">
+        {review && !dirty && <p>{batch.label} disponibles · {batch.pending} propuestas pendientes</p>}
+        <button type="button" className={button} disabled={(!dirty && !batch.decisions.length)||exitCount>0}
+          onClick={()=>void process('all')}>{dirty?'Revisar y guardar todos los válidos sin bajas':'Guardar todos los válidos sin bajas ('+batch.decisions.length+')'}</button>
+        <p>Incluye también las filas sin marcar. Cada DNI conserva su historial. Excluye los conflictos y las bajas.</p>
+      </section>}
       {!source.manual && review && !dirty && <>
-        <p>1. Corregí referencias. 2. Revisá los grupos y los casos individuales. 3. Confirmá al pie. Las ausencias quedan activas.</p>
+        <p>Podés guardar todos los válidos juntos. Para excluir personas, marcá únicamente las filas o grupos que querés guardar y usá Guardar selección. Las ausencias quedan activas.</p>
         {review.references.map(group=><section key={group.field+group.text} className="space-y-2 rounded border border-amber-700 p-3">
           <h5 className="font-semibold">{group.field==='manager'?'Gerencia':'Supervisión'} · {group.lines.length} personas</h5>
           <p>En Excel figura «{group.text}». ¿Corresponde a {group.label} para todo el grupo?</p>
@@ -191,9 +235,10 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
             {!source.manual && <label><input type="checkbox" checked={selected.includes(line)}
               onChange={e=>setSelected(e.target.checked?[...selected,line]:selected.filter(l=>l!==line))}/> Corregir fila {line} · </label>}
             <strong>{(!dirty && proposal?.name) || row.name}</strong>
-            {!dirty && proposal && !issues.length && <label className="ml-3"><input type="checkbox" disabled={!!issues.length}
+            {!dirty && proposal && !proposal.blocked && !issues.length && <label className="ml-3"><input type="checkbox" disabled={!!issues.length}
               checked={approved.includes(line)} onChange={e=>setApproved(e.target.checked?[...approved,line]:approved.filter(l=>l!==line))}/>
               Aprobar {labels[proposal.action]}</label>}
+            {!dirty && proposal?.blocked && !issues.length && <p className="text-amber-300">{proposal.blocked}</p>}
             {issues.map(issue=><p className="text-amber-300" key={issue.message}>{issue.message}</p>)}
             {!dirty && proposal && !issues.length && <>
               {proposal.differences.map(d=><p className="text-indigo-200" key={d}>{d}</p>)}
@@ -228,10 +273,11 @@ export function UpdateRoster({ accessToken, allowBatch, onApplied }:Props) {
           })}
         </div>}
       </>}
+      {message && <p className="font-semibold text-amber-200">{message}</p>}
       <div className="flex flex-wrap gap-3">
         <button type="button" className={button} onClick={()=>void process('review')}>Revalidar vista previa</button>
         <button type="button" className={button} disabled={dirty||!approvals.length} onClick={()=>void process('confirm')}>
-          Confirmar solo aprobados · {approved.length} altas o cambios · {exitCount} bajas
+          Guardar selección · {approved.length} altas o cambios · {exitCount} bajas
         </button>
       </div>
     </>}

@@ -35,7 +35,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
               coalesce(array_agg(permission.capability order by permission.capability) filter (where permission.capability is not null), '{}') as capabilities
          from public.profiles profile
          left join public.profile_access_permissions permission on permission.profile_id=profile.id
-        where profile.id = $1
+        where profile.id = $1 and now() is not null
         group by profile.id, profile.full_name, profile.role, profile.team_id, profile.branch, profile.staff_member_id`,
       [identity.id],
     );

@@ -19,7 +19,7 @@ const targets = `
   with active as (
     select a.id, a.full_name, h.app_role_mapping::text as role, a.legajo
     from public.staff_members a join public.hr_roles h on h.id=a.role_id and h.active
-    where a.active
+    where a.active and now() is not null
   ), teams as (
     select t.id, t.supervisor_staff_id as sup, t.manager_staff_id as mgr
     from public.teams t join active u on u.id=t.supervisor_staff_id and u.role='supervisor'

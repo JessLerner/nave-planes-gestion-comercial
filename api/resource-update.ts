@@ -32,7 +32,7 @@ export default async function handler(request: Request, response: Response) {
   const id = text(request.body?.id); if (!id) return response.status(400).json({ success: false, message: 'Recurso inválido.' });
   const database = await pool.connect();
   try {
-    const profile = await database.query<{ role: string; staff_member_id: string | null; can_manage_legajos: boolean }>(`select profile.role, profile.staff_member_id, exists(select 1 from public.profile_access_permissions permission where permission.profile_id=profile.id and permission.capability='manage_legajos') as can_manage_legajos from public.profiles profile where profile.id=$1`, [user]);
+    const profile = await database.query<{ role: string; staff_member_id: string | null; can_manage_legajos: boolean }>(`select profile.role, profile.staff_member_id, exists(select 1 from public.profile_access_permissions permission where permission.profile_id=profile.id and permission.capability='manage_legajos') as can_manage_legajos from public.profiles profile where profile.id=$1 and now() is not null`, [user]);
     const viewer = profile.rows[0];
     const canManageLegajos = ['admin','direccion', 'gerente', 'rrhh'].includes(viewer?.role || '') || viewer?.can_manage_legajos === true;
     if (!canManageLegajos) return response.status(403).json({ success: false, message: 'No tenés permiso para editar la nómina.' });
@@ -141,9 +141,9 @@ export default async function handler(request: Request, response: Response) {
        effective_manager_staff_id=$10::uuid,
        effective_manager_source=$11::public.manager_assignment_source,
        roster_incomplete_reason=null,roster_sells_in_own_team=$14,
-       deactivated_at=case when $9=false then coalesce(deactivated_at,now()) else deactivated_at end,
-       deactivation_type=case when $9=false then coalesce($12,deactivation_type) else deactivation_type end,
-       deactivation_reason=case when $9=false then coalesce($13,deactivation_reason) else deactivation_reason end,
+       deactivated_at=case when $9=false then coalesce(deactivated_at,now()) when active=false then null else deactivated_at end,
+       deactivation_type=case when $9=false then coalesce($12,deactivation_type) when active=false then null else deactivation_type end,
+       deactivation_reason=case when $9=false then coalesce($13,deactivation_reason) when active=false then null else deactivation_reason end,
        updated_at=now() where id=$1
        returning id,full_name`,
       [id, text(request.body?.full_name).toUpperCase(), dni, legajo || null,
@@ -151,6 +151,10 @@ export default async function handler(request: Request, response: Response) {
         active, effectiveManager, managerSource, deactivationType, deactivationReason, ownTeamSales],
     );
     if (!updated.rows[0]) throw new Error('No existe el recurso.');
+    // Clear only the current projection on a real re-entry. Historical events stay immutable.
+    if (!existing.rows[0].active && active) {
+      await database.query('update public.sellers set termination_date=null where staff_member_id=$1 and active=true and termination_date is not null', [id]);
+    }
     const isSellerTransfer = role.rows[0].creates_seller_record && active && existing.rows[0].responsible_staff_id !== responsibleId;
     if (isSellerTransfer) {
       const [previousTeam, destinationTeam] = await Promise.all([
@@ -169,7 +173,6 @@ export default async function handler(request: Request, response: Response) {
     if (isNewDeactivation) {
       await database.query(`insert into public.staff_status_events(staff_member_id,event_type,reason,supervisor_staff_id,manager_staff_id,created_by) values($1,$2,$3,$4::uuid,$5::uuid,$6)`, [id, deactivationType, deactivationReason, existing.rows[0].responsible_staff_id, existing.rows[0].effective_manager_staff_id, user]);
     }
-    await database.query('commit');
     const saved = await database.query<{ id: string; effective_manager_staff_id: string | null; effective_manager_name: string | null; effective_manager_source: string; responsible_staff_id: string | null; responsible_name: string | null; team_id: string | null; team_name: string | null }>(
       `select staff.id,staff.effective_manager_staff_id,staff.effective_manager_source,manager.full_name as effective_manager_name,
               staff.responsible_staff_id,responsible.full_name as responsible_name,team.id as team_id,team.name as team_name
@@ -179,6 +182,7 @@ export default async function handler(request: Request, response: Response) {
        left join public.teams team on team.supervisor_staff_id=staff.responsible_staff_id and team.active and team.is_sales_team
        where staff.id=$1`, [id],
     );
+    await database.query('commit');
     return response.status(200).json({ success: true, resource: saved.rows[0] || updated.rows[0] });
   } catch (error) {
     await database.query('rollback');

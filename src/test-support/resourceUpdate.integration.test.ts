@@ -32,6 +32,7 @@ test('integración aislada: resource-update autoriza el traslado y conserva las 
   const query = (sql: string, values?: unknown[]) => {
     const statements: Record<string, string> = {
       begin: 'savepoint handler_update',
+      'begin isolation level repeatable read read only': 'savepoint handler_update',
       commit: 'release savepoint handler_update',
       rollback: 'rollback to savepoint handler_update',
     };
@@ -169,6 +170,18 @@ test('integración aislada: resource-update autoriza el traslado y conserva las 
     assert.equal(audit.rows[0].after_value.supervisor_staff_id, supervisorTwo);
     assert.equal(audit.rows[0].after_value.reason, 'prueba de traslado aislada');
     assert.ok(audit.rows[0].changed_by, 'El actor autenticado debe quedar registrado.');
+    const active = sellerRequest(supervisorTwo);
+    const exit = { ...active, active:false, deactivation_type:'termination', deactivation_reason:'Prueba uno' };
+    assert.equal((await call(rrhhToken, exit)).status, 200);
+    assert.ok(!(await directoryFor(rrhhToken)).rows.some(item => item.id === seller));
+    assert.equal((await call(rrhhToken, active)).status, 200);
+    const restored = await database.query(`select s.id from public.sellers s join public.staff_members m on s.staff_member_id=m.id
+      where m.id=$1 and s.active and m.active and s.termination_date is null and m.deactivated_at is null
+        and m.deactivation_reason is null and m.deactivation_type is null`, [seller]);
+    assert.equal(restored.rows[0]?.id, sellerId);
+    assert.equal((await call(rrhhToken, {...exit, deactivation_reason:'Prueba dos'})).status, 200);
+    const events = await database.query('select reason from public.staff_status_events where staff_member_id=$1 order by reason',[seller]);
+    assert.deepEqual(events.rows.map(row => row.reason), ['Prueba dos','Prueba uno']);
   } finally {
     await database.query('rollback');
     for (const userId of authUserIds) await admin.auth.admin.deleteUser(userId).catch(() => undefined);

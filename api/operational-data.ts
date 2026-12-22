@@ -49,8 +49,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
              from public.profiles p
              join public.staff_members a on a.id = p.staff_member_id and a.active
              join public.hr_roles h on h.id = a.role_id and h.active and h.app_role_mapping::text = p.role::text
-            where p.id = $1 limit 1`
-        : `select id, role, team_id, staff_member_id from public.profiles where id = $1 limit 1`,
+            where p.id = $1 and now() is not null limit 1`
+        : `select id, role, team_id, staff_member_id from public.profiles where id = $1 and now() is not null limit 1`,
       [identity.id],
     );
     const profile = profileResult.rows[0] as { id: string; role: string; team_id: string | null; staff_member_id: string | null } | undefined;
@@ -62,6 +62,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         ? { sql: 't.id = $1', params: [profile.team_id] }
         : { sql: 't.manager_staff_id = $1', params: [profile.staff_member_id] };
 
+    // Stable NOW() keeps authorization-dependent reads out of Hyperdrive's query cache.
+    scopedTeamFilter.sql = '(' + scopedTeamFilter.sql + ') and now() is not null';
     if (scoringView) {
       if (!['admin','supervisor','gerente'].includes(profile.role) || (writing && profile.role !== 'admin')) {
         return res.status(403).json({ success: false });

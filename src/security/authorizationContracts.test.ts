@@ -68,7 +68,12 @@ test('operational authorization retains server-side scope checks for the five ap
   ]);
 
   // Supervisión: only its own team; Gerencia: subordinate-team filter.
-  assert.match(operations, /profile\.role === 'supervisor'.*profile\.team_id === teamId/s);
+  // The INSERT now validates the actor, seller and current team together under a shared lock.
+  assert.match(operations, /join public\.profiles actor on actor\.id = \$17/);
+  assert.match(operations, /where s\.id = \$14 and t\.id = \$15 and s\.active/);
+  assert.match(operations, /actor\.role = 'supervisor' and actor\.team_id = t\.id and actor\.staff_member_id = t\.supervisor_staff_id/);
+  assert.match(operations, /actor\.role = 'gerente' and actor\.staff_member_id = t\.manager_staff_id/);
+  assert.match(operations, /for share of s, staff, t, actor/);
   assert.match(operationalData, /profile\.role === 'supervisor'\s*\? \{ sql: 't\.id = \$1'/s);
   assert.match(operationalData, /t\.manager_staff_id = \$1/);
 

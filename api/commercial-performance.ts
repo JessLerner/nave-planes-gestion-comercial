@@ -68,7 +68,7 @@ export const commercialPerformanceQuery = `
         join public.staff_members supervisor on supervisor.id = t.supervisor_staff_id and supervisor.active
         join public.hr_roles role on role.id = supervisor.role_id and role.app_role_mapping = 'supervisor'
         left join public.staff_members manager on manager.id = supervisor.effective_manager_staff_id
-        where t.active and t.is_sales_team and t.id = any($1::uuid[])
+        where t.active and t.is_sales_team and t.id = any($1::uuid[]) and now() is not null
           and ($2::text <> 'gerente' or manager.id = $3::uuid)
           and ($2::text <> 'supervisor' or supervisor.id = $3::uuid)
         union

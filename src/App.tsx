@@ -79,7 +79,7 @@ function MainLayout() {
             {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard onOpenFox={() => openTab('crm')} /></div>}
             {visitedTabs.has('crm') && <div className={activeTab === 'crm' ? '' : 'hidden'}><CrmLeadsModule /></div>}
             {visitedTabs.has('operations') && <div className={activeWorkspace === 'operations' && activeTab !== 'operations-parte-diario' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
-            {visitedTabs.has('operations-parte-diario') && <div className={activeTab === 'operations-parte-diario' ? '' : 'hidden'}><ParteDiarioModule /></div>}
+            {visitedTabs.has('operations-parte-diario') && <div className={activeTab === 'operations-parte-diario' ? '' : 'hidden'}><ParteDiarioModule active={activeTab === 'operations-parte-diario'} /></div>}
             {visitedTabs.has('prices') && <div className={activeTab === 'prices' ? '' : 'hidden'}><PriceListModule /></div>}
             {visitedTabs.has('hr') && <div className={activeWorkspace === 'hr' ? '' : 'hidden'}><HrAndAdvancesModule initialSubTab={hrView} /></div>}
             {visitedTabs.has('cartera') && <div className={activeTab === 'cartera' ? '' : 'hidden'}><CarteraMoraModule /></div>}

@@ -145,7 +145,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   useEffect(() => {
     const refresh = () => setRosterRevision(value => value + 1);
     window.addEventListener('naveplan:roster-updated', refresh);
-    return () => window.removeEventListener('naveplan:roster-updated', refresh);
+    window.addEventListener('naveplan:sales-updated', refresh);
+    return () => {
+      window.removeEventListener('naveplan:roster-updated', refresh);
+      window.removeEventListener('naveplan:sales-updated', refresh);
+    };
   }, []);
   const [teams, setTeams] = useState<Team[]>(EMPTY_TEAMS);
   const [sellers, setSellers] = useState<Seller[]>(EMPTY_SELLERS);

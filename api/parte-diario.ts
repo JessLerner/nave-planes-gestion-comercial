@@ -29,6 +29,10 @@ async function roster(actor: string) {
   return data.rows;
 }
 
+function rosterOptions(rows: Option[]) {
+  return rows.map(({ team_id, seller_id, supervisor, seller }) => ({ team_id, seller_id, supervisor, seller }));
+}
+
 async function producer(endpoint: URL, body?: unknown) {
   const settings = { redirect: 'manual' as const, signal: AbortSignal.timeout(20000), cache: 'no-store' as const };
   let response = await fetch(endpoint, body ? {
@@ -140,6 +144,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const profile = await pool.query('select role from public.profiles where id=$1', [actor.id]);
     const role = profile.rows[0]?.role;
     if (role !== 'admin' && role !== 'supervisor') return res.status(403).json({ success: false });
+    if (req.method === 'GET' && req.query?.view === 'roster') {
+      return res.status(200).json({ success: true, date: today(), options: rosterOptions(await roster(actor.id)) });
+    }
     const configured = process.env.APP_CONTROL_VENTAS_URL;
     if (!configured) throw new Rejected(503, 'El catálogo oficial todavía no está configurado.');
     const endpoint = new URL(configured);
@@ -149,26 +156,26 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const requested = process.env.NAVE_PARTE_DIARIO_WRITE_ENABLED === 'true' && !!exportToken;
     const schema = requested && await pool.query("select to_regclass('public.parte_diario_submissions') is not null as ready");
     const enabled = !!(schema && schema.rows[0]?.ready);
-    const options = await roster(actor.id);
     if (req.method === 'GET') {
-      return res.status(200).json({
-        success: true, ...await catalog(endpoint), enabled, date: today(),
-        options: options.map(({ team_id, seller_id, supervisor, seller }) => ({ team_id, seller_id, supervisor, seller })),
-      });
+      return res.status(200).json({ success: true, ...await catalog(endpoint), enabled });
     }
     if (!enabled || !exportToken) throw new Rejected(503, 'La carga está deshabilitada.');
     const body = req.body as Record<string, unknown> | undefined;
-    const option = options.find(row => row.team_id === body?.equipoVenta && row.seller_id === body?.vendedor);
-    if (!body || !option) throw new Rejected(403, 'El vendedor debe pertenecer a un equipo comercial autorizado.');
-    const saleId = clean(body.idVenta, 36).toLowerCase();
-    if (!uuid.test(saleId)) throw new Rejected(422, 'Identificador de venta inválido.');
-    const pending = await pool.query(
-      `select payload from public.parte_diario_submissions where sale_id=$1 and actor_id=$2
-         and seller_id=$3 and team_id=$4 and supervisor_staff_id=$5`,
-      [saleId, actor.id, option.seller_id, option.team_id, option.supervisor_id]);
+    const saleId = clean(body?.idVenta, 36).toLowerCase();
+    if (!body || !uuid.test(saleId)) throw new Rejected(422, 'Identificador de venta inválido.');
+    const pending = await pool.query<Option & { payload: ReturnType<typeof validateSale> }>(
+      `select seller_id, seller_staff_id staff_id, team_id, supervisor_staff_id supervisor_id, branch,
+              payload->>'vendedor' seller, payload->>'equipoVenta' supervisor, payload
+         from public.parte_diario_submissions where sale_id=$1 and actor_id=$2`,
+      [saleId, actor.id]);
+    const retained = pending.rows[0];
+    const current = (await roster(actor.id)).find(row => row.team_id === body.equipoVenta && row.seller_id === body.vendedor);
+    const option = retained ?? current;
+    if (!option || option.team_id !== body.equipoVenta || option.seller_id !== body.vendedor) {
+      throw new Rejected(403, 'El vendedor debe pertenecer a un equipo comercial autorizado.');
+    }
     // Use the original server-validated prices and roster snapshot for the same attempt.
-    const payload = pending.rows[0]?.payload as ReturnType<typeof validateSale> | undefined
-      ?? validateSale(body, await catalog(endpoint), option);
+    const payload = retained?.payload ?? validateSale(body, await catalog(endpoint), option);
     if (!matchesIntent(body, payload)) throw new Rejected(409, 'Este intento ya tiene datos registrados. Reintentá con el mismo formulario o solicitá conciliación.');
     if (!payload.equipoVenta || !payload.vendedor || !clean(payload.equipoVenta) || !clean(payload.vendedor)) {
       throw new Rejected(422, 'Revisá el equipo y vendedor en Legajos.');
@@ -180,10 +187,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (entries.length && (entries.length !== 1 || !entries[0].sale)) throw new Rejected(409, 'La identidad requiere conciliación en ID Ventas.');
       return entries[0]?.sale;
     };
-    if (!pending.rowCount && await readSale()) {
+    if (!retained && await readSale()) {
       throw new Rejected(409, 'La identidad ya existe en ID Ventas. Conservá el formulario y solicitá conciliación.');
     }
-    await pool.query(
+    if (!retained) await pool.query(
       `insert into public.parte_diario_submissions
         (sale_id, actor_id, seller_id, seller_staff_id, team_id, supervisor_staff_id, branch, payload)
        select $1,p.id,s.id,staff.id,t.id,supervisor.id,t.branch,$8::jsonb
@@ -191,10 +198,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         join public.sellers s on s.id=$3 and s.team_id=t.id and s.active
         join public.staff_members staff on staff.id=s.staff_member_id and staff.id=$4 and staff.active
         join public.staff_members supervisor on supervisor.id=t.supervisor_staff_id and supervisor.id=$6 and supervisor.active
-       where p.id=$2 and t.branch is not distinct from $7 and (p.role='admin' or
+       where p.id=$2 and t.branch is not distinct from $7
+         and supervisor.full_name=$9 and staff.full_name=$10 and (p.role='admin' or
              (p.role='supervisor' and p.team_id=t.id and p.staff_member_id=supervisor.id))
+       for share of p, t, s, staff, supervisor
        on conflict (sale_id) do nothing returning sale_id`,
-      [payload.idVenta, actor.id, option.seller_id, option.staff_id, option.team_id, option.supervisor_id, option.branch, JSON.stringify(payload)]);
+      [payload.idVenta, actor.id, option.seller_id, option.staff_id, option.team_id, option.supervisor_id, option.branch,
+        JSON.stringify(payload), option.supervisor, option.seller]);
     const existing = await pool.query(
       `select operation_id from public.parte_diario_submissions where sale_id=$1 and actor_id=$2
          and seller_id=$3 and team_id=$4 and supervisor_staff_id=$5 and payload=$6::jsonb`,
@@ -203,8 +213,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (existing.rows[0].operation_id) return res.status(200).json({ success: true, idVenta: payload.idVenta });
 
     // The producer serializes both applications. Re-read the official export before a retry and after each POST.
-    let sale = await readSale();
+    let sale = retained ? await readSale() : undefined;
     if (!sale) {
+      // A changed assignment never authorizes a new Sheets write on a retry.
+      // An already written row can still be projected with its retained attribution.
+      const authorized = (await roster(actor.id)).some(row =>
+        row.team_id === option.team_id && row.seller_id === option.seller_id &&
+        row.staff_id === option.staff_id && row.supervisor_id === option.supervisor_id &&
+        row.supervisor === payload.equipoVenta && row.seller === payload.vendedor && row.branch === option.branch);
+      if (!authorized) throw new Rejected(409, 'Legajos cambió durante el intento. Conservá el formulario y solicitá conciliación.');
       let acknowledgement;
       try { acknowledgement = await producer(endpoint, payload); } catch { /* Resolve uncertain writes by UUID. */ }
       sale = await readSale();

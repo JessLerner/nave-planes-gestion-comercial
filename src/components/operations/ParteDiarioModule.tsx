@@ -4,17 +4,20 @@ import { useAuth } from '../../auth/AuthProvider';
 import { ParteDiarioForm } from './ParteDiarioForm';
 import type { ReferenceData, VentaFormData } from './parteDiarioTypes';
 
-type FormConfig = Omit<ReferenceData, 'equiposDeVenta'> & {
+type FormConfig = Omit<ReferenceData, 'equiposDeVenta'> & { enabled: boolean };
+type Roster = {
   date: string;
-  enabled: boolean;
   options: Array<{ team_id: string; seller_id: string; supervisor: string; seller: string }>;
 };
 
-function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
+function Entry({ token, supervisor, active }: { token: string; supervisor: boolean; active: boolean }) {
   const [config, setConfig] = useState<FormConfig>();
+  const [roster, setRoster] = useState<Roster>();
+  const [rosterUnavailable, setRosterUnavailable] = useState(false);
   const [feedback, setFeedback] = useState<{ success: boolean; text: string }>();
   const [formKey, setFormKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [uncertainSale, setUncertainSale] = useState<VentaFormData>();
   const submittingRef = useRef(false);
 
   useEffect(() => {
@@ -31,8 +34,52 @@ function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
     return () => controller.abort();
   }, [token]);
 
-  const submit = async (sale: VentaFormData) => {
-    if (submittingRef.current || !config?.enabled) return;
+  useEffect(() => {
+    if (!active) return;
+    let request: AbortController | undefined;
+    const refresh = async () => {
+      if (document.visibilityState !== 'visible') return;
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      const timeout = window.setTimeout(() => {
+        controller.abort();
+        if (request === controller) setRosterUnavailable(true);
+      }, 5000);
+      try {
+        const response = await fetch('/api/parte-diario?view=roster', {
+          cache: 'no-store', signal: controller.signal, headers: { Authorization: 'Bearer ' + token },
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success || !Array.isArray(result.options)) throw Error('roster_unavailable');
+        if (!controller.signal.aborted) {
+          setRoster(previous => previous && previous.date === result.date &&
+            JSON.stringify(previous.options) === JSON.stringify(result.options)
+            ? previous : { date: result.date, options: result.options });
+          setRosterUnavailable(false);
+        }
+      } catch {
+        if (!controller.signal.aborted) setRosterUnavailable(true);
+      } finally {
+        window.clearTimeout(timeout);
+        if (request === controller) request = undefined;
+      }
+    };
+    void refresh();
+    // BroadcastChannel covers same-device tabs; polling covers other devices and sessions.
+    const timer = window.setInterval(() => { if (!request) void refresh(); }, 5000);
+    window.addEventListener('naveplan:roster-updated', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      request?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('naveplan:roster-updated', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [active, token]);
+
+  const submit = async (sale: VentaFormData, reconcile = false) => {
+    if (submittingRef.current || !config?.enabled || (rosterUnavailable && !reconcile)) return;
     submittingRef.current = true;
     setSubmitting(true);
     setFeedback(undefined);
@@ -44,13 +91,17 @@ function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
       });
       const result = await response.json();
       if (!response.ok || !result.success || result.idVenta !== sale.idVenta) {
-        throw Error(result.message || 'No se confirmó la carga. Conservá el formulario y reintentá.');
+        if (response.status >= 500 || response.ok || reconcile) setUncertainSale(sale);
+        setFeedback({ success: false, text: result.message || 'No se confirmó la carga. Conservá el formulario y reintentá.' });
+        return;
       }
+      setUncertainSale(undefined);
       setFormKey(key => key + 1);
       setFeedback({ success: true, text: 'Venta confirmada en Google Sheets y sincronizada con OP Cantadas.' });
-      window.dispatchEvent(new Event('naveplan:roster-updated'));
+      window.dispatchEvent(new Event('naveplan:sales-updated'));
     } catch (error) {
-      setFeedback({ success: false, text: error instanceof Error ? error.message : 'No se confirmó la carga.' });
+      setUncertainSale(sale);
+      setFeedback({ success: false, text: 'Se interrumpió la confirmación. Reintentá la misma venta para consultar su estado.' });
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -58,7 +109,7 @@ function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
   };
 
   const teams = new Map<string, ReferenceData['equiposDeVenta'][number]>();
-  for (const row of config?.options ?? []) {
+  for (const row of roster?.options ?? []) {
     const team = teams.get(row.team_id) ?? { id: row.team_id, supervisor: row.supervisor, vendedores: [] };
     team.vendedores.push({ id: row.seller_id, name: row.seller });
     teams.set(team.id, team);
@@ -67,15 +118,23 @@ function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
   return (
     <section className="space-y-4" aria-label="Parte Diario">
       {feedback && <p role={feedback.success ? 'status' : 'alert'} className="rounded-xl border border-slate-700 p-4 text-sm text-slate-100">{feedback.text}</p>}
+      {uncertainSale && (
+        <button type="button" disabled={submitting || !config?.enabled}
+          className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          onClick={() => void submit(uncertainSale, true)}>
+          Reintentar confirmación de la misma venta
+        </button>
+      )}
       {!config && !feedback && <p role="status">Consultando el catálogo oficial…</p>}
+      {rosterUnavailable && <p role="status">No se pudo actualizar Legajos. Se conservó el formulario mientras se restablece la consulta.</p>}
       {config && !config.enabled && <p role="status">La carga de Parte Diario está deshabilitada.</p>}
-      {config?.enabled && equiposDeVenta.length === 0 && <p role="status">No hay vendedores activos en tus equipos comerciales.</p>}
-      {config && equiposDeVenta.length > 0 && (
-        <fieldset disabled={!config.enabled || submitting}>
+      {roster && equiposDeVenta.length === 0 && <p role="status">No hay vendedores activos en tus equipos comerciales.</p>}
+      {config && roster && (
+        <fieldset disabled={!config.enabled || submitting || rosterUnavailable || !!uncertainSale}>
           <ParteDiarioForm key={formKey}
             referenceData={{ modelosYPrecios: config.modelosYPrecios, origenesDatos: config.origenesDatos, usadoPricing: config.usadoPricing, equiposDeVenta }}
-            initialValues={{ fecha: config.date, equipoVenta: supervisor ? equiposDeVenta[0]?.id : '' }}
-            fixedTeam={supervisor}
+            initialValues={{ fecha: roster.date }}
+            fixedTeamId={supervisor ? equiposDeVenta[0]?.id ?? '' : undefined}
             isSubmitting={submitting}
             onSubmit={config.enabled ? submit : undefined} />
         </fieldset>
@@ -84,12 +143,12 @@ function Entry({ token, supervisor }: { token: string; supervisor: boolean }) {
   );
 }
 
-export const ParteDiarioModule: React.FC = () => {
+export const ParteDiarioModule: React.FC<{ active: boolean }> = ({ active }) => {
   const { currentUser } = useApp();
   const { session } = useAuth();
   if (currentUser.role === 'gerente' || currentUser.role === 'direccion') {
     return <p className="text-sm text-slate-300">Consultá las ventas de tu alcance en OP Cantadas.</p>;
   }
   if (!session || (currentUser.role !== 'supervisor' && currentUser.role !== 'admin')) return null;
-  return <Entry token={session.access_token} supervisor={currentUser.role === 'supervisor'} />;
+  return <Entry token={session.access_token} supervisor={currentUser.role === 'supervisor'} active={active} />;
 };

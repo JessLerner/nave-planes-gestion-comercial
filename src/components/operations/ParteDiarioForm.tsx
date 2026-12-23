@@ -41,7 +41,7 @@ interface ParteDiarioFormProps {
   onSubmit?: (formData: VentaFormData) => Promise<void>;
   isSubmitting: boolean;
   initialValues?: Partial<VentaFormData>;
-  fixedTeam?: boolean;
+  fixedTeamId?: string;
 }
 
 const getVehicleLabel = (item: Pick<ModeloPlanItem, 'vehiculo' | 'modelo'>) =>
@@ -61,11 +61,11 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
   onSubmit,
   isSubmitting,
   initialValues,
-  fixedTeam,
+  fixedTeamId,
 }) => {
   // Form State
   const [idVenta] = useState(() => crypto.randomUUID());
-  const [fecha, setFecha] = useState<string>(initialValues?.fecha || getTodayDateString());
+  const [fecha] = useState<string>(initialValues?.fecha || getTodayDateString());
   const [cliente, setCliente] = useState<string>(initialValues?.cliente || '');
   const [numSuscripcion, setNumSuscripcion] = useState<string>(initialValues?.numSuscripcion || '');
   const [marca, setMarca] = useState<MarcaAuto | ''>(initialValues?.marca || '');
@@ -115,7 +115,8 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
   const [valorToma, setValorToma] = useState<number | ''>(initialValues?.valorToma || '');
 
   // Team & Seller & Origin
-  const [equipoVenta, setEquipoVenta] = useState<string>(initialValues?.equipoVenta || '');
+  const [selectedTeam, setEquipoVenta] = useState<string>(initialValues?.equipoVenta || '');
+  const equipoVenta = fixedTeamId ?? selectedTeam;
   const [vendedor, setVendedor] = useState<string>(initialValues?.vendedor || '');
   const [origenDato, setOrigenDato] = useState<string>(initialValues?.origenDato || '');
 
@@ -371,8 +372,8 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
       if (valorToma === '' || valorToma <= 0) errors.push('Valor Toma');
     }
 
-    if (!equipoVenta) errors.push('Equipo de Venta');
-    if (!vendedor) errors.push('Vendedor');
+    if (!referenceData.equiposDeVenta.some(team => team.id === equipoVenta)) errors.push('Equipo de Venta vigente');
+    if (!availableVendedores.some(item => item.id === vendedor)) errors.push('Vendedor activo del equipo');
     if (!origenDato) errors.push('Origen del Dato');
 
     return errors;
@@ -400,6 +401,8 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
     valorToma,
     equipoVenta,
     vendedor,
+    availableVendedores,
+    referenceData.equiposDeVenta,
     origenDato,
   ]);
 
@@ -498,7 +501,6 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
               id="input-fecha"
               value={fecha}
               readOnly
-              onChange={(e) => setFecha(e.target.value)}
               className="w-full rounded-xl border border-slate-700 bg-slate-800/90 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 transition"
               required
             />
@@ -1167,7 +1169,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             <select
               id="select-equipo-venta"
               value={equipoVenta}
-              disabled={fixedTeam}
+              disabled={fixedTeamId !== undefined}
               onChange={handleEquipoChange}
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none focus:ring-1 transition ${
                 !equipoVenta
@@ -1197,7 +1199,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             </label>
             <select
               id="select-vendedor"
-              value={vendedor}
+              value={availableVendedores.some(item => item.id === vendedor) ? vendedor : ''}
               disabled={!equipoVenta}
               onChange={(e) => {
                 setVendedor(e.target.value);

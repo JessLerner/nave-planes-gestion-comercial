@@ -13,6 +13,7 @@ export const eligibleSales = `
   join public.profiles supervisor on supervisor.id = $1 and supervisor.role = 'supervisor'
     and supervisor.team_id = team.id and supervisor.staff_member_id = team.supervisor_staff_id
   where sale.source_updated_at is not null
+    and sale.cantada_deleted_at is null
     and run.source_key = 'app_control_operaciones:id_ventas' and run.source_sheet = 'ID Ventas'
     and run.imported_by = 'sync-app-control-sales' and run.run_status in ('completed', 'completed_with_errors')
     and substr(sale.external_id, 1, 34) = 'app_control_operaciones:id_ventas:'

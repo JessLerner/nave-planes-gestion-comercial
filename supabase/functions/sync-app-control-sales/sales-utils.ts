@@ -17,6 +17,7 @@ export type ParsedSale = {
   sellerName: string;
   teamName: string | null;
   leadSource: string | null;
+  cantada?: { revision: string; fields: Record<string, string | null>; dni: string | null };
 
 };
 
@@ -83,6 +84,7 @@ export function parseSale(row: SheetRow): { sale?: ParsedSale; issue?: RowIssue 
   const usedValue = parseNumber(valueFor(row, 'Valor Toma'));
   const usedCarFlag = ['si', 'sí', 'true', '1'].includes(used);
   const usedCarDetails = usedCarFlag ? Object.fromEntries(Object.entries({ model: usedModel, year: usedYear, infoauto_value: usedInfoauto, trade_in_value: usedValue }).filter((entry): entry is [string, string | number] => entry[1] !== null)) : null;
+  const detail = row['OP Cantadas'] as ParsedSale['cantada'];
   return { sale: {
     sourceId,
     sourceKey: sourceKey(sourceId),
@@ -100,6 +102,7 @@ export function parseSale(row: SheetRow): { sale?: ParsedSale; issue?: RowIssue 
     sellerName,
     teamName,
     leadSource: text(valueFor(row, 'Origen del Dato'), 120),
+    ...(detail ? { cantada: detail } : {}),
 
   } };
 }

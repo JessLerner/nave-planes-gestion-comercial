@@ -35,6 +35,10 @@ type Environment = {
   APP_CONTROL_VENTAS_URL?: string;
   NAVE_VENTAS_EXPORT_TOKEN?: string;
   NAVE_PARTE_DIARIO_WRITE_ENABLED?: string;
+  NAVE_CANTADAS_SYNC_ENABLED?: string;
+  NAVE_CANTADAS_EDIT_ENABLED?: string;
+  NAVE_CANTADAS_DELETE_ENABLED?: string;
+  NAVE_CANTADAS_WRITE_TOKEN?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -60,6 +64,7 @@ const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/presentation-sales': () => import('../api/presentation-sales'),
   '/api/operations': () => import('../api/operations'),
   '/api/parte-diario': () => import('../api/parte-diario'),
+  '/api/cantadas': () => import('../api/cantadas'),
   '/api/seller-source-review': () => import('../api/seller-source-review'),
   '/api/price-lists': () => import('../api/price-lists'),
   '/api/public-config': () => import('../api/public-config'),
@@ -106,6 +111,9 @@ function configureLegacyEnvironment(environment: Environment) {
   process.env.APP_CONTROL_VENTAS_URL = environment.APP_CONTROL_VENTAS_URL ?? '';
   process.env.NAVE_VENTAS_EXPORT_TOKEN = environment.NAVE_VENTAS_EXPORT_TOKEN ?? '';
   process.env.NAVE_PARTE_DIARIO_WRITE_ENABLED = environment.NAVE_PARTE_DIARIO_WRITE_ENABLED ?? '';
+  process.env.NAVE_CANTADAS_EDIT_ENABLED = environment.NAVE_CANTADAS_EDIT_ENABLED ?? '';
+  process.env.NAVE_CANTADAS_DELETE_ENABLED = environment.NAVE_CANTADAS_DELETE_ENABLED ?? '';
+  process.env.NAVE_CANTADAS_WRITE_TOKEN = environment.NAVE_CANTADAS_WRITE_TOKEN ?? '';
 }
 
 async function bodyFor(request: Request) {
@@ -154,6 +162,21 @@ async function assetOrSpa(request: Request, environment: Environment) {
 }
 
 export default {
+  async scheduled(_event: unknown, environment: Environment): Promise<void> {
+    if (environment.NAVE_CANTADAS_SYNC_ENABLED !== 'true') return;
+    const endpoint = environment.APP_CONTROL_VENTAS_URL;
+    const exportToken = environment.NAVE_VENTAS_EXPORT_TOKEN;
+    if (!endpoint || !exportToken) throw Error('cantadas_sync_not_configured');
+    configureLegacyEnvironment(environment);
+    const { reconcileCantadas } = await import('../api/lib/cantadas-sync');
+    try {
+      await reconcileCantadas({ endpoint, exportToken });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'sync_busy') return;
+      // Scheduled logs must not emit PostgreSQL details or source rows.
+      throw Error('cantadas_sync_failed');
+    }
+  },
   async fetch(request: Request, environment: Environment): Promise<Response> {
     const path = new URL(request.url).pathname.replace(/\/$/, '') || '/';
     if (path === '/api/internal/scoring-snapshot') {

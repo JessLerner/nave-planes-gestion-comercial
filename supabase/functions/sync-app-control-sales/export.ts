@@ -1,15 +1,15 @@
-import { parseSale, text, valueFor, type SheetRow } from './sales-utils.ts';
+import { parseSale, text, valueFor, type SheetRow, type ParsedSale } from './sales-utils.ts';
 
 export const source = 'app_control_operaciones:id_ventas';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-export async function readExport(url: string, token: string, send = fetch) {
+export async function readExport(url: string, token: string, send = fetch, action = 'exportIdVentas') {
   const endpoint = new URL(url);
   if (endpoint.origin !== 'https://script.google.com' || endpoint.username || endpoint.password ||
       endpoint.search || endpoint.hash || !/^\/macros\/s\/[\w-]+\/exec$/.test(endpoint.pathname)) throw Error('invalid_endpoint');
   const options = { redirect: 'manual' as const, signal: AbortSignal.timeout(30000) };
   let response = await send(endpoint, { ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({action:'exportIdVentas', token}) });
+    body: JSON.stringify({action, token}) });
   if ([302,303].includes(response.status)) {
     const redirect = new URL(response.headers.get('location') || '', endpoint);
     if (redirect.origin !== 'https://script.googleusercontent.com' || redirect.username || redirect.password) throw Error('invalid_redirect');
@@ -21,14 +21,27 @@ export async function readExport(url: string, token: string, send = fetch) {
   if (payload?.status === 'error') throw Error(payload.message === 'Error: Acceso denegado.' ? 'producer_auth' : 'producer_error');
   const rows = payload?.data?.idVentas;
   const legacy = payload?.data?.filasSinId;
+  if (action === 'exportCantadas' && payload?.data?.version !== 1) throw Error('invalid_contract');
   if (payload?.status !== 'success' || !Array.isArray(rows) || rows.length > 5000 ||
       !rows.every(r => r && typeof r === 'object' && !Array.isArray(r) && Object.hasOwn(r,'ID Venta')) ||
       !Array.isArray(legacy) || legacy.length !== rows.filter(r => r['ID Venta'] === null).length ||
       !legacy.every((n,i) => Number.isSafeInteger(n) && n >= 2 && (!i || n > legacy[i-1]))) throw Error('invalid_contract');
+  if (action === 'exportCantadas' && !rows.every(row => {
+    const snapshots = row['OP Cantadas'];
+    return snapshots && /^[0-9a-f]{64}$/.test(snapshots.revision) &&
+      snapshots.fields && typeof snapshots.fields === 'object' && !Array.isArray(snapshots.fields) &&
+      Object.values(snapshots.fields).every(value => value === null || typeof value === 'string') &&
+      (snapshots.dni === null || typeof snapshots.dni === 'string') &&
+      Number.isSafeInteger(row['Fila de origen']) && row['Fila de origen'] >= 2;
+  })) throw Error('invalid_contract');
   return { rows: rows as SheetRow[], legacy: legacy as number[] };
 }
 
-export function prepare(rows: SheetRow[], legacy: number[]) {
+type PreparedEntry =
+  | { id: string; sale: ParsedSale; sheetRow?: number; code?: never }
+  | { id?: string; code: string; sheetRow?: number; sale?: never };
+
+export function prepare(rows: SheetRow[], legacy: number[]): PreparedEntry[] {
   const ids = new Map<string, number>();
   // Compare the whole source, including historical rows outside the requested batch.
   // Names disambiguate a shared number. Only the source UUID identifies an update.
@@ -49,17 +62,21 @@ export function prepare(rows: SheetRow[], legacy: number[]) {
   let historical = 0;
   return indexed.map(({ row, id, sx, client, invalidSubscription }) => {
     if (row['ID Venta'] === null) return {code:'historical_missing_id', sheetRow:legacy[historical++]};
-    if (!uuid.test(id)) return {code:'invalid_external_id'};
-    if (ids.get(id)! > 1) return {id,code:'ambiguous_id'};
-    if (invalidSubscription) return {id,code:'invalid_sale'};
+    const sheetRow = typeof row['Fila de origen'] === 'number' ? row['Fila de origen'] : undefined;
+    const issue = (code: string, validId = id) => ({
+      ...(validId ? { id: validId } : {}), code, ...(sheetRow ? { sheetRow } : {}),
+    });
+    if (!uuid.test(id)) return issue('invalid_external_id', '');
+    if (ids.get(id)! > 1) return issue('ambiguous_id');
+    if (invalidSubscription) return issue('invalid_sale');
     const clients = subscriptions.get(sx);
     if (clients && ((clients.get(client) ?? 0) > 1 || (clients.size > 1 && clients.has('')))) {
-      return {id,code:'ambiguous_subscription'};
+      return issue('ambiguous_subscription');
     }
     const parsed = parseSale(row);
-    if (!parsed.sale) return {id,code:parsed.issue!.code};
+    if (!parsed.sale) return issue(parsed.issue!.code);
     const sale = parsed.sale;
-    return {id,sale};
+    return {id,sale,...(sheetRow ? {sheetRow} : {})};
   });
 }
 

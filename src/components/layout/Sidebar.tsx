@@ -61,7 +61,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ...(['admin', 'supervisor', 'gerente', 'direccion'].includes(currentUser.role)
           ? [{ id: 'operations-parte-diario', label: 'Parte Diario' }]
           : []),
-        { id: 'operations-cantadas', label: 'OP Cantadas' },
+        ...(['admin', 'supervisor', 'gerente', 'direccion'].includes(currentUser.role)
+          ? [{ id: 'operations-cantadas', label: 'OP Cantadas' }]
+          : []),
+        ...(['admin', 'direccion'].includes(currentUser.role)
+          ? [{ id: 'operations-cantadas-reconciliation', label: 'Conciliación de ventas' }]
+          : []),
         { id: 'operations-presentations', label: 'Presentaciones' },
         { id: 'operations-scoring', label: 'Scoring' },
       ],

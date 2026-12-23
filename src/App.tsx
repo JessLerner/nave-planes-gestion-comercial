@@ -11,6 +11,8 @@ import { Sidebar } from './components/layout/Sidebar';
 import { PacingDashboard } from './components/pacing/PacingDashboard';
 import { CrmLeadsModule } from './components/crm/CrmLeadsModule';
 import { OperationsModule } from './components/operations/OperationsModule';
+import { CantadasModule } from './components/operations/CantadasModule';
+import { CantadasReconciliation } from './components/operations/CantadasReconciliation';
 import { ParteDiarioModule } from './components/operations/ParteDiarioModule';
 import { PriceListModule } from './components/prices/PriceListModule';
 import { HrAndAdvancesModule } from './components/hr/HrAndAdvancesModule';
@@ -44,14 +46,14 @@ function MainLayout() {
   }, [canManageEtl, activeTab]);
 
   const openTab = (tab: string) => {
-    const workspace = tab === 'operations-parte-diario' ? tab
+    const workspace = ['operations-parte-diario', 'operations-cantadas', 'operations-cantadas-reconciliation'].includes(tab) ? tab
       : tab.startsWith('operations-') ? 'operations' : tab.startsWith('hr-') ? 'hr' : tab;
     setVisitedTabs(current => new Set([...current, workspace]));
     setActiveTab(tab);
   };
 
   const activeWorkspace = activeTab.startsWith('operations-') ? 'operations' : activeTab.startsWith('hr-') ? 'hr' : activeTab;
-  const operationView = activeTab === 'operations-scoring' ? 'scoring' : activeTab === 'operations-presentations' ? 'presentations' : 'cantadas';
+  const operationView = activeTab === 'operations-scoring' ? 'scoring' : 'presentations';
   const hrView = (activeTab.startsWith('hr-') ? activeTab.slice(3) : 'advances') as 'advances' | 'turnover' | 'legajos' | 'incorporations' | 'departures';
 
   return (
@@ -78,7 +80,9 @@ function MainLayout() {
           <div className="max-w-7xl mx-auto pb-12">
             {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard onOpenFox={() => openTab('crm')} /></div>}
             {visitedTabs.has('crm') && <div className={activeTab === 'crm' ? '' : 'hidden'}><CrmLeadsModule /></div>}
-            {visitedTabs.has('operations') && <div className={activeWorkspace === 'operations' && activeTab !== 'operations-parte-diario' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
+            {visitedTabs.has('operations') && <div className={activeTab === 'operations-scoring' || activeTab === 'operations-presentations' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
+            {visitedTabs.has('operations-cantadas') && <div className={activeTab === 'operations-cantadas' ? '' : 'hidden'}><CantadasModule active={activeTab === 'operations-cantadas'} /></div>}
+            {visitedTabs.has('operations-cantadas-reconciliation') && <CantadasReconciliation active={activeTab === 'operations-cantadas-reconciliation'} />}
             {visitedTabs.has('operations-parte-diario') && <div className={activeTab === 'operations-parte-diario' ? '' : 'hidden'}><ParteDiarioModule active={activeTab === 'operations-parte-diario'} /></div>}
             {visitedTabs.has('prices') && <div className={activeTab === 'prices' ? '' : 'hidden'}><PriceListModule /></div>}
             {visitedTabs.has('hr') && <div className={activeWorkspace === 'hr' ? '' : 'hidden'}><HrAndAdvancesModule initialSubTab={hrView} /></div>}

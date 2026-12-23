@@ -57,6 +57,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'CRM, Marketing & Reparto de Datos';
       case 'operations':
         return 'Operaciones & Auditoría de Scoring';
+      case 'operations-parte-diario':
+        return 'Operaciones & Scoring / Parte Diario';
       case 'operations-cantadas':
         return 'Operaciones & Scoring / OP Cantadas';
       case 'operations-presentations':

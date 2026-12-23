@@ -11,6 +11,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { PacingDashboard } from './components/pacing/PacingDashboard';
 import { CrmLeadsModule } from './components/crm/CrmLeadsModule';
 import { OperationsModule } from './components/operations/OperationsModule';
+import { ParteDiarioModule } from './components/operations/ParteDiarioModule';
 import { PriceListModule } from './components/prices/PriceListModule';
 import { HrAndAdvancesModule } from './components/hr/HrAndAdvancesModule';
 import { CarteraMoraModule } from './components/cartera/CarteraMoraModule';
@@ -43,7 +44,8 @@ function MainLayout() {
   }, [canManageEtl, activeTab]);
 
   const openTab = (tab: string) => {
-    const workspace = tab.startsWith('operations-') ? 'operations' : tab.startsWith('hr-') ? 'hr' : tab;
+    const workspace = tab === 'operations-parte-diario' ? tab
+      : tab.startsWith('operations-') ? 'operations' : tab.startsWith('hr-') ? 'hr' : tab;
     setVisitedTabs(current => new Set([...current, workspace]));
     setActiveTab(tab);
   };
@@ -76,7 +78,8 @@ function MainLayout() {
           <div className="max-w-7xl mx-auto pb-12">
             {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard onOpenFox={() => openTab('crm')} /></div>}
             {visitedTabs.has('crm') && <div className={activeTab === 'crm' ? '' : 'hidden'}><CrmLeadsModule /></div>}
-            {visitedTabs.has('operations') && <div className={activeWorkspace === 'operations' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
+            {visitedTabs.has('operations') && <div className={activeWorkspace === 'operations' && activeTab !== 'operations-parte-diario' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
+            {visitedTabs.has('operations-parte-diario') && <div className={activeTab === 'operations-parte-diario' ? '' : 'hidden'}><ParteDiarioModule /></div>}
             {visitedTabs.has('prices') && <div className={activeTab === 'prices' ? '' : 'hidden'}><PriceListModule /></div>}
             {visitedTabs.has('hr') && <div className={activeWorkspace === 'hr' ? '' : 'hidden'}><HrAndAdvancesModule initialSubTab={hrView} /></div>}
             {visitedTabs.has('cartera') && <div className={activeTab === 'cartera' ? '' : 'hidden'}><CarteraMoraModule /></div>}

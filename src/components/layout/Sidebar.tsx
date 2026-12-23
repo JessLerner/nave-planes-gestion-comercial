@@ -58,6 +58,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeColor: 'bg-amber-500/20 text-amber-300 border border-amber-500/30',
       description: 'Ventas, peritajes y calidad',
       children: [
+        ...(['admin', 'supervisor', 'gerente', 'direccion'].includes(currentUser.role)
+          ? [{ id: 'operations-parte-diario', label: 'Parte Diario' }]
+          : []),
         { id: 'operations-cantadas', label: 'OP Cantadas' },
         { id: 'operations-presentations', label: 'Presentaciones' },
         { id: 'operations-scoring', label: 'Scoring' },

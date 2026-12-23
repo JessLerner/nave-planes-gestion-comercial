@@ -23,8 +23,9 @@ export interface ModeloPlanItem {
 }
 
 export interface EquipoVenta {
-  supervisor: string; // Fila 18 cabecera (Supervisor / Equipo)
-  vendedores: string[]; // Vendedores listados debajo
+  id: string;
+  supervisor: string;
+  vendedores: Array<{ id: string; name: string }>;
 }
 
 export interface ReferenceData {

@@ -41,6 +41,7 @@ interface ParteDiarioFormProps {
   onSubmit?: (formData: VentaFormData) => Promise<void>;
   isSubmitting: boolean;
   initialValues?: Partial<VentaFormData>;
+  fixedTeam?: boolean;
 }
 
 const getVehicleLabel = (item: Pick<ModeloPlanItem, 'vehiculo' | 'modelo'>) =>
@@ -60,6 +61,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
   onSubmit,
   isSubmitting,
   initialValues,
+  fixedTeam,
 }) => {
   // Form State
   const [idVenta] = useState(() => crypto.randomUUID());
@@ -321,7 +323,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
   const availableVendedores = useMemo(() => {
     if (!equipoVenta) return [];
     const team = referenceData.equiposDeVenta.find(
-      (eq) => eq.supervisor.toLowerCase() === equipoVenta.toLowerCase()
+      (eq) => eq.id === equipoVenta
     );
     return team ? team.vendedores : [];
   }, [equipoVenta, referenceData.equiposDeVenta]);
@@ -339,6 +341,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
 
     if (!fecha) errors.push('Fecha');
     if (!cliente.trim()) errors.push('Cliente');
+    if (!numSuscripcion.trim()) errors.push('Nº Suscripción/DNI');
 
     if (!marca) errors.push('Marca');
     if (!modelo) errors.push('Modelo');
@@ -494,6 +497,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
               type="date"
               id="input-fecha"
               value={fecha}
+              readOnly
               onChange={(e) => setFecha(e.target.value)}
               className="w-full rounded-xl border border-slate-700 bg-slate-800/90 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 transition"
               required
@@ -522,15 +526,12 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             />
           </div>
 
-          {/* 3. N° Suscripción (PRIMARY KEY) */}
+          {/* 3. Identificador comercial de origen */}
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
+            <label htmlFor="input-num-suscripcion" className="block text-xs font-semibold text-slate-300 mb-1.5">
               <span className="flex items-center gap-1.5">
                 <Hash className="h-3.5 w-3.5 text-emerald-400" />
-                3. N° Suscripción
-              </span>
-              <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                Opcional
+                3. Nº Suscripción/DNI *
               </span>
             </label>
             <input
@@ -540,6 +541,8 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
               onBlur={() => markTouched('numSuscripcion')}
               onChange={(e) => setNumSuscripcion(e.target.value)}
               placeholder="Ej: 849201"
+              maxLength={160}
+              required
               className="w-full rounded-xl border border-slate-700 bg-slate-800/90 px-3.5 py-2.5 text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:border-emerald-500 focus:ring-emerald-500 transition"
             />
           </div>
@@ -1164,6 +1167,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             <select
               id="select-equipo-venta"
               value={equipoVenta}
+              disabled={fixedTeam}
               onChange={handleEquipoChange}
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none focus:ring-1 transition ${
                 !equipoVenta
@@ -1174,7 +1178,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             >
               <option value="">-- Seleccionar Equipo --</option>
               {referenceData.equiposDeVenta.map((eq) => (
-                <option key={eq.supervisor} value={eq.supervisor} className="bg-slate-900 text-white">
+                <option key={eq.id} value={eq.id} className="bg-slate-900 text-white">
                   {eq.supervisor}
                 </option>
               ))}
@@ -1212,8 +1216,8 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
                 {!equipoVenta ? 'Primero elija Equipo' : '-- Seleccionar Vendedor --'}
               </option>
               {availableVendedores.map((v) => (
-                <option key={v} value={v} className="bg-slate-900 text-white">
-                  {v}
+                <option key={v.id} value={v.id} className="bg-slate-900 text-white">
+                  {v.name}
                 </option>
               ))}
             </select>

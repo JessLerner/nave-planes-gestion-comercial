@@ -32,6 +32,9 @@ type Environment = {
   SCORING_GOOGLE_KEY?: string;
   SCORING_SNAPSHOT_KV?: ScoringSnapshotStore;
   SCORING_SNAPSHOT_SHA256?: string;
+  APP_CONTROL_VENTAS_URL?: string;
+  NAVE_VENTAS_EXPORT_TOKEN?: string;
+  NAVE_PARTE_DIARIO_WRITE_ENABLED?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -56,6 +59,7 @@ const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/presentation-ingestion-diagnostic': () => import('../api/presentation-ingestion-diagnostic'),
   '/api/presentation-sales': () => import('../api/presentation-sales'),
   '/api/operations': () => import('../api/operations'),
+  '/api/parte-diario': () => import('../api/parte-diario'),
   '/api/seller-source-review': () => import('../api/seller-source-review'),
   '/api/price-lists': () => import('../api/price-lists'),
   '/api/public-config': () => import('../api/public-config'),
@@ -99,6 +103,9 @@ function configureLegacyEnvironment(environment: Environment) {
   process.env.SCORING_SHEETS_CONFIG = environment.SCORING_SHEETS_CONFIG ?? '';
   process.env.SCORING_GOOGLE_EMAIL = environment.SCORING_GOOGLE_EMAIL ?? '';
   process.env.SCORING_GOOGLE_KEY = environment.SCORING_GOOGLE_KEY ?? '';
+  process.env.APP_CONTROL_VENTAS_URL = environment.APP_CONTROL_VENTAS_URL ?? '';
+  process.env.NAVE_VENTAS_EXPORT_TOKEN = environment.NAVE_VENTAS_EXPORT_TOKEN ?? '';
+  process.env.NAVE_PARTE_DIARIO_WRITE_ENABLED = environment.NAVE_PARTE_DIARIO_WRITE_ENABLED ?? '';
 }
 
 async function bodyFor(request: Request) {

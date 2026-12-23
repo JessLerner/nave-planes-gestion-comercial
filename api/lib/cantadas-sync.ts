@@ -3,7 +3,9 @@ import { prepare, readExport, source } from '../../supabase/functions/sync-app-c
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
 
-export async function reconcileCantadas(options: { endpoint: string; exportToken: string; sourceId?: string }) {
+export async function reconcileCantadas(options: {
+  endpoint: string; exportToken: string; sourceId?: string; expected?: Record<string, string | number>;
+}) {
   const database = await pool.connect();
   try {
     await database.query('begin');
@@ -14,6 +16,11 @@ export async function reconcileCantadas(options: { endpoint: string; exportToken
     const prepared = prepare(rows, legacy);
     let entries = options.sourceId ? prepared.filter(entry => entry.id === options.sourceId) : prepared;
     if (options.sourceId && entries.length !== 1) throw Error('unconfirmed_source');
+    if (options.expected) {
+      const actual = entries[0]?.sale?.cantada?.rawFields;
+      if (!actual || Object.entries(options.expected).some(([field, value]) =>
+        !Object.hasOwn(actual, field) || (actual[field] ?? '') !== value)) throw Error('unconfirmed_edit');
+    }
     if (!options.sourceId) {
       const snapshot = await database.query<{ external_id: string; revision: string | null; deleted: boolean }>(
         `select o.external_id,o.cantada_source->>'revision' revision,o.cantada_deleted_at is not null as deleted

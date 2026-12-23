@@ -31,6 +31,8 @@ export async function readExport(url: string, token: string, send = fetch, actio
     return snapshots && /^[0-9a-f]{64}$/.test(snapshots.revision) &&
       snapshots.fields && typeof snapshots.fields === 'object' && !Array.isArray(snapshots.fields) &&
       Object.values(snapshots.fields).every(value => value === null || typeof value === 'string') &&
+      snapshots.rawFields && typeof snapshots.rawFields === 'object' && !Array.isArray(snapshots.rawFields) &&
+      Object.values(snapshots.rawFields).every(value => value === null || ['string','number','boolean'].includes(typeof value)) &&
       (snapshots.dni === null || typeof snapshots.dni === 'string') &&
       Number.isSafeInteger(row['Fila de origen']) && row['Fila de origen'] >= 2;
   })) throw Error('invalid_contract');

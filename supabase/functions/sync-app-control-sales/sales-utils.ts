@@ -17,7 +17,8 @@ export type ParsedSale = {
   sellerName: string;
   teamName: string | null;
   leadSource: string | null;
-  cantada?: { revision: string; fields: Record<string, string | null>; dni: string | null };
+  cantada?: { revision: string; fields: Record<string, string | null>;
+    rawFields: Record<string, string | number | boolean | null>; dni: string | null };
 
 };
 

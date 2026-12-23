@@ -1,7 +1,8 @@
 -- Source projection for OP Cantadas. Keep the existing operation UUID, receipts and importer.
 alter table public.sales_operations
   add column cantada_source jsonb check (cantada_source is null or jsonb_typeof(cantada_source) = 'object'),
-  add column cantada_deleted_at timestamptz;
+  add column cantada_deleted_at timestamptz,
+  add constraint sales_operations_cantada_baja_status check (cantada_deleted_at is null or status='caido');
 alter table public.source_sync_runs add column cantadas_full_snapshot boolean not null default false;
 
 create table public.cantada_changes (

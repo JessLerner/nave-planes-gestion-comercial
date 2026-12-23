@@ -182,7 +182,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
       throw new Rejected(502, 'No se confirmó el cambio en ID Ventas. Reintentá esta misma edición.');
     }
-    const run = await reconcileCantadas({ endpoint, exportToken: process.env.NAVE_VENTAS_EXPORT_TOKEN!, sourceId });
+    const run = await reconcileCantadas({ endpoint, exportToken: process.env.NAVE_VENTAS_EXPORT_TOKEN!, sourceId, expected: fields ?? undefined });
     if (run.errors) throw new Rejected(409, 'El cambio en ID Ventas requiere conciliación antes de confirmarse en OP Cantadas.');
     const audited = await pool.query(
       `update public.cantada_changes audit set applied_at=now(),after_value=sale.cantada_source

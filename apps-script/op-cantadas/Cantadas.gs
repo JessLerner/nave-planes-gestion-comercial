@@ -45,6 +45,10 @@ function cantadasSheetExport(ss) {
     row['OP Cantadas'] = {
       revision: cantadasRevision(raw[i], formulas[i], displayed[i]),
       fields: Object.fromEntries(columns.map(([name, col]) => [name, col < 0 || displayed[i][col] === '' ? null : displayed[i][col]])),
+      rawFields: Object.fromEntries(columns.map(([name, col]) => {
+        const value = col < 0 ? null : raw[i][col];
+        return [name, value === '' ? null : value instanceof Date ? dateValue(value) : value];
+      })),
       dni: dni < 0 || displayed[i][dni] === '' ? null : displayed[i][dni],
     };
   }

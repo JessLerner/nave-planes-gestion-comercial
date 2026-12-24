@@ -3,13 +3,13 @@ import { parseSale, text, valueFor, type SheetRow, type ParsedSale } from './sal
 export const source = 'app_control_operaciones:id_ventas';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-export async function readExport(url: string, token: string, send = fetch, action = 'exportIdVentas') {
+async function readExportPage(url: string, token: string, send: typeof fetch, action: string, offset?: number, snapshot?: string) {
   const endpoint = new URL(url);
   if (endpoint.origin !== 'https://script.google.com' || endpoint.username || endpoint.password ||
       endpoint.search || endpoint.hash || !/^\/macros\/s\/[\w-]+\/exec$/.test(endpoint.pathname)) throw Error('invalid_endpoint');
   const options = { redirect: 'manual' as const, signal: AbortSignal.timeout(30000) };
   let response = await send(endpoint, { ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({action, token}) });
+    body: JSON.stringify({action, token, offset, snapshot}) });
   if ([302,303].includes(response.status)) {
     const redirect = new URL(response.headers.get('location') || '', endpoint);
     if (redirect.origin !== 'https://script.googleusercontent.com' || redirect.username || redirect.password) throw Error('invalid_redirect');
@@ -36,7 +36,35 @@ export async function readExport(url: string, token: string, send = fetch, actio
       (snapshots.dni === null || typeof snapshots.dni === 'string') &&
       Number.isSafeInteger(row['Fila de origen']) && row['Fila de origen'] >= 2;
   })) throw Error('invalid_contract');
-  return { rows: rows as SheetRow[], legacy: legacy as number[] };
+  return { rows: rows as SheetRow[], legacy: legacy as number[], next: payload.data.next as unknown,
+    snapshot: payload.data.snapshot as unknown, total: payload.data.total as unknown };
+}
+
+export async function readExport(url: string, token: string, send = fetch, action = 'exportIdVentas') {
+  if (action !== 'exportCantadas') {
+    const { rows, legacy } = await readExportPage(url, token, send, action);
+    return { rows, legacy };
+  }
+  const rows: SheetRow[] = [];
+  const legacy: number[] = [];
+  let snapshot: string | undefined;
+  let total: number | undefined;
+  for (;;) {
+    const page = await readExportPage(url, token, send, action, rows.length, snapshot);
+    if (typeof page.snapshot !== 'string' || !/^[0-9a-f]{64}$/.test(page.snapshot) ||
+        typeof page.total !== 'number' || !Number.isSafeInteger(page.total) || page.total < 0 ||
+        (snapshot !== undefined && (snapshot !== page.snapshot || total !== page.total))) throw Error('invalid_contract');
+    snapshot = page.snapshot;
+    total = page.total;
+    rows.push(...page.rows);
+    legacy.push(...page.legacy);
+    if (rows.length > total) throw Error('invalid_contract');
+    if (page.next === null) {
+      if (rows.length !== total) throw Error('invalid_contract');
+      return { rows, legacy };
+    }
+    if (!page.rows.length || page.next !== rows.length || rows.length >= total) throw Error('invalid_contract');
+  }
 }
 
 type PreparedEntry =

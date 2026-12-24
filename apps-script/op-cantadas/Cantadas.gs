@@ -25,7 +25,7 @@ function cantadasRange(ss) {
   return { sheet, width, height, index, idColumn };
 }
 
-function cantadasSheetExport(ss) {
+function cantadasSheetExport(ss, body) {
   // Reuse the v20 typed export for canonical ingestion. The separate display projection
   // supplies exact formatted cell values, including zeros and calculated balances.
   const result = exportIdVentas(ss);
@@ -53,7 +53,17 @@ function cantadasSheetExport(ss) {
     };
   }
   if (cursor !== result.idVentas.length) throw Error('cantadas_source_changed');
-  return { ...result, version: 1 };
+  const offset = body.offset === undefined ? 0 : body.offset;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > result.idVentas.length) throw Error('cantadas_invalid_page');
+  const snapshot = cantadasRevision(result.idVentas.map(row => [row['Fila de origen'], row['OP Cantadas'].revision]), [], []);
+  if (offset && body.snapshot !== snapshot) throw Error('cantadas_source_changed');
+  const idVentas = result.idVentas.slice(offset, offset + 750);
+  return {
+    idVentas,
+    filasSinId: idVentas.filter(row => row['ID Venta'] === null).map(row => row['Fila de origen']),
+    version: 1, snapshot, total: result.idVentas.length,
+    next: offset + idVentas.length < result.idVentas.length ? offset + idVentas.length : null,
+  };
 }
 
 function cantadasApplyEdit(ss, body) {
@@ -69,14 +79,15 @@ function cantadasApplyEdit(ss, body) {
   const formulas = range.getFormulas()[0];
   const changes = [];
   for (const [field, value] of Object.entries(body.fields)) {
-    if (!Object.prototype.hasOwnProperty.call(CANTADAS_COLUMNS, field) || ['date', 'seller', 'team', 'remaining'].includes(field)) {
+    if (!Object.prototype.hasOwnProperty.call(CANTADAS_COLUMNS, field) || field === 'remaining') {
       throw Error('cantadas_protected_field');
     }
     const col = source.index([CANTADAS_COLUMNS[field]]);
     const valid = typeof value === 'number' ? Number.isFinite(value) && value >= 0
       : typeof value === 'string' && value.length <= 240 && !/^[=+@-]/.test(value.trim());
     if (col < 0 || formulas[col] || !valid) throw Error('cantadas_invalid_field');
-    if (current[col] !== value) changes.push([col, value]);
+    const stored = field === 'date' && current[col] instanceof Date ? dateValue(current[col]) : current[col];
+    if (stored !== value) changes.push([col, value]);
   }
   if (!changes.length) return { idVenta: body.idVenta };
   if (cantadasRevision(current, formulas, range.getDisplayValues()[0]) !== body.revision) throw Error('cantadas_stale_revision');
@@ -97,9 +108,43 @@ function cantadasApplyEdit(ss, body) {
 }
 
 function cantadasProducerAction(ss, body) {
+  const erase = body.action === 'deleteCantada';
   const write = body.action === 'editCantada';
-  const keyName = write ? 'NAVE_CANTADAS_WRITE_TOKEN' : 'NAVE_VENTAS_EXPORT_TOKEN';
+  const keyName = erase ? 'NAVE_CANTADAS_DELETE_TOKEN' : write ? 'NAVE_CANTADAS_WRITE_TOKEN' : 'NAVE_VENTAS_EXPORT_TOKEN';
   const secret = PropertiesService.getScriptProperties().getProperty(keyName);
   if (!secret || secret !== body.token) throw Error('Acceso denegado.');
-  return write ? cantadasApplyEdit(ss, body) : cantadasSheetExport(ss);
+  return erase ? cantadasDelete(ss, body) : write ? cantadasApplyEdit(ss, body) : cantadasSheetExport(ss, body);
+}
+
+function cantadasDelete(ss, body) {
+  const id = String(body.idVenta);
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ||
+      !/^[0-9a-f]{64}$/.test(String(body.revision))) throw Error('cantadas_invalid_delete');
+  const properties = PropertiesService.getScriptProperties();
+  const marker = 'cantadas_erase_' + id;
+  const stage = properties.getProperty(marker);
+  const source = cantadasRange(ss);
+  const candidates = ss.getSheets().flatMap(sheet => {
+    if (sheet.getLastRow() < 2 || !sheet.getLastColumn()) return [];
+    const headers = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
+    const col = headerIndex(headers, ['ID Venta']);
+    if (col < 0) return [];
+    return sheet.getRange(2,col+1,sheet.getLastRow()-1).getValues().flatMap(([value], i) =>
+      key(value) === id ? [{ sheet, row: i+2 }] : []);
+  });
+  if (!candidates.length && stage) return { idVenta: id, removed: true };
+  if (candidates.length !== 1 || candidates[0].sheet.getSheetId() !== source.sheet.getSheetId()) {
+    throw Error('cantadas_delete_ambiguous_or_archived');
+  }
+  if (stage === 'done') throw Error('cantadas_identity_reappeared');
+  const range = source.sheet.getRange(candidates[0].row,1,1,source.width);
+  if (cantadasRevision(range.getValues()[0],range.getFormulas()[0],range.getDisplayValues()[0]) !== body.revision) {
+    throw Error('cantadas_stale_revision');
+  }
+  // Marker contains only a UUID and the stage. It precedes the irreversible operation.
+  properties.setProperty(marker,'pending');
+  source.sheet.deleteRow(candidates[0].row);
+  SpreadsheetApp.flush();
+  properties.setProperty(marker,'done');
+  return { idVenta: id, removed: true };
 }

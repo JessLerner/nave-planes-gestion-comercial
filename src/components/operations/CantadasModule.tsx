@@ -3,8 +3,12 @@ import { FileCheck2, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { cantadaFields, isCantadaReadOnly, type CantadaField, type CantadaRow } from '../../types/cantadas';
 
-const heads = ['Fecha / Contrato', 'Cliente', 'Vehículo & Plan', 'Vendedor & Equipo', 'Cuota 1 / Cobrado', 'Condiciones', 'Acciones'];
-const tableGrid = 'xl:grid xl:grid-cols-[0.8fr_1.15fr_1.35fr_1.2fr_1.15fr_1.1fr_0.72fr]';
+const heads = ['Fecha / Contrato', 'Cliente', 'Vehículo & Plan', 'Vendedor & Equipo', 'Cuota 1 / Cobrado', 'Condiciones', 'Estado', 'Acciones'];
+const tableGrid = 'xl:grid xl:grid-cols-[0.8fr_1fr_1.15fr_1fr_1fr_1fr_0.8fr_1fr]';
+const states: Record<string, string> = {
+  pending_scoring: 'Cantada', apto_fabrica: 'Apta fábrica', ingresado_fabrica: 'Ingresada a fábrica', caido: 'Caída',
+  annulled: 'Anulada', deposit_cancelled: 'Seña cancelada', unresolved: 'Pendiente de conciliación',
+};
 const show = (value: string | null | undefined) => value || '—';
 const dateLabel = (value: string | null) => {
   const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
@@ -13,8 +17,12 @@ const dateLabel = (value: string | null) => {
   return cells ? `${cells[1].padStart(2, '0')}/${cells[2].padStart(2, '0')}/${cells[3]}` : show(value);
 };
 
-type Result = { rows: CantadaRow[]; brands: string[]; more: boolean; canEdit: boolean; editEnabled: boolean; deleteEnabled: boolean };
-type Dialog = { row: CantadaRow; action: 'edit' | 'delete' | 'present'; intent: string };
+type Result = {
+  rows: CantadaRow[]; brands: string[]; more: boolean; canEdit: boolean; editEnabled: boolean; deleteEnabled: boolean;
+  annulEnabled: boolean; syncEnabled: boolean; canViewPending: boolean; lastSync: string | null;
+  coverage: { total: number; pending: number; excluded: number; reconciled: number } | null;
+};
+type Dialog = { row: CantadaRow; action: 'edit' | 'delete' | 'present' | 'annul' | 'deposit_cancel'; intent: string };
 const numberInput = (amount: string) => {
   const clean = amount.replace(/[^\d.,]/g, '');
   if (clean.includes(',')) return clean.replace(/\./g, '').replace(',', '.');
@@ -49,10 +57,12 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
     const value = draft.row.fields[key] ?? '';
     return key === 'quota' || key === 'collected' ? numberInput(value) : value;
   };
-  const title = draft.action === 'present' ? 'Presentar operación' : draft.action === 'edit' ? 'Editar operación' : 'Eliminar operación';
+  const title = { present: 'Presentar operación', edit: 'Editar operación', delete: 'Eliminar operación',
+    annul: 'Anular operación', deposit_cancel: 'Cancelar seña' }[draft.action];
+  const informational = draft.action === 'present' || draft.action === 'deposit_cancel';
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || draft.action === 'present') return;
+    if (busy || informational) return;
     setBusy(true);
     setFeedback('');
     try {
@@ -71,12 +81,16 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
           <h3 id="cantadas-dialog-title" className="font-semibold text-white">{title}</h3>
           <button type="button" autoFocus aria-label="Cerrar" onClick={onClose} disabled={busy}><X className="h-4 w-4" /></button>
         </header>
-        {draft.action === 'present' ? (
-          <p className="text-sm text-slate-300">Dirección definirá el circuito de presentación en la próxima etapa.</p>
+        {informational ? (
+          <p className="text-sm text-slate-300">{draft.action === 'present'
+            ? 'Dirección definirá el circuito de presentación en la próxima etapa.'
+            : 'Dirección definirá las condiciones y los efectos de la cancelación de seña.'}</p>
         ) : (
           <form className="space-y-4" onSubmit={submit}>
             {draft.action === 'delete' ? (
-              <p className="text-sm text-slate-300">¿Confirmás dar de baja la operación {show(draft.row.fields.subscription)}?</p>
+              <p className="text-sm text-slate-300">La operación {show(draft.row.fields.subscription)} se eliminará de ID Ventas y NAVE.Plan. La acción es irreversible.</p>
+            ) : draft.action === 'annul' ? (
+              <p className="text-sm text-slate-300">La operación seguirá en OP Cantadas con estado Anulada.</p>
             ) : (
               <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
                 {cantadaFields.filter(([key]) => !isCantadaReadOnly(key)).map(([key, label]) => (
@@ -104,7 +118,7 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
             <div className="flex justify-end gap-3">
               <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border border-slate-700 px-3 py-2 text-xs">Cancelar</button>
               <button disabled={busy || (draft.action === 'edit' && !Object.keys(values).length)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                {busy ? 'Procesando…' : draft.action === 'delete' ? 'Confirmar baja' : 'Guardar cambios'}
+                {busy ? 'Procesando…' : draft.action === 'delete' ? 'Eliminar definitivamente' : draft.action === 'annul' ? 'Confirmar anulación' : 'Guardar cambios'}
               </button>
             </div>
           </form>
@@ -119,6 +133,10 @@ export function CantadasModule({ active }: { active: boolean }) {
   const token = session?.access_token;
   const [query, setQuery] = useState('');
   const [brand, setBrand] = useState('');
+  const [state, setState] = useState('');
+  const [pendingView, setPendingView] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
   const [page, setPage] = useState(0);
   const [reload, refresh] = useState(0);
   const [result, setResult] = useState<Result>();
@@ -132,7 +150,8 @@ export function CantadasModule({ active }: { active: boolean }) {
     const load = async () => {
       if (!relevant || document.visibilityState !== 'visible') return;
       try {
-        const params = new URLSearchParams({ q: query, brand, page: String(page) });
+        const params = new URLSearchParams({ q: query, brand, state, page: String(page) });
+        if (pendingView) params.set('view','pending');
         const response = await fetch('/api/cantadas?' + params, {
           cache: 'no-store', signal: controller.signal, headers: { Authorization: 'Bearer ' + token },
         });
@@ -158,9 +177,21 @@ export function CantadasModule({ active }: { active: boolean }) {
       window.removeEventListener('naveplan:sales-updated', load);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [brand, query, page, reload, active, token]);
+  }, [brand, query, state, pendingView, page, reload, active, token]);
 
   const open = (row: CantadaRow, action: Dialog['action']) => setDialog({ row, action, intent: crypto.randomUUID() });
+  const sync = async () => {
+    if (!token || syncing) return;
+    setSyncing(true);
+    setSyncMessage('');
+    try {
+      const outcome = await request(token, '', { action: 'refresh' });
+      setSyncMessage(outcome.message);
+      refresh(value => value + 1);
+    } catch (problem) {
+      setSyncMessage(problem instanceof Error ? problem.message : 'No se pudo actualizar ID Ventas.');
+    } finally { setSyncing(false); }
+  };
   return (
     <section aria-label="OP Cantadas" className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3">
@@ -177,6 +208,26 @@ export function CantadasModule({ active }: { active: boolean }) {
           <option value="">Todas las marcas</option>
           {result?.brands.map(name => <option key={name}>{name}</option>)}
         </select>
+        <select aria-label="Estado operativo" value={state} onChange={event => { setState(event.target.value); setPage(0); }}
+          className="rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-white">
+          <option value="">Todos los estados</option>
+          {Object.entries(states).filter(([key]) => pendingView === (key === 'unresolved'))
+            .map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <button type="button" disabled={syncing || !result?.syncEnabled} onClick={() => void sync()}
+          className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{syncing ? 'Actualizando…' : 'ACTUALIZAR'}</button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+        <span>Última sincronización {result?.lastSync ? new Intl.DateTimeFormat('es-AR', {
+          dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Argentina/Buenos_Aires',
+        }).format(new Date(result.lastSync)) : '—'}</span>
+        {result?.coverage && <span>Origen {result.coverage.total} · Conciliadas {result.coverage.reconciled} · Pendientes {result.coverage.pending} · Excluidas {result.coverage.excluded}</span>}
+        {result?.canViewPending && <button type="button" aria-pressed={pendingView}
+          className="rounded border border-slate-700 px-2 py-1"
+          onClick={() => { setPendingView(value => !value); setPage(0); setState(''); setBrand(''); }}>
+          {pendingView ? 'Ver operaciones conciliadas' : 'Ver pendientes de conciliación'}
+        </button>}
+        {syncMessage && <span role="status">{syncMessage}</span>}
       </div>
       {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
       <div role="table" aria-label="Ventas cantadas" aria-busy={loading}
@@ -206,16 +257,25 @@ export function CantadasModule({ active }: { active: boolean }) {
                 <div className="text-slate-400">Descuento {show(sale.approvedBy)}</div>
                 <div className="text-slate-400">Débito {show(sale.debit)}</div>
               </FieldGroup>
-              <FieldGroup index={6}>
+              <FieldGroup index={6}><span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">{states[row.state] ?? '—'}</span>
+                {row.issue && <span className="block text-amber-300">Revisar en Conciliación de ventas</span>}
+              </FieldGroup>
+              <FieldGroup index={7}>
                 {result.canEdit && <div className="flex items-center gap-1">
                   <button type="button" title={result.editEnabled && row.revision ? 'Editar operación' : 'Edición pendiente de habilitación o sincronización'}
                     aria-label="Editar operación" disabled={!result.editEnabled || !row.revision} onClick={() => open(row, 'edit')}
                     className="rounded p-1.5 text-blue-300 hover:bg-slate-800 disabled:opacity-40"><Pencil className="h-4 w-4" /></button>
-                  <button type="button" title={result.deleteEnabled ? 'Eliminar operación' : 'Baja pendiente de autorización'}
+                  <button type="button" title={result.deleteEnabled ? 'Eliminar operación' : 'Eliminación definitiva pendiente de habilitación'}
                     aria-label="Eliminar operación" disabled={!result.deleteEnabled} onClick={() => open(row, 'delete')}
                     className="rounded p-1.5 text-rose-300 hover:bg-slate-800 disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>
                 </div>}
-                {user?.role === 'supervisor' && <button type="button" onClick={() => open(row, 'present')} className="rounded bg-blue-600 px-2 py-1.5 text-[10px] font-semibold text-white">PRESENTAR</button>}
+                {user?.role === 'supervisor' && <div className="flex flex-wrap gap-1">
+                  <button type="button" onClick={() => open(row, 'present')} className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white">PRESENTAR</button>
+                  <button type="button" disabled={!result.annulEnabled || row.state === 'annulled'} onClick={() => open(row, 'annul')}
+                    className="rounded border border-amber-700 px-2 py-1 text-[10px] text-amber-200 disabled:opacity-50">ANULAR</button>
+                  <button type="button" onClick={() => open(row, 'deposit_cancel')}
+                    className="rounded border border-slate-600 px-2 py-1 text-[10px] text-slate-200">CANCELAR SEÑA</button>
+                </div>}
               </FieldGroup>
             </div>
           );

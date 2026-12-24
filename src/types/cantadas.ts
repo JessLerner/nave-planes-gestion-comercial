@@ -11,7 +11,7 @@ export const cantadaFields = [
 export type CantadaField = typeof cantadaFields[number][0];
 // Display values are the cell text from Sheets. DNI is search-only.
 export type CantadaValues = Record<CantadaField, string | null>;
-export const cantadaReadOnly = ['date', 'seller', 'team', 'remaining'] as const;
+export const cantadaReadOnly = ['remaining'] as const;
 export const isCantadaReadOnly = (key: CantadaField) =>
   (cantadaReadOnly as readonly CantadaField[]).includes(key);
-export type CantadaRow = { id: string; revision: string | null; fields: CantadaValues };
+export type CantadaRow = { id: string; revision: string | null; fields: CantadaValues; state: string; issue?: string };

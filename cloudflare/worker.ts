@@ -39,6 +39,8 @@ type Environment = {
   NAVE_CANTADAS_EDIT_ENABLED?: string;
   NAVE_CANTADAS_DELETE_ENABLED?: string;
   NAVE_CANTADAS_WRITE_TOKEN?: string;
+  NAVE_CANTADAS_DELETE_TOKEN?: string;
+  NAVE_CANTADAS_ANNUL_ENABLED?: string;
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
@@ -112,8 +114,11 @@ function configureLegacyEnvironment(environment: Environment) {
   process.env.NAVE_VENTAS_EXPORT_TOKEN = environment.NAVE_VENTAS_EXPORT_TOKEN ?? '';
   process.env.NAVE_PARTE_DIARIO_WRITE_ENABLED = environment.NAVE_PARTE_DIARIO_WRITE_ENABLED ?? '';
   process.env.NAVE_CANTADAS_EDIT_ENABLED = environment.NAVE_CANTADAS_EDIT_ENABLED ?? '';
+  process.env.NAVE_CANTADAS_SYNC_ENABLED = environment.NAVE_CANTADAS_SYNC_ENABLED ?? '';
   process.env.NAVE_CANTADAS_DELETE_ENABLED = environment.NAVE_CANTADAS_DELETE_ENABLED ?? '';
   process.env.NAVE_CANTADAS_WRITE_TOKEN = environment.NAVE_CANTADAS_WRITE_TOKEN ?? '';
+  process.env.NAVE_CANTADAS_DELETE_TOKEN = environment.NAVE_CANTADAS_DELETE_TOKEN ?? '';
+  process.env.NAVE_CANTADAS_ANNUL_ENABLED = environment.NAVE_CANTADAS_ANNUL_ENABLED ?? '';
 }
 
 async function bodyFor(request: Request) {

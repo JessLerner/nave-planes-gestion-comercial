@@ -1,17 +1,57 @@
 -- Source projection for OP Cantadas. Keep the existing operation UUID, receipts and importer.
 alter table public.sales_operations
-  add column cantada_source jsonb check (cantada_source is null or jsonb_typeof(cantada_source) = 'object'),
-  add column cantada_deleted_at timestamptz,
-  add constraint sales_operations_cantada_baja_status check (cantada_deleted_at is null or status='caido');
+  add column cantada_source jsonb check (cantada_source is null or jsonb_typeof(cantada_source) = 'object');
 alter table public.source_sync_runs add column cantadas_full_snapshot boolean not null default false;
+alter table public.sales_operations add column cantada_state text
+  check (cantada_state is null or cantada_state in ('annulled','deposit_cancelled'));
+alter table public.source_sync_runs add column cantadas_pending integer,
+  add column cantadas_excluded integer;
+
+-- Rows lacking a verified organizational identity are only visible to global reviewers.
+create table public.cantadas_unresolved (
+  run_id uuid not null references public.source_sync_runs(id) on delete cascade,
+  source_row integer not null check (source_row >= 2),
+  fields jsonb not null,
+  search_dni text,
+  source_key text,
+  reason text not null,
+  primary key (run_id,source_row)
+);
+alter table public.cantadas_unresolved enable row level security;
+revoke all on public.cantadas_unresolved from public, anon, authenticated, service_role;
+
+create table public.cantada_activity (
+  event_id uuid primary key,
+  actor_id uuid not null,
+  action text not null check (action in ('annul','deposit_cancel','edit','delete')),
+  occurred_at timestamptz not null default now()
+);
+alter table public.cantada_activity enable row level security;
+revoke all on public.cantada_activity from public, anon, authenticated, service_role;
+
+-- Pending intent plus permanent anti-replay key. No sale values are retained here.
+create table public.cantada_erasures (
+  intent uuid primary key,
+  source_id uuid not null unique,
+  operation_id uuid unique,
+  actor_id uuid not null,
+  source_revision text,
+  completed_at timestamptz
+);
+alter table public.cantada_erasures enable row level security;
+revoke all on public.cantada_erasures from public, anon, authenticated, service_role;
+grant select (source_id) on public.cantada_erasures to service_role;
 
 create table public.cantada_changes (
   id uuid primary key,
   operation_id uuid not null references public.sales_operations(id),
   actor_id uuid not null,
-  action text not null check (action in ('edit', 'delete')),
+  action text not null check (action = 'edit'),
   before_value jsonb not null,
   requested jsonb,
+  target_seller_id uuid,
+  target_team_id uuid,
+  target_date date,
   after_value jsonb,
   created_at timestamptz not null default now(),
   applied_at timestamptz
@@ -22,13 +62,13 @@ create unique index cantada_changes_one_pending_edit on public.cantada_changes (
   where action='edit' and applied_at is null;
 
 create index sales_operations_cantadas_scope on public.sales_operations (operation_date desc, id desc)
-  where cantada_deleted_at is null and starts_with(external_id,'app_control_operaciones:id_ventas:');
+  where starts_with(external_id,'app_control_operaciones:id_ventas:');
 
 create or replace function public.finish_app_control_sales(p_run uuid, p_rows jsonb, p_failure text default null)
 returns integer language plpgsql security invoker set search_path = '' as $$
 declare
   entry jsonb; sale jsonb; identity_key text; sx text; issue text;
-  seller uuid; team uuid; operation_date date; operation uuid; failures integer := 0;
+  seller uuid; team uuid; operation_date date; operation uuid; correction uuid; failures integer := 0;
   origin constant text := 'app_control_operaciones:id_ventas';
 begin
   perform 1 from public.source_sync_runs where id=p_run and source_key=origin and run_status='running' for update;
@@ -45,11 +85,51 @@ begin
       identity_key := origin || ':' || ((entry->>'id')::uuid)::text;
       sx := nullif(btrim(sale->>'subscriptionNumber'),'');
       issue := entry->>'code';
+      if exists (select 1 from public.cantada_erasures e where e.source_id=(entry->>'id')::uuid) then
+            insert into public.source_sync_errors(run_id,source_key,error_code,error_message,source_sheet_row)
+            values(p_run,null,'excluded_erase_intent','Identidad en eliminación administrativa.',(entry->>'sheetRow')::integer);
+            failures := failures+1;
+            continue;
+      end if;
       if issue is null then
         begin
-          -- A tombstone is keyed by the existing operation identity and survives every import.
-          if exists (select 1 from public.sales_operations o where o.external_id=identity_key and o.cantada_deleted_at is not null) then continue; end if;
           operation_date := (sale->>'operationDate')::date;
+          correction := null;
+          seller := null;
+          team := null;
+          if sale ? 'cantada' then
+            -- Only a server-authorized, audited correction may reassign an existing sale.
+            select c.id,c.target_seller_id,c.target_team_id into correction,seller,team
+            from public.cantada_changes c
+            join public.sales_operations o on o.id=c.operation_id and o.external_id=identity_key
+            where c.applied_at is null and c.target_date=operation_date
+              and c.target_seller_id is not null and c.target_team_id is not null
+              and not exists (
+                select 1 from jsonb_each(c.requested->'fields') e
+                where coalesce(sale->'cantada'->'rawFields'->e.key,'null'::jsonb)
+                      is distinct from case when e.value='""'::jsonb then 'null'::jsonb else e.value end
+              );
+          end if;
+          if sale ? 'cantada' and not exists (
+              select 1 from public.sales_operations o where o.external_id=identity_key
+            ) and exists (
+              select 1 from public.seller_source_review_decisions d
+              where d.source_key=origin and d.classification='convencional'
+              and lower(btrim(d.source_name))=lower(btrim(sale->>'sellerName'))
+              and operation_date between d.valid_from and d.valid_until
+            ) and not exists (
+              select 1 from public.seller_source_review_decisions d
+              where d.source_key=origin and d.classification='plan'
+              and lower(btrim(d.source_name))=lower(btrim(sale->>'sellerName'))
+              and operation_date between d.valid_from and d.valid_until
+            ) then
+            insert into public.source_sync_errors(run_id,source_key,error_code,error_message,source_sheet_row)
+            values(p_run,identity_key,'excluded_convencional','Clasificación de origen aprobada.',(entry->>'sheetRow')::integer);
+            failures := failures+1;
+            continue;
+          end if;
+          if correction is null then
+          if sale ? 'cantada' then
           select o.seller_id, o.team_id into seller,team
           from public.sales_operations o
           left join public.parte_diario_submissions native on native.operation_id=o.id
@@ -62,7 +142,8 @@ begin
               o.cantada_source->'fields'->>'seller' is not distinct from sale->'cantada'->'fields'->>'seller'
               and o.cantada_source->'fields'->>'team' is not distinct from sale->'cantada'->'fields'->>'team'
             ));
-          if not found then
+          end if;
+          if seller is null then
           select s.id, s.team_id into strict seller,team
           from public.sellers s
           where exists (
@@ -91,6 +172,7 @@ begin
               and operation_date between d.valid_from and d.valid_until;
           end if;
           end if;
+          end if;
           insert into public.sales_operations as existing
             (external_id,operation_date,client_name,brand,model,plan_type,cuota_1_value,total_collected,
              factory_account,used_car_flag,used_car_details,subscription_number,seller_id,team_id,lead_source,source_updated_at,source_sync_run_id,source_team_name,cantada_source)
@@ -98,6 +180,10 @@ begin
             (sale->>'cuota1Value')::numeric,(sale->>'totalCollected')::numeric,sale->>'factoryAccount',(sale->>'usedCarFlag')::boolean,
             nullif(sale->'usedCarDetails','null'::jsonb),sx,seller,team,sale->>'leadSource',now(),p_run,sale->>'teamName',sale->'cantada')
           on conflict(external_id) do update set
+            operation_date=case when correction is not null then excluded.operation_date else existing.operation_date end,
+            seller_id=case when correction is not null then excluded.seller_id else existing.seller_id end,
+            team_id=case when correction is not null then excluded.team_id else existing.team_id end,
+            source_team_name=case when correction is not null then excluded.source_team_name else existing.source_team_name end,
             subscription_number=case when excluded.cantada_source is not null then excluded.subscription_number
                                      else coalesce(existing.subscription_number,excluded.subscription_number) end,
             client_name=case when excluded.cantada_source is not null then excluded.client_name else existing.client_name end,
@@ -108,9 +194,8 @@ begin
             used_car_flag=excluded.used_car_flag,used_car_details=excluded.used_car_details,lead_source=excluded.lead_source,
             source_sync_run_id=p_run,source_updated_at=now()
           where exists(select 1 from public.source_sync_runs r where r.id=existing.source_sync_run_id and r.source_key=origin)
-            and existing.operation_date=excluded.operation_date and existing.seller_id=seller
-            and existing.cantada_deleted_at is null
-            and (excluded.cantada_source is null or existing.team_id is not distinct from team)
+            and (correction is not null or (existing.operation_date=excluded.operation_date and existing.seller_id=seller
+              and (excluded.cantada_source is null or existing.team_id is not distinct from team)))
             and (excluded.cantada_source is not null or (
               existing.client_name=excluded.client_name and existing.brand=excluded.brand
               and (sx is null or existing.subscription_number is null or lower(btrim(existing.subscription_number))=lower(sx))

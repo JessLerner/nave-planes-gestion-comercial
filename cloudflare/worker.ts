@@ -179,6 +179,7 @@ export default {
     } catch (error) {
       if (error instanceof Error && error.message === 'sync_busy') return;
       // Scheduled logs must not emit PostgreSQL details or source rows.
+      if (error instanceof Error && /^cantadas_sync_[a-z]+(?:_[A-Za-z0-9_]+)?$/.test(error.message)) throw error;
       throw Error('cantadas_sync_failed');
     }
   },

@@ -22,3 +22,13 @@ Referencia técnica 803c630. Contrato ActivityEvent de A6 en 1aaad5e y recordAct
 | administrativeDeletion | Sólo DEV A4, autorización administrativa y eliminación efectiva. UUID opaco de la mutación independiente de la operación. A6 descarta rol y resultado al persistir la eliminación. | Sin ID de venta, alcance, estado comercial, motivo, cantidades, importes, referencias recuperables ni valores anteriores. No confundir con anulación o baja. |
 
 Confirmar con DEV el UUID idempotente para eliminaciones y el lector de alcance. Sin esos requisitos no acoplar. La rama aislada necesita el contrato de tipos de A6. Control técnico sobre copia temporal con ambos archivos, sin integrar productores. Reversión mediante git revert del commit de adaptadores y matriz, sin restauración de datos.
+## Delta de Avisos e Incorporaciones
+
+| Hecho de servidor | Evidencia canónica | Proyección y límite |
+| --- | --- | --- |
+| Decisión sobre aviso de baja | staff_departure_notice_decisions.id, decided_by y decided_at, escritos por staff-departure-decisions. | Una decisión confirmada corresponde a avisos/status_change. El log de Legajos conserva la baja efectiva. Excluir motivo, notice_id, documentos, telegrama y datos del empleado. |
+| Decisión ordinaria de incorporación | incorporation_request_decisions, UUID de decisión, decided_by y decided_at. | Es un paso del expediente. El contrato de A6 en 1aaad5e requiere acordar cómo distinguir Incorporaciones en el catálogo antes de proyectarlo. Nunca derivar un alta de personal de una decisión intermedia. |
+| Alta directa de RR. HH. | authorize-direct-hire escribe staff_members, decisión y recibo rrhh_direct_authorized en la misma transacción. | Si se registra la autorización administrativa, usar únicamente incorporation_request_audit.id, actor_id y occurred_at. Suprimir la decisión gemela. Para el alta efectiva conservar una sola fuente en Legajos. |
+| Corrección reenviada y borrador eliminado | incorporation_request_audit distingue correction_resubmitted y draft_deleted. | Sólo UUID de mutación, actor, hora y acción. Para borradores privados, condicionar cualquier proyección a política explícita de visibilidad. Excluir request_id, metadata y contenido. |
+
+El productor debe resolver rol efectivo y alcance al confirmar cada hecho. Las políticas que permiten leer el expediente privado requieren una decisión propia antes de mostrar actividad a Gerencia. La matriz queda disponible para conciliación con DEV y A6.

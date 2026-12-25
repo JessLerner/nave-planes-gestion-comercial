@@ -32,3 +32,12 @@ Confirmar con DEV el UUID idempotente para eliminaciones y el lector de alcance.
 | Corrección reenviada y borrador eliminado | incorporation_request_audit distingue correction_resubmitted y draft_deleted. | Sólo UUID de mutación, actor, hora y acción. Para borradores privados, condicionar cualquier proyección a política explícita de visibilidad. Excluir request_id, metadata y contenido. |
 
 El productor debe resolver rol efectivo y alcance al confirmar cada hecho. Las políticas que permiten leer el expediente privado requieren una decisión propia antes de mostrar actividad a Gerencia. La matriz queda disponible para conciliación con DEV y A6.
+
+
+## Propuesta preparada para validación funcional de Dirección
+
+Para decisiones confirmadas de Incorporaciones, proyectar únicamente UUID de la decisión, fecha de servidor, actor autenticado, módulo incorporaciones y acción status_change. No incluir identificadores del expediente o postulante, motivos, documentos ni valores de campos.
+
+Resolver el gerente efectivo del supervisor asignado desde staff_members.effective_manager_staff_id dentro de la misma transacción y guardar ese gerente como alcance del evento. Si no se puede resolver un gerente activo, conservar el evento sólo para alcance global. Si la estructura cambia después de la decisión, el alcance corresponde al gerente efectivo al momento de la decisión. Administración y Dirección conservan lectura global. Gerencia vería sólo eventos cuya asignación coincida con su propio legajo de gerente efectivo. No otorgar acceso al expediente mediante el evento.
+
+Las decisiones de borradores privados y el detalle de las solicitudes no forman parte de esta propuesta. Una autorización de incorporación es una decisión administrativa y no se registra como alta de Legajos. La propuesta requiere agregar incorporaciones al catálogo de módulos y al control de la migración nueva antes de crear productores. No conectar los productores hasta confirmar la visibilidad y semántica con Dirección.

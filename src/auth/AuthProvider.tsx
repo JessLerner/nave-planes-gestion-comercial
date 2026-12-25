@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import type { Session } from '@supabase/supabase-js';
 import type { User } from '../types';
 import { getSupabaseClient } from './supabase';
+import { closePresenceSession, sendPresencePulse, startPresence } from '../services/activity/presence';
 
 type AuthState = {
   session: Session | null;
@@ -51,6 +52,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [mustSetPassword, setMustSetPassword] = useState(isPasswordSetupLink);
 
   const profileRead = React.useRef(0);
+  useEffect(() => {
+    if (!session || !user || user.id !== session.user.id) return;
+    const accessToken = session.access_token;
+    return startPresence((active, signal) => sendPresencePulse(accessToken, active, signal));
+  }, [session, user]);
+
   useEffect(() => {
     if (!session) return;
     // Invalidate other open tabs without sending identities, tokens or roster fields.
@@ -146,7 +153,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       return error ? { error: error.message } : {};
     },
-    signOut: async () => { await (await getSupabaseClient())?.auth.signOut(); },
+    signOut: async () => {
+      if (session) await closePresenceSession(session.access_token).catch(() => undefined);
+      await (await getSupabaseClient())?.auth.signOut();
+    },
     resetPassword: async email => {
       const supabase = await getSupabaseClient();
       if (!supabase) return { error: 'La conexión de acceso no está configurada.' };

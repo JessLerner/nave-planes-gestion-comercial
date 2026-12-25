@@ -3,6 +3,39 @@
 // Only an interaction flag leaves this tab. No key, target, location or tab ID.
 type Send = (active: boolean, signal: AbortSignal) => Promise<'ok' | 'revoked'>;
 
+const endpoint = '/api/activity/presence';
+
+export async function sendPresencePulse(
+  accessToken: string,
+  active: boolean,
+  signal: AbortSignal,
+): Promise<'ok' | 'revoked'> {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ active }),
+    signal,
+  });
+  if (response.status === 401 || response.status === 403) return 'revoked';
+  if (!response.ok) throw new Error('No se pudo actualizar la presencia.');
+  return 'ok';
+}
+
+export async function closePresenceSession(accessToken: string): Promise<void> {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ logout: true }),
+  });
+  if (!response.ok) throw new Error('No se pudo cerrar la presencia.');
+}
+
 export function startPresence(send: Send): () => void {
   let active = false;
   let stopped = false;

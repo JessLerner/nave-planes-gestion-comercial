@@ -83,6 +83,8 @@ export const Header: React.FC<HeaderProps> = ({
         return 'Bases de Datos & Conectores ETL';
       case 'extractor':
         return 'Extractor Google Sheets & Supabase SQL';
+      case 'activity':
+        return 'Actividad y Auditoría';
       default:
         return 'Panel de Gestión';
     }

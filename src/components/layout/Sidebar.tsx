@@ -8,6 +8,7 @@ import {
   Briefcase,
   PieChart,
   ShieldCheck,
+  Activity,
   Building,
   Car,
   Database,
@@ -110,6 +111,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             description: 'Sheets, archivos y CRM a Supabase SQL',
           },
         ]
+      : []),
+    ...(['admin','direccion','gerente'].includes(currentUser.role)
+      ? [{
+          id: 'activity',
+          label: 'Actividad y Auditoría',
+          icon: Activity,
+          badge: null,
+          description: 'Movimientos y disponibilidad del personal',
+        }]
       : []),
   ];
 

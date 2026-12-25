@@ -72,7 +72,7 @@ function Dashboard({load}:Props) {
       }
     }
     void update();
-    const id = window.setInterval(update,general?60000:30000);
+    const id = window.setInterval(update,300000);
     document.addEventListener('visibilitychange',update);
     return ()=>{controller.abort();window.clearInterval(id);document.removeEventListener('visibilitychange',update);};
   },[load,q,refresh,invalid]);

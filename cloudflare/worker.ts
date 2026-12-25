@@ -41,6 +41,8 @@ const handlers: Record<string, () => Promise<{ default: unknown }>> = {
   '/api/fox-user-mappings': () => import('../api/fox-user-mappings'),
   '/api/hr-import': () => import('../api/hr-import'),
   '/api/access-users': () => import('../api/access-users'),
+  '/api/activity': () => import('../api/activity'),
+  '/api/activity/presence': () => import('../api/activity-presence'),
   '/api/incorporation-requests': () => import('../api/incorporation-requests'),
   '/api/incorporation-documents': () => import('../api/incorporation-documents'),
   '/api/incorporation-drafts': () => import('../api/incorporation-drafts'),

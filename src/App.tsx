@@ -22,10 +22,12 @@ import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { LoginScreen } from './auth/LoginScreen';
 import { PasswordSetupScreen } from './auth/PasswordSetupScreen';
 import { FoxExtensionBridge } from './components/crm/FoxExtensionBridge';
+import { ActivityModule } from './components/activity/ActivityModule';
 
 function MainLayout() {
   const { currentUser } = useApp();
   const canManageEtl = currentUser.isPlatformOwner === true;
+  const canViewActivity = ['admin','direccion','gerente'].includes(currentUser.role);
   const [activeTab, setActiveTab] = useState<string>('pacing');
   // Keep every visited workspace mounted. Switching sections must never erase
   // an unfinished form, filters, preview or import selection.
@@ -37,10 +39,11 @@ function MainLayout() {
   // remaining mounted after a session/profile change as well as hiding them
   // from navigation.
   React.useEffect(() => {
-    if ((activeTab === 'database' || activeTab === 'extractor') && !canManageEtl) {
+    if (((activeTab === 'database' || activeTab === 'extractor') && !canManageEtl) ||
+        (activeTab === 'activity' && !canViewActivity)) {
       setActiveTab('pacing');
     }
-  }, [canManageEtl, activeTab]);
+  }, [canManageEtl, canViewActivity, activeTab]);
 
   const openTab = (tab: string) => {
     const workspace = tab.startsWith('operations-') ? 'operations' : tab.startsWith('hr-') ? 'hr' : tab;
@@ -82,6 +85,7 @@ function MainLayout() {
             {visitedTabs.has('cartera') && <div className={activeTab === 'cartera' ? '' : 'hidden'}><CarteraMoraModule /></div>}
             {canManageEtl && visitedTabs.has('database') && <div className={activeTab === 'database' ? '' : 'hidden'}><DatabaseConnectorsModule /></div>}
             {canManageEtl && visitedTabs.has('extractor') && <div className={activeTab === 'extractor' ? '' : 'hidden'}><ExtractorHubModule /></div>}
+            {canViewActivity && visitedTabs.has('activity') && <div className={activeTab === 'activity' ? '' : 'hidden'}><ActivityModule role={currentUser.role} identityKey={currentUser.id} /></div>}
           </div>
         </main>
       </div>

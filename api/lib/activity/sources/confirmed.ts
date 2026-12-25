@@ -88,6 +88,13 @@ export function accountAudit(source:Receipt & {action:string}): ActivityEvent|nu
     default: return null;
   }
 }
+export function staffNoticeDecision(source:Receipt & {
+  decision:'OBSERVADO'|'CONFIRMADO'|'CANCELADO';
+}): ActivityEvent|null {
+  if (!['OBSERVADO','CONFIRMADO','CANCELADO'].includes(source.decision)) return null;
+  return humanEvent(source,'avisos','status_change',globalOnly());
+}
+
 // Price jobs are executed by the synchronization service. requested_by may be a fallback
 // administrator and is never proof of human authorship. One terminal result per job.
 export function priceJob(source: {

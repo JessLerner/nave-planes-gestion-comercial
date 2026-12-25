@@ -32,6 +32,7 @@ export async function closePresenceSession(accessToken: string): Promise<void> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ logout: true }),
+    signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error('No se pudo cerrar la presencia.');
 }

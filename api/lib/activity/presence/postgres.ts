@@ -13,7 +13,7 @@ export class PostgresPresenceStore implements PresenceStore {
       values ($1,$2,$3,$4,$5,$6)
       on conflict (session_id) do update set
         started_at=least(activity_presence_sessions.started_at,excluded.started_at),
-        expires_at=excluded.expires_at,
+        expires_at=greatest(activity_presence_sessions.expires_at,excluded.expires_at),
         last_seen_at=greatest(activity_presence_sessions.last_seen_at,excluded.last_seen_at),
         last_activity_at=case when excluded.last_activity_at is null
           then activity_presence_sessions.last_activity_at
@@ -21,7 +21,6 @@ export class PostgresPresenceStore implements PresenceStore {
                         excluded.last_activity_at) end
       where activity_presence_sessions.user_id=excluded.user_id
         and activity_presence_sessions.revoked_at is null
-        and (activity_presence_sessions.expires_at is null or activity_presence_sessions.expires_at>excluded.last_seen_at)
     `,[session.sessionId,session.userId,session.startedAt,session.expiresAt,seenAt,activityAt]);
     return result.rowCount===1;
   }

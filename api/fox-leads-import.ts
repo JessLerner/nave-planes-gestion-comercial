@@ -2,6 +2,9 @@ import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { compareFoxImport } from '../src/services/fox/importFreshness';
 import { officialFoxMonth } from './lib/fox-monthly';
+import { recordActivity } from './lib/activity/record';
+import { foxImport } from './lib/activity/sources/confirmed';
+import type { ActivityRole } from '../src/types/activity';
 
 type ImportedLead = {
   leadId?: unknown;
@@ -141,7 +144,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const db = await pool.connect();
   try {
-    const profile = await db.query(`select role from public.profiles where id = $1 limit 1`, [userId]);
+    const profile = await db.query<{role:ActivityRole}>(`select role::text as role from public.profiles where id = $1 limit 1`, [userId]);
     if ((profile.rows[0]?.role !== 'admin' && profile.rows[0]?.role !== 'direccion')) return res.status(403).json({ success: false, message: 'Sólo Administración puede importar reportes de Fox.' });
 
     await db.query('begin');
@@ -200,9 +203,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const run = await db.query(`
       insert into public.fox_import_runs (
         snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, created_at
-      ) values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) returning id
+      ) values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
+      returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at
     `, [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
     const runId = run.rows[0].id as string;
+    const occurredAt = run.rows[0].occurred_at as string;
 
     const mappingResult = await db.query(`
       select m.fox_user_key, m.seller_id, coalesce(s.team_id, null) as team_id
@@ -263,6 +268,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     const summary = { via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
+    const activity = foxImport({
+      id:runId, occurredAt, actor:{kind:'human',userId,role:profile.rows[0].role}, actorId:userId,
+      status:'completed', via:'full_report', storedRows:enriched.length, repeated:false, alreadyCovered:false,
+      origin:typeof autoDay === 'string' ? 'automatic' : 'manual', autoDay:typeof autoDay === 'string' ? autoDay : null,
+    });
+    if (activity) await recordActivity(db, activity);
     if (officialMonth) {
       await db.query(`
         insert into public.fox_monthly_runs (month_start,period_start,period_end,extracted_at,imported_at,import_run_id)

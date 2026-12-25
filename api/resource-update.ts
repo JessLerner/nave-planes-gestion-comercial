@@ -2,6 +2,9 @@ import { bulkStaff } from './lib/bulk-staff';
 import { ReviewError } from './lib/confirm-roster';
 import { deactivateStaff } from './lib/deactivate-staff';
 import { databasePool } from './lib/database';
+import { recordActivity } from './lib/activity/record';
+import { rosterChange, staffStatus } from './lib/activity/sources/confirmed';
+import type { ActivityRole } from '../src/types/activity';
 
 type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: Record<string, unknown> };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
@@ -161,17 +164,35 @@ export default async function handler(request: Request, response: Response) {
         database.query<{ id: string | null }>('select id from public.teams where supervisor_staff_id=$1 order by created_at,id limit 1', [existing.rows[0].responsible_staff_id]),
         database.query<{ id: string | null }>('select id from public.teams where supervisor_staff_id=$1 and active and is_sales_team order by created_at,id limit 1', [responsibleId]),
       ]);
-      await database.query(`
+      const changeLog=(await database.query<{id:string;occurred_at:string}>(`
         insert into public.roster_change_log(entity_type,entity_id,action,before_value,after_value,changed_by)
         values('staff_member',$1,'updated',$2::jsonb,$3::jsonb,$4)
+        returning id,to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at
       `, [id,
         JSON.stringify({ event: 'seller_transfer', supervisor_staff_id: existing.rows[0].responsible_staff_id, team_id: previousTeam.rows[0]?.id || null }),
         JSON.stringify({ event: 'seller_transfer', supervisor_staff_id: responsibleId, team_id: destinationTeam.rows[0]?.id || null, reason: transferReason }),
         user,
-      ]);
+      ])).rows[0];
+      const activity=rosterChange({id:changeLog.id,occurredAt:changeLog.occurred_at,
+        actor:{kind:'human',userId:user,role:viewer.role as ActivityRole},actorId:user,
+        entityType:'staff_member',action:'updated',
+        before:{managerStaffId:existing.rows[0].effective_manager_staff_id,
+          supervisorStaffId:existing.rows[0].responsible_staff_id,teamId:previousTeam.rows[0]?.id ?? null},
+        after:{managerStaffId:effectiveManager,supervisorStaffId:responsibleId,
+          teamId:destinationTeam.rows[0]?.id ?? null}});
+      if(activity) await recordActivity(database,activity);
     }
     if (isNewDeactivation) {
-      await database.query(`insert into public.staff_status_events(staff_member_id,event_type,reason,supervisor_staff_id,manager_staff_id,created_by) values($1,$2,$3,$4::uuid,$5::uuid,$6)`, [id, deactivationType, deactivationReason, existing.rows[0].responsible_staff_id, existing.rows[0].effective_manager_staff_id, user]);
+      const event=(await database.query<{id:string;occurred_at:string}>(
+        `insert into public.staff_status_events(staff_member_id,event_type,reason,supervisor_staff_id,manager_staff_id,created_by)
+         values($1,$2,$3,$4::uuid,$5::uuid,$6)
+         returning id,to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at`,
+        [id, deactivationType, deactivationReason, existing.rows[0].responsible_staff_id, existing.rows[0].effective_manager_staff_id, user])).rows[0];
+      const activity=staffStatus({id:event.id,occurredAt:event.occurred_at,
+        actor:{kind:'human',userId:user,role:viewer.role as ActivityRole},actorId:user,
+        eventType:deactivationType as 'termination'|'administrative_correction',
+        managerStaffId:existing.rows[0].effective_manager_staff_id});
+      if(activity) await recordActivity(database,activity);
     }
     const saved = await database.query<{ id: string; effective_manager_staff_id: string | null; effective_manager_name: string | null; effective_manager_source: string; responsible_staff_id: string | null; responsible_name: string | null; team_id: string | null; team_name: string | null }>(
       `select staff.id,staff.effective_manager_staff_id,staff.effective_manager_source,manager.full_name as effective_manager_name,

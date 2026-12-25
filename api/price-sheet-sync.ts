@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { parsePriceSheet, sheetBrands } from '../src/services/prices/monthlyPriceSheet.ts';
+import { recordActivity } from './lib/activity/record';
+import { pricePublication } from './lib/activity/sources/confirmed';
 
 export type SheetTab = {title:string; hidden?:boolean};
 
@@ -27,8 +29,8 @@ export async function publishPriceSheet(db: PoolClient, userId: string, sourceId
       if (current?.hash === hash) {
         results.push({brand,status:'unchanged'});
       } else {
-        const version = (await db.query<{id:string}>(
-          "insert into public.price_list_versions(brand,name,effective_date,version_number,status,published_for_managers_at,created_by,sheet_snapshot_hash,based_on_version_id,sheet_source_id,sheet_source_tab) select $1,$2,$3,coalesce(max(version_number),0)+1,'published_to_managers',now(),$4,$5,$6,$7,$8 from public.price_list_versions where brand=$1 and effective_date=$3 returning id",
+        const version = (await db.query<{id:string;published_at:string}>(
+          "insert into public.price_list_versions(brand,name,effective_date,version_number,status,published_for_managers_at,created_by,sheet_snapshot_hash,based_on_version_id,sheet_source_id,sheet_source_tab) select $1,$2,$3,coalesce(max(version_number),0)+1,'published_to_managers',now(),$4,$5,$6,$7,$8 from public.price_list_versions where brand=$1 and effective_date=$3 returning id,to_char(published_for_managers_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as published_at",
           [brand,'Lista '+brand+' '+source.effectiveDate,source.effectiveDate,userId,hash,current?.id ?? null,sourceId,tab.title])).rows[0];
         for (const [index,item] of source.items.entries()) {
           const saved = (await db.query<{id:string}>(
@@ -39,6 +41,9 @@ export async function publishPriceSheet(db: PoolClient, userId: string, sourceId
             await db.query('insert into public.price_list_installment_segments(price_list_item_id,installment_from,installment_to,quota_value,sort_order,source_label) values($1,$2,$3,$4,$5,$6)',[saved.id,segment.from,segment.to,segment.quotaValue,order,segment.sourceLabel]);
           }
         }
+        const activity = pricePublication({id:version.id,publishedAt:version.published_at,
+          status:'published_to_managers',outcome:'published'});
+        if (activity) await recordActivity(db, activity);
         results.push({brand,status:'published'});
       }
       await db.query('release savepoint sheet_brand');

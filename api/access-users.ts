@@ -1,4 +1,7 @@
 import { databasePool } from './lib/database';
+import { recordActivity } from './lib/activity/record';
+import { accountAudit } from './lib/activity/sources/confirmed';
+import type { ActivityRole } from '../src/types/activity';
 import { ADMINISTRATIVE_CAPABILITIES, type AdministrativeCapability } from '../src/security/accessCapabilities';
 import { trustedInvitationRedirect } from './lib/trusted-public-app-url';
 
@@ -60,7 +63,11 @@ export default async function handler(req:Req,res:Res){
         if(nextEmail!==account.email)await fetch(`${process.env.SUPABASE_URL}/auth/v1/admin/users/${account.id}`,{method:'PUT',headers:authHeaders(serviceKey),body:JSON.stringify({email:account.email})}).catch(()=>undefined);
         const payload=await invited.json().catch(()=>({}));return res.status(400).json({success:false,message:(payload as {msg?:string;message?:string}).msg||(payload as {message?:string}).message||'No se pudo reenviar la invitación.'});
       }
-      await db.query(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values($1,$2,$3,$4,$5::public.app_role,$6,'{}')`,[action==='change_pending_invitation_email'?'pending_invitation_email_changed':'invitation_resent',actorId,account.id,account.staff_member_id,account.role,nextEmail]);
+      await db.query('begin');
+      const audit=(await db.query<{id:string;occurred_at:string;action:string}>(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values($1,$2,$3,$4,$5::public.app_role,$6,'{}') returning id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at,action`,[action==='change_pending_invitation_email'?'pending_invitation_email_changed':'invitation_resent',actorId,account.id,account.staff_member_id,account.role,nextEmail])).rows[0];
+      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as ActivityRole},actorId,action:audit.action});
+      if(activity) await recordActivity(db,activity);
+      await db.query('commit');
       return res.status(200).json({success:true,data:{id:account.id,email:nextEmail}});
     }
     if(!isEmail(email)||!staffId)return res.status(400).json({success:false,message:'Completá correo, recurso y perfil de acceso válidos.'});
@@ -79,7 +86,10 @@ export default async function handler(req:Req,res:Res){
     try{
       await db.query('insert into public.profiles(id,full_name,role,staff_member_id) values($1,$2,$3::public.app_role,$4)',[payload.id,target.full_name,role,staffId]);
       for(const capability of grants)await db.query('insert into public.profile_access_permissions(profile_id,capability,granted_by) values($1,$2,$3)',[payload.id,capability,actorId]);
-      await db.query(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values('invited',$1,$2,$3,$4::public.app_role,$5,$6)`,[actorId,payload.id,staffId,role,email,grants]); await db.query('commit');
+      const audit=(await db.query<{id:string;occurred_at:string;action:string}>(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values('invited',$1,$2,$3,$4::public.app_role,$5,$6) returning id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at,action`,[actorId,payload.id,staffId,role,email,grants])).rows[0];
+      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as ActivityRole},actorId,action:audit.action});
+      if(activity) await recordActivity(db,activity);
+      await db.query('commit');
     }catch(error){await db.query('rollback').catch(()=>undefined);await fetch(`${process.env.SUPABASE_URL}/auth/v1/admin/users/${payload.id}`,{method:'DELETE',headers:{Authorization:`Bearer ${serviceKey}`,apikey:serviceKey}}).catch(()=>undefined);throw error;}
     return res.status(201).json({success:true,data:{id:payload.id,email,full_name:target.full_name,role,capabilities:grants}});
   }catch(error){await db.query('rollback').catch(()=>undefined);return res.status(400).json({success:false,message:error instanceof Error?error.message:'No se pudo gestionar la cuenta.'});}finally{db.release();}

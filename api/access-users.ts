@@ -65,7 +65,7 @@ export default async function handler(req:Req,res:Res){
       }
       await db.query('begin');
       const audit=(await db.query<{id:string;occurred_at:string;action:string}>(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values($1,$2,$3,$4,$5::public.app_role,$6,'{}') returning id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at,action`,[action==='change_pending_invitation_email'?'pending_invitation_email_changed':'invitation_resent',actorId,account.id,account.staff_member_id,account.role,nextEmail])).rows[0];
-      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as ActivityRole},actorId,action:audit.action});
+      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as Exclude<ActivityRole,'system'>},actorId,action:audit.action});
       if(activity) await recordActivity(db,activity);
       await db.query('commit');
       return res.status(200).json({success:true,data:{id:account.id,email:nextEmail}});
@@ -87,7 +87,7 @@ export default async function handler(req:Req,res:Res){
       await db.query('insert into public.profiles(id,full_name,role,staff_member_id) values($1,$2,$3::public.app_role,$4)',[payload.id,target.full_name,role,staffId]);
       for(const capability of grants)await db.query('insert into public.profile_access_permissions(profile_id,capability,granted_by) values($1,$2,$3)',[payload.id,capability,actorId]);
       const audit=(await db.query<{id:string;occurred_at:string;action:string}>(`insert into public.access_account_audit(action,actor_id,target_profile_id,target_staff_member_id,target_role,target_email,capabilities) values('invited',$1,$2,$3,$4::public.app_role,$5,$6) returning id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at,action`,[actorId,payload.id,staffId,role,email,grants])).rows[0];
-      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as ActivityRole},actorId,action:audit.action});
+      const activity=accountAudit({id:audit.id,occurredAt:audit.occurred_at,actor:{kind:'human',userId:actorId,role:actor.role as Exclude<ActivityRole,'system'>},actorId,action:audit.action});
       if(activity) await recordActivity(db,activity);
       await db.query('commit');
     }catch(error){await db.query('rollback').catch(()=>undefined);await fetch(`${process.env.SUPABASE_URL}/auth/v1/admin/users/${payload.id}`,{method:'DELETE',headers:{Authorization:`Bearer ${serviceKey}`,apikey:serviceKey}}).catch(()=>undefined);throw error;}

@@ -174,7 +174,7 @@ export default async function handler(request: Request, response: Response) {
         user,
       ])).rows[0];
       const activity=rosterChange({id:changeLog.id,occurredAt:changeLog.occurred_at,
-        actor:{kind:'human',userId:user,role:viewer.role as ActivityRole},actorId:user,
+        actor:{kind:'human',userId:user,role:viewer.role as Exclude<ActivityRole,'system'>},actorId:user,
         entityType:'staff_member',action:'updated',
         before:{managerStaffId:existing.rows[0].effective_manager_staff_id,
           supervisorStaffId:existing.rows[0].responsible_staff_id,teamId:previousTeam.rows[0]?.id ?? null},
@@ -189,7 +189,7 @@ export default async function handler(request: Request, response: Response) {
          returning id,to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as occurred_at`,
         [id, deactivationType, deactivationReason, existing.rows[0].responsible_staff_id, existing.rows[0].effective_manager_staff_id, user])).rows[0];
       const activity=staffStatus({id:event.id,occurredAt:event.occurred_at,
-        actor:{kind:'human',userId:user,role:viewer.role as ActivityRole},actorId:user,
+        actor:{kind:'human',userId:user,role:viewer.role as Exclude<ActivityRole,'system'>},actorId:user,
         eventType:deactivationType as 'termination'|'administrative_correction',
         managerStaffId:existing.rows[0].effective_manager_staff_id});
       if(activity) await recordActivity(database,activity);

@@ -77,7 +77,7 @@ export function consolidatePresence(
     if (previous && wasLive === live) {
       if (live) {
         // Earliest still-open session, most recent interaction across open sessions.
-        if (start < timestamp(previous.startedAt)) previous.startedAt = s.startedAt;
+        if (start < timestamp(previous.startedAt!)) previous.startedAt = s.startedAt;
         if (online) previous.state = 'online';
         if (last && (!previous.lastActivityAt || timestamp(last) > timestamp(previous.lastActivityAt))) {
           previous.lastActivityAt = last;
@@ -93,6 +93,11 @@ export function consolidatePresence(
       disconnectedAt: live ? null : new Date(end).toISOString(),
       state: !live ? 'offline' : online ? 'online' : 'idle',
     });
+  }
+  for (const member of allowed.values()) {
+    if (member.role !== 'system' && !users.has(member.userId)) {
+      users.set(member.userId, {...member, state:'offline', startedAt:null, lastActivityAt:null, disconnectedAt:null});
+    }
   }
   return [...users.values()];
 }

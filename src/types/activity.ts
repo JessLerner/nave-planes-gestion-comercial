@@ -19,7 +19,7 @@ export type ActivityEvent = {
 export const states = ['online','idle','offline'] as const;
 export type PresenceRow = ActivityScope & {
   userId:string; name:string; role:ActivityRole; state:typeof states[number];
-  startedAt:string; lastActivityAt:string|null; disconnectedAt:string|null;
+  startedAt:string|null; lastActivityAt:string|null; disconnectedAt:string|null;
 };
 export function canViewActivity(role:string) {
   return role==='admin' || role==='direccion' || role==='gerente';

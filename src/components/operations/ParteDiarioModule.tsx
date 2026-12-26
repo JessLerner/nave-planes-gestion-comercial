@@ -108,8 +108,10 @@ function Entry({ token, supervisor, active }: { token: string; supervisor: boole
     }
   };
 
+  const { selectedTeamId } = useApp();
   const teams = new Map<string, ReferenceData['equiposDeVenta'][number]>();
   for (const row of roster?.options ?? []) {
+    if (selectedTeamId !== 'all' && row.team_id !== selectedTeamId) continue;
     const team = teams.get(row.team_id) ?? { id: row.team_id, supervisor: row.supervisor, vendedores: [] };
     team.vendedores.push({ id: row.seller_id, name: row.seller });
     teams.set(team.id, team);
@@ -134,7 +136,7 @@ function Entry({ token, supervisor, active }: { token: string; supervisor: boole
           <ParteDiarioForm key={formKey}
             referenceData={{ modelosYPrecios: config.modelosYPrecios, origenesDatos: config.origenesDatos, usadoPricing: config.usadoPricing, equiposDeVenta }}
             initialValues={{ fecha: roster.date }}
-            fixedTeamId={supervisor ? equiposDeVenta[0]?.id ?? '' : undefined}
+            fixedTeamId={supervisor || selectedTeamId !== 'all' ? equiposDeVenta[0]?.id ?? '' : undefined}
             isSubmitting={submitting}
             onSubmit={config.enabled ? submit : undefined} />
         </fieldset>

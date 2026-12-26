@@ -33,7 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const {
     currentUser,
-    teams,
+    authorizedTeams,
     selectedTeamId,
     setSelectedTeamId,
     isSyncingDataExtractor,
@@ -92,7 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const currentTeam = teams.find(t => t.id === selectedTeamId);
+  const currentTeam = authorizedTeams.find(t => t.id === selectedTeamId);
   const pendingAdvances = currentUser.role === 'gerente'
     ? wageAdvances.filter(advance => advance.status === 'pending')
     : [];
@@ -127,8 +127,8 @@ export const Header: React.FC<HeaderProps> = ({
               onChange={e => setSelectedTeamId(e.target.value)}
               className="bg-slate-800 border border-slate-700 text-xs text-slate-200 rounded px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500"
             >
-              <option value="all">Todos los Equipos (Global)</option>
-              {teams.map(t => (
+              <option value="all">{currentUser.role === 'gerente' ? 'Mis equipos' : 'Todos los equipos'}</option>
+              {authorizedTeams.map(t => (
                 <option key={t.id} value={t.id}>
                   {t.name}
                 </option>

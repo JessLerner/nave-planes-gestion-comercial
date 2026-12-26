@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Pool } from 'pg';
 import worker from '../../cloudflare/worker';
+import { scoringTeamSelection } from '../../src/services/scoring/teamSelection';
+import type { ScoringSourceRow } from '../../src/types';
 
 function gate() {
   let resolve!: () => void;
@@ -18,6 +20,7 @@ test('Scoring: el servidor limita las filas por VENDEDOR y resuelve motivos sól
   t.mock.method(Pool.prototype, 'query', async (sql: string, args: unknown[]) => {
     if (sql.includes('from public.profiles ')) return { rows: [{ id: 'actor', role, staff_member_id: 'legajo' }] };
     assert.doesNotMatch(sql, /sales_operations/);
+    assert.match(sql, /join teams t on t\.id=s\.team_id/);
     if (role === 'direccion') {
       assert.match(sql, /where \$3 in \('admin','direccion'\)/);
       assert.doesNotMatch(sql, /insert into|select target,name from choices/);
@@ -28,7 +31,7 @@ test('Scoring: el servidor limita las filas por VENDEDOR y resuelve motivos sól
     assert.deepEqual(refs.map(r=>r.vendor), ['Equipo Uno', 'Equipo Dos', 'Externo Tres','Solo']);
     assert.doesNotMatch(String(args[0]), /misma-sx|NAVE.PLAN|RL-001/);
     return { rows: refs.slice(0,role==='admin'||role==='direccion'?4:role==='supervisor'?1:2).map(({key},i)=>({
-      key,manual:false,revision:0,target:i===3?null:'vendedor:fixture',
+      key,manual:false,revision:0,target:i===3?null:'vendedor:fixture',team_id:i===3?null:'team-'+i,
     })) };
   });
   t.mock.method(globalThis, 'fetch', async () => Response.json({ id: 'actor' }));
@@ -48,12 +51,22 @@ test('Scoring: el servidor limita las filas por VENDEDOR y resuelve motivos sól
     });
     if (role==='rrhh') { assert.equal(response.status,403); continue; }
     assert.equal(response.status, 200);
-    const body = await response.json() as { data: { scoring_rows: { id: string }[] } };
-    assert.deepEqual(body.data.scoring_rows.map(row => row.id), ids);
+    const body = await response.json() as { data: { scoring_rows: ScoringSourceRow[] } };
+    const rows = body.data.scoring_rows;
+    assert.deepEqual(rows.map(row => row.id), ids);
+    const selection = (team: string) => scoringTeamSelection(rows, team, role);
+    assert.deepEqual(selection('all').rows.map(row => row.id), ids);
+    assert.equal(selection('all').canFilterPending, role === 'admin' || role === 'direccion');
+    assert.equal(selection('team-0').canFilterPending, false);
+    assert.deepEqual(selection('team-0').rows.map(row => row.id), ['0']);
+    assert.deepEqual(selection('team-1').rows.map(row => row.id), [role === 'supervisor' ? '0' : '1']);
+    assert.deepEqual(selection('team-2').rows.map(row => row.id),
+      role === 'supervisor' ? ['0'] : role === 'gerente' ? [] : ['2']);
+    assert.deepEqual(selection('team-0').rows.map(row => row.id), ['0']);
     if (profile === 'direccion') {
       assert.doesNotMatch(JSON.stringify(body), /assignment|scoring_choices|vendedor:fixture|revision/);
       assert.deepEqual(body.data.scoring_rows, data.map((row,i)=>({
-        ...row, ...(i===4 ? {unlinked:true} : {}),
+        ...row, ...(i<3 ? { teamId: 'team-'+i } : {}), ...(i===4 ? {unlinked:true} : {}),
         rejections: { 'MOTIVO RECHAZO 1': [{code:i<2?'RL-001':'RL-002',description:i<2?'visible':'exclusivo'}] },
       })));
       const denied = await worker.fetch(new Request('https://test.invalid/api/operational-data?view=scoring',

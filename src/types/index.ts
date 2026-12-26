@@ -110,6 +110,7 @@ export interface ScoringRecord {
 // preserves the category reported by Administración instead of guessing a
 // normalized approval state from it.
 export interface ScoringSourceRow {
+  teamId?: string;
   unlinked?: boolean;
   assignment?: { key: string; revision: number; manual: boolean; name: string | null };
   rejections?: Record<string, { code: string; description?: string }[]>;

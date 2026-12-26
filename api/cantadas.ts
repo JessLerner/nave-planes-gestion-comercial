@@ -158,6 +158,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             from public.source_sync_errors where run_id=latest.id),'[]'::jsonb) as issues from latest`);
         return res.status(200).json({ success: true, latest: result.rows[0] ?? null });
       }
+      const teamId = req.query?.teamId ?? null;
+      if (teamId !== null && (typeof teamId !== 'string' || !uuid.test(teamId))) {
+        return res.status(400).json({ success: false, message: 'Equipo inválido.' });
+      }
       const search = typeof req.query?.q === 'string' ? req.query.q.trim().slice(0, 150) : '';
       const brand = typeof req.query?.brand === 'string' ? req.query.brand.slice(0, 80) : '';
       const state = typeof req.query?.state === 'string' ? req.query.state.slice(0, 40) : '';
@@ -169,9 +173,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           from public.source_sync_runs where cantadas_full_snapshot and run_status in ('completed','completed_with_errors')
           order by completed_at desc,id desc limit 1`);
       const last = sync.rows[0];
-      const status = { lastSync: last?.lastSync ?? null, coverage: global ? last ?? null : null, syncEnabled, canViewPending: global, annulEnabled };
+      const status = { lastSync: last?.lastSync ?? null, coverage: global && !teamId ? last ?? null : null, syncEnabled, canViewPending: global && !teamId, annulEnabled };
       if (req.query?.view === 'pending') {
         if (!global) return res.status(403).json({ success: false });
+        if (teamId) return res.status(400).json({ success: false, message: 'Las incidencias sin equipo se consultan en Todos los equipos.' });
         const pending = await pool.query(
           `select 'pending:'||source_row::text as id,null as revision,'unresolved' as state,reason as issue,fields
            from public.cantadas_unresolved u
@@ -193,9 +198,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           `select o.id,o.cantada_source->>'revision' revision,coalesce(o.cantada_source->'fields',${fallback}) as fields,
             coalesce(o.cantada_state,o.status::text) as state
            ${scope.replace('  where ', "  left join public.parte_diario_submissions journal on journal.operation_id=o.id\n  where ")}
-           ${filter} order by o.operation_date desc,o.id desc limit $4 offset $5`,
-          [identity.id, search, brand, size + 1, page * size, state]),
-        pool.query<{ brand: string }>(`select distinct upper(btrim(o.brand)) brand ${scope} order by 1`, [identity.id]),
+           ${filter} and ($7::uuid is null or o.team_id=$7) order by o.operation_date desc,o.id desc limit $4 offset $5`,
+          [identity.id, search, brand, size + 1, page * size, state, teamId]),
+        pool.query<{ brand: string }>(`select distinct upper(btrim(o.brand)) brand ${scope} and ($2::uuid is null or o.team_id=$2) order by 1`, [identity.id, teamId]),
       ]);
       return res.status(200).json({ success: true, rows: rows.rows.slice(0, size), more: rows.rows.length > size,
         brands: brands.rows.map(row => row.brand), canEdit, editEnabled, deleteEnabled,...status });

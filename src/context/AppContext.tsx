@@ -82,6 +82,7 @@ interface AppContextType {
   recommendations: Recommendation[];
 
   // Selected filters
+  authorizedTeams: Pick<Team, 'id' | 'name'>[];
   selectedTeamId: string;
   setSelectedTeamId: (id: string) => void;
 
@@ -190,7 +191,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   const [candidates, setCandidates] = useState<Candidate[]>(EMPTY_CANDIDATES);
   const [leadDistributions, setLeadDistributions] = useState<LeadDistribution[]>(EMPTY_LEADS);
 
-  const [selectedTeamId, setSelectedTeamId] = useState<string>('all');
+  const [authorizedTeams, setAuthorizedTeams] = useState<Pick<Team, 'id' | 'name'>[]>([]);
+  const [teamChoice, setTeamChoice] = useState('all');
+  const selectedTeamId = currentUser.role === 'supervisor'
+    ? currentUser.team_id || 'all'
+    : authorizedTeams.some(team => team.id === teamChoice) ? teamChoice : 'all';
+  const setSelectedTeamId = (id: string) => {
+    if (currentUser.role !== 'supervisor' && (id === 'all' || authorizedTeams.some(team => team.id === id))) {
+      setTeamChoice(id);
+    }
+  };
   const [isSyncingDataExtractor, setIsSyncingDataExtractor] = useState<boolean>(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>('Sin sincronización previa');
 
@@ -219,7 +229,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         if (res.success && res.data) {
           const d = res.data;
           if (d.teams) {
-            setSelectedTeamId(current => current === 'all' || d.teams.some((t: Team) => t.id === current) ? current : 'all');
+            const rosterTeams = (d.teams as Team[]).map(({ id, name }) => ({ id, name }));
+            setAuthorizedTeams(rosterTeams);
+            setTeamChoice(current => rosterTeams.some(team => team.id === current) ? current : 'all');
             setTeams(d.teams.map((team: any) => ({
               ...team,
               supervisor_id: team.supervisor_staff_id || '',
@@ -272,12 +284,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
     }).catch(err => console.log('Error syncing to backend:', err));
   };
 
-  // If currentUser is supervisor, constrain team selection to their team
-  useEffect(() => {
-    if (currentUser.role === 'supervisor' && currentUser.team_id) {
-      setSelectedTeamId(currentUser.team_id);
-    }
-  }, [currentUser]);
 
   // Working days info for current month
   const workingDaysInfo = useMemo(() => {
@@ -760,6 +766,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         candidates,
         leadDistributions,
         recommendations,
+        authorizedTeams,
         selectedTeamId,
         setSelectedTeamId,
         isSyncingDataExtractor,

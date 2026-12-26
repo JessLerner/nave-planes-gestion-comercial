@@ -1,4 +1,5 @@
 import { scoringList } from './scoringList';
+import { isPendingScoringLink, scoringTeamSelection } from '../../services/scoring/teamSelection';
 import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
 import { SellerSourceReview } from './SellerSourceReview';
 import { PresentationSaleSelector } from './PresentationSaleSelector';
@@ -124,16 +125,16 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     return () => { controller.abort(); clearTimeout(timer); };
   }, [view, readScoring, scoringQuery]);
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
-  const scoringSourceRows = currentScoring?.rows ?? [];
   const canLink = currentUser.role === 'admin';
-  const canFilterPending = canLink || currentUser.role === 'direccion';
-  const isPending = (row: ScoringSourceRow) => row.unlinked || (row.assignment && !row.assignment.manual);
-  const pendingCount = scoringSourceRows.filter(isPending).length;
+  const { rows: scoringSourceRows, canFilterPending } = scoringTeamSelection(
+    currentScoring?.rows ?? [], selectedTeamId, currentUser.role,
+  );
+  const pendingCount = canFilterPending ? scoringSourceRows.filter(isPendingScoringLink).length : 0;
   const [order, setOrder] = useState('recent');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const visibleScoringRows = scoringList(scoringSourceRows.filter(row => {
-    if (canFilterPending && pendingOnly && !isPending(row)) return false;
+    if (canFilterPending && pendingOnly && !isPendingScoringLink(row)) return false;
     if (stateFilter && scoringStateGroup(row.observed_category) !== stateFilter) return false;
     if (scoringPeriod && row.period !== scoringPeriod) return false;
     if (filterBrand !== 'all' && normalize(row.brand) !== normalize(filterBrand)) return false;
@@ -290,7 +291,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
       {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
 
       {view === 'presentations' ? (
-        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={currentUser.team_id} /> : <p>El selector está disponible para Supervisión.</p>
+        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={selectedTeamId} /> : <p>El selector está disponible para Supervisión.</p>
       ) : <>
       {view === 'cantadas' && currentUser.role === 'admin' && (
         <div className="space-y-3">

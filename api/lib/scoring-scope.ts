@@ -4,7 +4,7 @@ import type { ScoringSourceRow } from '../../src/types';
 
 type Actor = { id: string; role: string; staff_member_id: string | null };
 type Link = { key: string; revision: number; target: string | null };
-type Match = { key: string; revision: number; manual: boolean; target: string | null; name: string | null };
+type Match = { key: string; revision: number; manual: boolean; target: string | null; name: string | null; team_id: string | null };
 
 function reference(row: ScoringSourceRow) {
   const vendor = row.details?.VENDEDOR?.trim() || '';
@@ -25,12 +25,12 @@ const targets = `
     from public.teams t join active u on u.id=t.supervisor_staff_id and u.role='supervisor'
     where t.active and t.is_sales_team
   ), targets as (
-    select a.id, 'vendedor' as kind, t.sup, t.mgr from active a
+    select a.id, 'vendedor' as kind, t.sup, t.mgr, t.id as team_id from active a
     join public.sellers s on s.staff_member_id=a.id and s.active join teams t on t.id=s.team_id
     union all
-    select sup, 'supervisor', sup, mgr from teams
+    select sup, 'supervisor', sup, mgr, id from teams
     union all
-    select id, 'gerente', null::uuid, id from active where role='gerente'
+    select id, 'gerente', null::uuid, id, null::uuid from active where role='gerente'
   ), choices as (
     select t.*, t.kind||':'||t.id::text as target,
       a.full_name||' · '||t.kind||coalesce(' · '||a.legajo::text,'') as name
@@ -63,7 +63,7 @@ export const scopeSql = targets + `,
     order by 1,2 desc
   ), resolved as (
     select r.key, coalesce(l.revision,0) revision, coalesce(l.evidence_ref<>'unlink',false) manual,
-      c.target,c.name,c.sup,c.mgr
+      c.target,c.name,c.sup,c.mgr,c.team_id
     from requested r left join unique_names u on u.label=r.label
     left join links l on l.key=r.key
     left join choices c on c.target=case when l.evidence_ref<>'unlink'
@@ -107,23 +107,25 @@ export async function scoringScope(db: Pool, rows: ScoringSourceRow[], actor: Ac
   }
   if (!unique.size) return { rows: globalRead ? rows : [] };
   const result = await db.query<Match>(scopeSql + `
-    select key,revision,manual,target,name from resolved cross join actor a
+    select key,revision,manual,target,name,team_id from resolved cross join actor a
     where $3 in ('admin','direccion') or ($3='supervisor' and sup=a.id) or ($3='gerente' and mgr=a.id)`,args);
   if (globalRead && result.rows.length !== unique.size) throw new Error('Scoring: alcance global no disponible');
   const visible = new Map(result.rows.map(m=>[m.key,m]));
-  if (actor.role === 'direccion') {
-    // Sólo el indicador del filtro. No enviar destinos, claves ni revisiones de vínculos.
-    return { rows: rows.map((row,i) => {
-      const match = visible.get(refs[i].key);
-      return match && !match.target && !match.manual ? { ...row, unlinked: true } : row;
-    }) };
-  }
-  if (!admin) return { rows: rows.filter((_,i)=>visible.has(refs[i].key)) };
+  const authorizedRows = rows.flatMap<ScoringSourceRow>((row, i) => {
+    const match = visible.get(refs[i].key);
+    if (!match) return globalRead ? [row] : [];
+
+    const { team_id, ...assignment } = match;
+    const scopedRow = team_id ? { ...row, teamId: team_id } : row;
+    if (actor.role === 'direccion' && !match.target && !match.manual) {
+      return [{ ...scopedRow, unlinked: true }];
+    }
+    return [admin && (!match.target || match.manual) ? { ...scopedRow, assignment } : scopedRow];
+  });
+
+  if (!admin) return { rows: authorizedRows };
   const pending = result.rows.some(m=>!m.target && !m.manual);
   const choices = pending ? (await db.query<{target:string;name:string}>(targets +
     ' select target,name from choices order by name')).rows : [];
-  return { choices, rows: rows.map((row,i)=>{
-    const match = visible.get(refs[i].key);
-    return match && (!match.target || match.manual) ? { ...row, assignment: match } : row;
-  }) };
+  return { choices, rows: authorizedRows };
 }

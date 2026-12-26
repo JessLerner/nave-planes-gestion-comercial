@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { FileCheck2, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
+import { useApp } from '../../context/AppContext';
 import { cantadaFields, isCantadaReadOnly, type CantadaField, type CantadaRow } from '../../types/cantadas';
 
 const heads = ['Fecha / Contrato', 'Cliente', 'Vehículo & Plan', 'Vendedor & Equipo', 'Cuota 1 / Cobrado', 'Condiciones', 'Estado', 'Acciones'];
@@ -130,6 +131,7 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
 
 export function CantadasModule({ active }: { active: boolean }) {
   const { session, user } = useAuth();
+  const { selectedTeamId } = useApp();
   const token = session?.access_token;
   const [query, setQuery] = useState('');
   const [brand, setBrand] = useState('');
@@ -139,10 +141,17 @@ export function CantadasModule({ active }: { active: boolean }) {
   const [syncMessage, setSyncMessage] = useState('');
   const [page, setPage] = useState(0);
   const [reload, refresh] = useState(0);
-  const [result, setResult] = useState<Result>();
+  const [scopedResult, setResult] = useState<{ teamId: string; data: Result }>();
+  const result = scopedResult?.teamId === selectedTeamId ? scopedResult.data : undefined;
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
+  useEffect(() => {
+    setPage(0);
+    setDialog(undefined);
+    setPendingView(false);
+    setState(value => value === 'unresolved' ? '' : value);
+  }, [selectedTeamId]);
   useEffect(() => {
     if (!token || !active) return;
     let relevant = true;
@@ -151,14 +160,15 @@ export function CantadasModule({ active }: { active: boolean }) {
       if (!relevant || document.visibilityState !== 'visible') return;
       try {
         const params = new URLSearchParams({ q: query, brand, state, page: String(page) });
-        if (pendingView) params.set('view','pending');
+        if (selectedTeamId !== 'all') params.set('teamId', selectedTeamId);
+        else if (pendingView) params.set('view','pending');
         const response = await fetch('/api/cantadas?' + params, {
           cache: 'no-store', signal: controller.signal, headers: { Authorization: 'Bearer ' + token },
         });
         const data = await response.json();
         if (!relevant) return;
         if (!response.ok || !data.success) throw Error(data.message || 'No se pudo consultar OP Cantadas.');
-        setResult(data);
+        setResult({ teamId: selectedTeamId, data });
         setError('');
       } catch (problem) {
         if (relevant) setError(problem instanceof Error ? problem.message : 'No se pudo consultar OP Cantadas.');
@@ -177,7 +187,7 @@ export function CantadasModule({ active }: { active: boolean }) {
       window.removeEventListener('naveplan:sales-updated', load);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [brand, query, state, pendingView, page, reload, active, token]);
+  }, [brand, query, state, pendingView, page, reload, active, token, selectedTeamId]);
 
   const open = (row: CantadaRow, action: Dialog['action']) => setDialog({ row, action, intent: crypto.randomUUID() });
   const sync = async () => {
@@ -288,7 +298,7 @@ export function CantadasModule({ active }: { active: boolean }) {
         <span>Página {page + 1}</span>
         <button disabled={!result?.more || loading} onClick={() => setPage(value => value + 1)} className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40">Siguiente</button>
       </nav>}
-      {dialog && active && token && <ActionsDialog draft={dialog} token={token} onClose={() => setDialog(undefined)}
+      {dialog && result && active && token && <ActionsDialog draft={dialog} token={token} onClose={() => setDialog(undefined)}
         onSaved={() => { setDialog(undefined); refresh(value => value + 1); window.dispatchEvent(new Event('naveplan:sales-updated')); }} />}
     </section>
   );

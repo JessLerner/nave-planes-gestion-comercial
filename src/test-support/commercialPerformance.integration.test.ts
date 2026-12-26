@@ -49,6 +49,7 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       ($1,$3,'Fiat','2026-10-31','pending_scoring'),
       ($1,null,'Fiat','2026-11-12','pending_scoring')`, [teamA, sellerA, sellerB]);
 
+    await db.query('alter table sales_operations add external_id text, add cantada_source jsonb; create temporary table monthly_config(start_date date,end_date date)');
     const query = commercialPerformanceQuery.replaceAll('public.', 'pg_temp.');
     const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false) =>
       (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open, currentRoster])).rows[0];
@@ -110,6 +111,17 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     assert.deepEqual((await read('admin', null, [teamA,teamB], [transferred,exception], false)).sales, closed.sales);
     assert.ok(closed.teams.every((team: { manager: string | null; supervisor: string | null }) =>
       team.manager === null && team.supervisor === null));
+    await db.query('update staff_members set role_id=3 where id=$1',[transferred]);
+    await db.query('update sellers set team_id=$1 where id=$2',[teamB,dualSeller]);
+    await db.query("insert into sales_operations (seller_id,brand,operation_date,status,external_id,cantada_source) values ($1,'Fiat','2026-11-13','pending_scoring','app_control_operaciones:id_ventas:fixture','{}'), ($2,'Fiat','2026-11-13','pending_scoring','app_control_operaciones:id_ventas:supervisor','{}'), ($1,'Fiat','2026-11-13','pending_scoring','otra-fuente','{}')",[sellerA,dualSeller]);
+    const total = (rows: { count:number }[]) => rows.reduce((sum,row)=>sum+row.count,0);
+    const fallback = await read('admin',null,[teamA,teamB],staff,false,true);
+    assert.equal(total(fallback.sales),total(closed.sales)+2);
+    assert.ok(fallback.sales.some((sale: {team_id:string; seller_id:string|null})=>sale.team_id===teamB&&sale.seller_id===null));
+    const otherTeam = await read('supervisor',supervisorA,[teamA],staff,false,true);
+    assert.ok(!otherTeam.sales.some((sale: {team_id:string})=>sale.team_id===teamB));
+    await db.query("insert into monthly_config values ('2026-11-01','2026-11-30')");
+    assert.equal(total((await read('admin',null,[teamA,teamB],staff,false)).sales),total(closed.sales));
   } finally {
     await db.query('rollback').finally(() => db.end());
   }

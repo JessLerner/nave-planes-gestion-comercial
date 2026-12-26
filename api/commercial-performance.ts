@@ -109,7 +109,18 @@ export const commercialPerformanceQuery = `
       ), current_sellers as (
         select id, team_id, name, individual_target from current_contributors where not is_supervision
       ), attributed_sales as (
-        select case when $7::boolean then seller.team_id else o.team_id end as team_id,
+        select case
+                 when $7::boolean then seller.team_id
+                 when o.team_id is null and o.cantada_source is not null
+                   and starts_with(o.external_id, 'app_control_operaciones:id_ventas:')
+                   and visible.team_id <> 'exception'
+                   and not exists (
+                     select 1 from public.monthly_config p
+                     where o.operation_date between p.start_date and p.end_date
+                   )
+                 then seller.team_id
+                 else o.team_id
+               end as team_id,
                o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status, o.scoring_notes,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o

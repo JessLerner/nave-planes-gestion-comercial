@@ -205,9 +205,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           `select o.id,o.cantada_source->>'revision' revision,coalesce(o.cantada_source->'fields',${fallback}) as fields,
             coalesce(o.cantada_state,o.status::text) as state
            ${scope.replace('  where ', "  left join public.parte_diario_submissions journal on journal.operation_id=o.id\n  where ")}
-           ${filter} and ($7::uuid is null or o.team_id=$7) order by o.operation_date desc,o.id desc limit $4 offset $5`,
+           ${filter} and ($7::uuid is null or team.id=$7) order by o.operation_date desc,o.id desc limit $4 offset $5`,
           [identity.id, search, brand, size + 1, page * size, state, teamId]),
-        pool.query<{ brand: string }>(`select distinct upper(btrim(o.brand)) brand ${scope} and ($2::uuid is null or o.team_id=$2) order by 1`, [identity.id, teamId]),
+        pool.query<{ brand: string }>(`select distinct upper(btrim(o.brand)) brand ${scope} and ($2::uuid is null or team.id=$2) order by 1`, [identity.id, teamId]),
       ]);
       return res.status(200).json({ success: true, rows: rows.rows.slice(0, size), more: rows.rows.length > size,
         brands: brands.rows.map(row => row.brand), canEdit, editEnabled, deleteEnabled,...status });

@@ -9,7 +9,8 @@ const reasons: Record<string, string> = {
   invalid_external_id: 'ID de Venta inválido',
   ambiguous_id: 'ID de Venta repetido',
   ambiguous_subscription: 'Identificador y cliente ambiguos',
-  unresolved_roster_reference: 'Sin equivalencia histórica de vendedor/equipo',
+  unresolved_roster_reference: 'Vendedor o equipo sin resolver en la última sincronización',
+  historical_team_evidence_required: 'Falta evidencia de equipo histórico para el período configurado',
   conflicting_identity: 'Identidad incompatible con una operación existente',
   subscription_collision: 'Conflicto de suscripción y cliente',
   invalid_sale: 'Datos de origen inválidos',
@@ -43,6 +44,7 @@ export function CantadasReconciliation({ active }: { active: boolean }) {
       {!error && run === null && <p className="mt-2 text-slate-400">Todavía no hay una sincronización completa de ID Ventas.</p>}
       {run && <div className="mt-2 space-y-2 text-slate-300">
         <p>{run.row_count} filas revisadas · {run.error_count} incidencias</p>
+        <p>Confirmar un Legajo habilita su uso en la conciliación. Usá Actualizar en OP Cantadas para volver a evaluar las incidencias con las equivalencias vigentes.</p>
         {run.issues.length > 0 && <ul className="max-h-72 space-y-1 overflow-auto rounded-lg bg-slate-950 p-3">
           {run.issues.map(({ row, code }, i) => <li key={`${row}-${code}-${i}`}>
             {row ? `Fila ${row} · ` : ''}{reasons[code] ?? code}

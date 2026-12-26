@@ -3,9 +3,13 @@ import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import type { Report } from './PacingDashboard';
 
-type Revision = { id: string; team_id: string | null; kind: 'proposal'|'approval'|'direction'; value: number; proposal_id: string | null };
+export type TotalGoalRevision = { id: string; team_id: string | null; kind: 'proposal'|'approval'|'direction'; value: number; proposal_id: string | null };
 
-export function TotalGoalControls({ report }: { report?: Report }) {
+export type TotalGoalSnapshot = {key:string;token:string;rows:TotalGoalRevision[]};
+
+export function TotalGoalControls({ report, snapshot, setSnapshot }: {
+  report?: Report; snapshot: TotalGoalSnapshot|null; setSnapshot: (snapshot: TotalGoalSnapshot|null) => void;
+}) {
   const { user, session } = useAuth();
   const calendar = useOperationalCalendar();
   const period = calendar.selected;
@@ -14,7 +18,6 @@ export function TotalGoalControls({ report }: { report?: Report }) {
   const director = user?.role === 'admin' || user?.role === 'direccion';
   const manager = user?.role === 'gerente';
   const supervisor = user?.role === 'supervisor';
-  const [snapshot, setSnapshot] = useState<{key:string;token:string;rows:Revision[]}|null>(null);
   const [refresh,setRefresh] = useState(0);
   const [open,setOpen] = useState(false);
   const [action,setAction] = useState('company');
@@ -32,12 +35,12 @@ export function TotalGoalControls({ report }: { report?: Report }) {
       if (!controller.signal.aborted && Array.isArray(data.rows)) setSnapshot({key,token,rows:data.rows});
     }).catch(() => { if(!controller.signal.aborted) setSnapshot(null); });
     return () => controller.abort();
-  },[key,token,refresh]);
+  },[key,token,refresh,setSnapshot]);
 
   if (!report || !period || !token || !(director || manager || supervisor)) return null;
   const teams = report.teams.filter(team=>team.id!=='exception');
   const rows = snapshot && snapshot.key===key && snapshot.token===token ? snapshot.rows : null;
-  const match = (team:string|null,kind:Revision['kind']) => rows?.find(row=>row.team_id===team && row.kind===kind);
+  const match = (team:string|null,kind:TotalGoalRevision['kind']) => rows?.find(row=>row.team_id===team && row.kind===kind);
   const editable = report.period.open && report.period.start===period.start && report.period.end===period.end;
   const field='w-auto rounded border border-slate-600 bg-slate-950 px-2 py-1';
   async function post(path:string, payload:object) {
@@ -53,7 +56,7 @@ export function TotalGoalControls({ report }: { report?: Report }) {
       setMessage(error instanceof Error?error.message:'No se pudo guardar.');
     } finally {setBusy(false);}
   }
-  const save = (team:string|null,kind:Revision['kind'],value:number) => post('/api/commercial-goals',{
+  const save = (team:string|null,kind:TotalGoalRevision['kind'],value:number) => post('/api/commercial-goals',{
     view:'total',periodId:key,teamId:team,kind,value,expectedRevision:match(team,kind)?.id??null,
     proposalId:kind==='approval'?match(team,'proposal')?.id??null:null,
   });

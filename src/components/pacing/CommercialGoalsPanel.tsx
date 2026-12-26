@@ -1,4 +1,4 @@
-import { TotalGoalControls } from './TotalGoalControls';
+import { TotalGoalControls, type TotalGoalSnapshot } from './TotalGoalControls';
 import { GoalOverview } from './GoalOverview';
 import type { Report } from './PacingDashboard';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -20,6 +20,7 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
 export function CommercialGoalsPanel({ report }: { report?: Report }) {
   const { session, user } = useAuth();
   const token = session?.access_token;
+  const [totalSnapshot,setTotalSnapshot] = useState<TotalGoalSnapshot|null>(null);
   const calendar = useOperationalCalendar();
   const periodId = calendar.selected?.id ?? '';
   const [teamId, setTeamId] = useState('');
@@ -76,7 +77,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
-      <TotalGoalControls report={report} />
+      <TotalGoalControls report={report} snapshot={totalSnapshot} setSnapshot={setTotalSnapshot} />
       {data && period?.open && token && targets.some(target => target.editable) &&
         <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>
           <summary className="cursor-pointer font-semibold">Configurar objetivos</summary>
@@ -90,7 +91,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
             })}
           </div>
         </details>}
-      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
+      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions} totalGoals={totalSnapshot && totalSnapshot.token === token && totalSnapshot.key === periodId && calendar.selected?.start === report.period.start && calendar.selected?.end === report.period.end ? totalSnapshot.rows : undefined} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
       <div className={`${panel} space-y-4 p-4 sm:p-5`}>
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

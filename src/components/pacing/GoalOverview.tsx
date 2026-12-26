@@ -1,3 +1,4 @@
+import type { TotalGoalRevision } from './TotalGoalControls';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { CommercialGoalsReport } from '../../utils/commercialGoals';
 import type { Report } from './PacingDashboard';
@@ -15,14 +16,18 @@ const states = {
   unconfigured: ['Meta sin configurar', 'text-slate-300', 'bg-slate-400'],
 };
 
-export function GoalOverview({ report, goals, role, exclusions }: {
-  report: Report; goals?: CommercialGoalsReport; role: string; exclusions?: string[];
+export function GoalOverview({ report, goals, role, exclusions, totalGoals = [] }: {
+  report: Report; goals?: CommercialGoalsReport; role: string; exclusions?: string[]; totalGoals?: TotalGoalRevision[];
 }) {
   const global = role === 'admin' || role === 'direccion';
   const supervisor = role === 'supervisor';
   const teams = report.teams.filter(team => team.id !== 'exception');
+  const stored = (team: string | null, kind: TotalGoalRevision['kind']) =>
+    totalGoals.find(row => row.team_id === team && row.kind === kind)?.value;
+  const effectiveTeamGoal = (team: (typeof teams)[number]) =>
+    stored(team.id, 'direction') ?? stored(team.id, 'approval') ?? team.target_override;
   const teamGoal = (ids: string[]) => {
-    const values = teams.filter(team => ids.includes(team.id)).map(team => team.target_override);
+    const values = teams.filter(team => ids.includes(team.id)).map(effectiveTeamGoal);
     return values.length && values.every(value => value !== null) ? sum(values.map(value => value!)) : null;
   };
   const certified = report.sales_coverage_certified === true;
@@ -44,7 +49,7 @@ export function GoalOverview({ report, goals, role, exclusions }: {
     observed: sum(report.sales.filter(row => row.seller_id === seller.id && row.team_id === seller.team_id).map(row => row.count)),
   })) : teams.map(team => ({
     label: [team.name, team.supervisor].filter(Boolean).join(' · '),
-    goal: team.target_override, observed: teamSales([team.id]),
+    goal: effectiveTeamGoal(team), observed: teamSales([team.id]),
   }));
 
   const brands = new Set([...report.sales.map(row => row.brand), ...(goals?.history ?? []).map(row => row.brand)]);
@@ -73,7 +78,7 @@ export function GoalOverview({ report, goals, role, exclusions }: {
       : projection !== null && projection >= row.goal * 0.85 ? states.risk : states.low;
     return { actual, pct, projection, gap, state };
   }
-  const main = { label: '', goal: teamGoal(teamIds), observed: teamSales(teamIds) };
+  const main = { label: '', goal: (global ? stored(null, 'direction') : undefined) ?? teamGoal(teamIds), observed: teamSales(teamIds) };
   const m = metrics(main);
   const section = 'rounded-2xl border border-slate-700 bg-slate-900 p-5';
   function bars(items: Metric[]) {

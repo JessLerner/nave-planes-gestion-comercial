@@ -21,7 +21,7 @@ async function accessProfile(db: PoolClient, userId: string) {
   return result.rows[0] || null;
 }
 
-const eligibleStaff = `(staff.active or staff.termination_date between
+const eligibleStaff = `(staff.active or coalesce(staff.termination_date, (staff.deactivated_at at time zone 'America/Argentina/Buenos_Aires')::date) between
   ((now() at time zone 'America/Argentina/Buenos_Aires')::date - interval '3 months')::date
   and (now() at time zone 'America/Argentina/Buenos_Aires')::date)`;
 

@@ -17,7 +17,8 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
   const [id, setId] = useState('');
   const [created, setCreated] = useState(false);
   const canEdit = user?.role === 'admin' || user?.role === 'direccion';
-  const creating = id === 'new';
+  const firstPeriod = canEdit && !calendar.loading && !calendar.error && calendar.periods.length === 0;
+  const creating = id === 'new' || firstPeriod;
   const period = creating ? undefined : calendar.periods.find(item => item.id === id) ?? calendar.selected;
   useEffect(() => {
     const dialog = ref.current;
@@ -42,7 +43,7 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
           if (chosen) calendar.selectOfficial(chosen);
         }}>
           <option value="">Elegí un período</option>
-          {canEdit && calendar.periods.length > 0 && <option value="new">Crear período</option>}
+          {canEdit && <option value="new">Crear período</option>}
           {calendar.periods.map(item => <option key={item.id} value={item.id}>
             {formatOperationalDate(item.start)} al {formatOperationalDate(item.end)} · {states[periodState(item, calendar.today)]}
           </option>)}
@@ -75,7 +76,7 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
   const [notice, setNotice] = useState<{ success: boolean; message: string }>();
   const valid = isOperationalDate(start) && isOperationalDate(end) && start <= end;
   const days = valid ? calculateWorkingDays(start, end, today) : null;
-  const changed = base ? start !== base.start || end !== base.end : Boolean(templateId && isOperationalDate(advanceDeadline));
+  const changed = base ? start !== base.start || end !== base.end : Boolean((!templates?.length || templateId) && isOperationalDate(advanceDeadline));
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -87,7 +88,7 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(base
           ? { id: base.id, start, end, previousStart: base.start, previousEnd: base.end }
-          : { templateId, start, end, advanceDeadline }),
+          : { templateId: templateId || null, start, end, advanceDeadline }),
       });
       const payload = await response.json();
       if (!response.ok || !payload.period) {
@@ -113,14 +114,14 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
       <DateField label="Cierre operativo" value={end} disabled={!editable || saving} onChange={setEnd} />
     </div>
     {!base && <div className="grid gap-3 sm:grid-cols-2">
-      <label className="grid gap-1 text-sm">Plantilla con parámetros vigentes
+      {templates?.length ? <label className="grid gap-1 text-sm">Plantilla con parámetros vigentes
         <select className={field} value={templateId} required onChange={event => setTemplateId(event.target.value)}>
           <option value="">Elegí una plantilla</option>
           {templates?.map(item => <option key={item.id} value={item.id}>
             {formatOperationalDate(item.start)} al {formatOperationalDate(item.end)}
           </option>)}
         </select>
-      </label>
+      </label> : <p className="text-sm text-slate-300">El primer período se crea con el monto de adelantos en cero.</p>}
       <label className="grid gap-1 text-sm">Vencimiento de adelantos ya aprobado
         <input className={field} type="date" required value={advanceDeadline}
           onChange={event => setAdvanceDeadline(event.target.value)} />

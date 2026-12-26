@@ -17,7 +17,7 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
 
-export function CommercialGoalsPanel({ report }: { report?: Report }) {
+export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Report; onOpenCalendar: () => void }) {
   const { session, user } = useAuth();
   const token = session?.access_token;
   const [totalSnapshot,setTotalSnapshot] = useState<TotalGoalSnapshot|null>(null);
@@ -29,7 +29,7 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
   const [kind, setKind] = useState<CommercialGoalKind>('official_brand');
   const [recipient, setRecipient] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const [configOpen, setConfigOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(true);
   const [result, setResult] = useState<{ token: string; key: string; data?: CommercialGoalsReport; error?: string }>();
   const requestKey = `${periodId}/${refresh}/${calendar.version}/${calendar.today}`;
 
@@ -77,6 +77,10 @@ export function CommercialGoalsPanel({ report }: { report?: Report }) {
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
+      {!calendar.loading && !calendar.selected && <div className={panel + ' space-y-2 p-4'}>
+        <p>Elegí un período oficial abierto para cargar objetivos.</p>
+        {['admin','direccion'].includes(user?.role ?? '') && <button type="button" className={button} onClick={onOpenCalendar}>Configurar fechas del período</button>}
+      </div>}
       <TotalGoalControls report={report} snapshot={totalSnapshot} setSnapshot={setTotalSnapshot} />
       {data && period?.open && token && targets.some(target => target.editable) &&
         <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>

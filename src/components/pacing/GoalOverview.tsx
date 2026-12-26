@@ -1,6 +1,6 @@
 import type { TotalGoalRevision } from './TotalGoalControls';
 import { calculateWorkingDays } from '../../utils/businessLogic';
-import type { CommercialGoalsReport } from '../../utils/commercialGoals';
+import { COMMERCIAL_GOAL_BRANDS, type CommercialGoalsReport } from '../../utils/commercialGoals';
 import type { Report } from './PacingDashboard';
 
 type Metric = { label: string; goal: number | null; observed: number };
@@ -24,8 +24,11 @@ export function GoalOverview({ report, goals, role, exclusions, totalGoals = [] 
   const teams = report.teams.filter(team => team.id !== 'exception');
   const stored = (team: string | null, kind: TotalGoalRevision['kind']) =>
     totalGoals.find(row => row.team_id === team && row.kind === kind)?.value;
-  const effectiveTeamGoal = (team: (typeof teams)[number]) =>
-    stored(team.id, 'direction') ?? stored(team.id, 'approval') ?? team.target_override;
+  const effectiveTeamGoal = (team: (typeof teams)[number]) => {
+    const latest = totalGoals.filter(row => row.team_id === team.id && (row.kind === 'manager' || row.kind === 'approval'))
+      .reduce<TotalGoalRevision | undefined>((current, row) => !current || BigInt(row.id) > BigInt(current.id) ? row : current, undefined);
+    return stored(team.id, 'direction') ?? latest?.value ?? team.target_override;
+  };
   const teamGoal = (ids: string[]) => {
     const values = teams.filter(team => ids.includes(team.id)).map(effectiveTeamGoal);
     return values.length && values.every(value => value !== null) ? sum(values.map(value => value!)) : null;
@@ -52,9 +55,11 @@ export function GoalOverview({ report, goals, role, exclusions, totalGoals = [] 
     goal: effectiveTeamGoal(team), observed: teamSales([team.id]),
   }));
 
-  const brands = new Set([...report.sales.map(row => row.brand), ...(goals?.history ?? []).map(row => row.brand)]);
+  const brandKey = (brand: string) => brand.normalize('NFD').replace(/[\u0300-\u036f\s]/g, '').toLowerCase();
+  const canonicalBrand = (brand: string) => COMMERCIAL_GOAL_BRANDS.find(item => brandKey(item) === brandKey(brand)) ?? brand;
+  const brands = new Set<string>([...COMMERCIAL_GOAL_BRANDS, ...report.sales.map(row => canonicalBrand(row.brand))]);
   const brandRows = [...brands].sort().map(brand => {
-    const revisions = goals?.history.filter(row => row.brand === brand && (global ? row.kind === 'official_brand'
+    const revisions = goals?.history.filter(row => canonicalBrand(row.brand) === brand && (global ? row.kind === 'official_brand'
       : row.kind === 'ideal_team' && teamIds.includes(row.recipient_id))) ?? [];
     const byRecipient = new Map<string, (typeof revisions)[number]>();
     for (const row of revisions) {
@@ -64,7 +69,7 @@ export function GoalOverview({ report, goals, role, exclusions, totalGoals = [] 
     const values = [...byRecipient.values()];
     return { label: brand, goal: (global ? values.length === 1 : teamIds.length && values.length === teamIds.length)
       ? sum(values.map(row => row.value)) : null,
-      observed: sum(report.sales.filter(row => row.brand === brand && teamIds.includes(row.team_id)).map(row => row.count)) };
+      observed: sum(report.sales.filter(row => canonicalBrand(row.brand) === brand && teamIds.includes(row.team_id)).map(row => row.count)) };
   });
 
   function metrics(row: Metric) {

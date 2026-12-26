@@ -66,3 +66,10 @@ test('Fox distingue extracción ART de fecha nominal futura', () => {
   assert.equal(foxExtractionDate(source('2026-12-31T12:00:00Z'), '2026-12-17'), null);
   assert.equal(foxExtractionDate(sample, '2026-12-17'), null);
 });
+
+test('el alcance general de Pacing incluye la cartera sin equipo igual que CRM', () => {
+  const globalScope = { teamIds: ['team-a'], sellerId: '', allCrm: true };
+  assert.equal(foxCutRequest(globalScope, '2026-12', '2026-12'), '/api/fox-leads-metrics?teamId=all');
+  const summary = { ...counts, snapshot_date: '2026-12-26' };
+  assert.deepEqual(selectFoxCommercialCut({ success: true, ready: true, summary, bySeller: [] }, globalScope)?.counts, counts);
+});

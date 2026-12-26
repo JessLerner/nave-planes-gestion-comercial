@@ -4,15 +4,15 @@ const metrics = ['total_leads', 'sin_gestion', 'con_gestion', 'abiertos', 'cerra
 type Metric = typeof metrics[number];
 type Counts = Record<Metric, number>;
 
-export type FoxCutScope = { teamIds: readonly string[]; sellerId: string; managerId?: string };
+export type FoxCutScope = { teamIds: readonly string[]; sellerId: string; managerId?: string; allCrm?: boolean };
 export type FoxCommercialCut = { date: string; counts: Counts };
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
 export function foxCutRequest(scope: FoxCutScope, month?: string, currentMonth?: string): string | null {
-  if (scope.teamIds.length === 0) return null;
-  const teamId = scope.teamIds.length === 1 ? scope.teamIds[0] : 'all';
+  if (!scope.allCrm && scope.teamIds.length === 0) return null;
+  const teamId = !scope.allCrm && scope.teamIds.length === 1 ? scope.teamIds[0] : 'all';
   if (month !== undefined && (!commercialMonthBounds(month) || !currentMonth || month > currentMonth)) return null;
   const endpoint = month === currentMonth ? 'fox-leads-metrics' : 'fox-monthly-history';
   return '/api/' + endpoint + '?' + new URLSearchParams({ teamId });
@@ -25,6 +25,10 @@ export function selectFoxCommercialCut(value: unknown, scope: FoxCutScope): FoxC
   const rawDate = run?.snapshot_date ?? asRecord(payload.summary)?.snapshot_date;
   if (typeof rawDate !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(rawDate)) return null;
 
+  const summary = asRecord(payload.summary);
+  if (scope.allCrm && summary && metrics.every(metric => Number.isSafeInteger(summary[metric]) && Number(summary[metric]) >= 0)) {
+    return { date: rawDate.slice(0, 10), counts: Object.fromEntries(metrics.map(metric => [metric, summary[metric]])) as Counts };
+  }
   return sumVisible(payload.bySeller, scope, rawDate.slice(0, 10));
 }
 

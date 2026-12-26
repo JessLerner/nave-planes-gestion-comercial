@@ -3,7 +3,7 @@ import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import type { Report } from './PacingDashboard';
 
-export type TotalGoalRevision = { id: string; team_id: string | null; kind: 'proposal'|'approval'|'direction'; value: number; proposal_id: string | null };
+export type TotalGoalRevision = { id: string; team_id: string | null; kind: 'proposal'|'approval'|'direction'|'manager'; value: number; proposal_id: string | null };
 
 export type TotalGoalSnapshot = {key:string;token:string;rows:TotalGoalRevision[]};
 
@@ -19,7 +19,7 @@ export function TotalGoalControls({ report, snapshot, setSnapshot }: {
   const manager = user?.role === 'gerente';
   const supervisor = user?.role === 'supervisor';
   const [refresh,setRefresh] = useState(0);
-  const [open,setOpen] = useState(false);
+  const [open,setOpen] = useState(true);
   const [action,setAction] = useState('company');
   const [message,setMessage] = useState('');
   const [busy,setBusy] = useState(false);
@@ -79,8 +79,18 @@ export function TotalGoalControls({ report, snapshot, setSnapshot }: {
       </form> : !rows || !editable ? <p className="mt-2 text-sm text-slate-300">Edición de metas totales no disponible para este período.</p>
       : manager ? teams.map(team=>{
         const proposal=match(team.id,'proposal');
-        if (!proposal || match(team.id,'approval')?.proposal_id===proposal.id) return null;
-        return <ApprovalRow key={proposal.id} name={team.name} value={proposal.value} busy={busy} accept={value=>void save(team.id,'approval',value)} />;
+        const assigned = match(team.id, 'manager');
+        return <div key={team.id} className="space-y-2 py-2">
+          <form key={assigned?.id} className="flex flex-wrap items-end gap-2" onSubmit={e=>{
+            e.preventDefault(); void save(team.id,'manager',Number(new FormData(e.currentTarget).get('value')));
+          }}>
+            <label>{team.name} · Meta de Gerencia <input className={field+' w-24'} name="value" type="number"
+              min={0} max={2147483647} step={1} required defaultValue={assigned?.value} /></label>
+            <button disabled={busy}>Guardar meta</button>
+          </form>
+          {proposal && match(team.id,'approval')?.proposal_id!==proposal.id &&
+            <ApprovalRow key={proposal.id} name={team.name} value={proposal.value} busy={busy} accept={value=>void save(team.id,'approval',value)} />}
+        </div>;
       }) : (director && action==='company' ? [{id:null,name:'Empresa'}] : teams).map(team=>{
         if(supervisor&&teams.length!==1)return null;
         const kind=supervisor?'proposal':'direction';
@@ -99,10 +109,11 @@ export function TotalGoalControls({ report, snapshot, setSnapshot }: {
       {director && match(null,'direction') && <p>Meta de empresa · {match(null,'direction')?.value}</p>}
       {teams.map(team=>{
         const proposal=match(team.id,'proposal'),approved=match(team.id,'approval'),official=match(team.id,'direction');
-        if(!proposal&&!approved&&!official)return null;
+        const assigned=match(team.id,'manager');
+        if(!proposal&&!approved&&!official&&!assigned)return null;
         return <p key={team.id}><strong>{team.name}</strong> · Propuesta {proposal?.value??'—'}
           {proposal && (approved?.proposal_id===proposal.id?' (aprobada)':' (pendiente)')}
-          {' · Aprobada '}{approved?.value??'—'}{' · Dirección y Administración '}{official?.value??'—'}</p>;
+          {' · Aprobada '}{approved?.value??'—'}{' · Gerencia '}{assigned?.value??'—'}{' · Dirección y Administración '}{official?.value??'—'}</p>;
       })}
     </div> : null}
   </>;

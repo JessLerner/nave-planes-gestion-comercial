@@ -32,7 +32,7 @@ const cell = 'px-4 py-3 text-right tabular-nums';
 const formatDate = (date: string) => date.split('-').reverse().join('/');
 const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 
-export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
+export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () => void; onOpenCalendar: () => void }) {
   const { session, user } = useAuth();
   const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
@@ -115,7 +115,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
         <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
         <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
       </nav>}
-      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} /> : <>
+      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} onOpenCalendar={onOpenCalendar} /> : <>
       <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
@@ -179,19 +179,20 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
               </select>
             </label>
           )}
+          {['admin','direccion'].includes(user?.role ?? '') && <button type="button" className={field} onClick={onOpenCalendar}>Configurar fechas del período</button>}
           <button type="button" className={field} onClick={() => setRefresh(value => value + 1)}>Actualizar</button>
         </div>
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
-      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
       {report && overview && <>
         <AdministrativeOverview report={report} officialId={official?.id} />
-        <FoxCommercialCutPanel month={report.month} currentMonth={report.today.slice(0, 7)}
+        <FoxCommercialCutPanel allCrm month={report.month} currentMonth={report.today.slice(0, 7)}
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
       </>}
       {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
       </>}
     </div>
   );

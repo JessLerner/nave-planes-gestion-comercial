@@ -6,13 +6,14 @@ import { formatOperationalDate } from '../../utils/operationalCalendar';
 
 const number = new Intl.NumberFormat('es-AR');
 
-export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, currentMonth, onOpenFox }: {
+export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, currentMonth, onOpenFox, allCrm }:  {
   month: string; currentMonth: string; managerId: string;
+  allCrm?: boolean;
   teamIds: readonly string[]; sellerId: string; onOpenFox: () => void;
 }) {
   const { session } = useAuth();
   const token = session?.access_token;
-  const scope = { teamIds, sellerId, managerId };
+  const scope = { teamIds, sellerId, managerId, allCrm: allCrm && month === currentMonth };
   const url = foxCutRequest(scope, month, currentMonth);
   const [result, setResult] = useState<{ token: string; url: string; payload?: unknown; error?: boolean }>();
 

@@ -42,9 +42,6 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
     await db.query(await migration('20261129190000_commercial_goal_stage_closures.sql'));
     await db.query("alter table staff_members add roster_incomplete_reason text, add roster_sells_in_own_team boolean default false; update hr_roles set creates_seller_record=true where id=2");
     await db.query(await migration('20261211235000_commercial_goals_exclude_supervision.sql'));
-    await db.query(`insert into monthly_config values
-      ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
-      [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
     await db.query(`insert into profiles values ($1,'admin',null,null,'Admin'),($2,'supervisor',$3,$4,'Supervisión')`,
       [admin,supervisor,supervisorStaff,team]);
     await db.query('insert into staff_members values ($1,1,true,null,null),($2,2,true,$1,null)',[supervisorStaff,vendorStaff]);
@@ -77,6 +74,17 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       try {
         const edit = {id:active,start:daysFrom(-3),end:daysFrom(6),previousStart:daysFrom(-2),previousEnd:daysFrom(5)};
         const post = (token: string, body: unknown) => request({method:'POST',headers:{authorization:'Bearer '+token},body});
+        const firstPeriod = {templateId:null,start:daysFrom(-2),end:daysFrom(5),advanceDeadline:daysFrom(4)};
+        assert.equal((await post('supervision',firstPeriod)).status,403);
+        const first = await post('admin',firstPeriod);
+        assert.equal(first.status,200);
+        assert.equal(first.payload.period.start,firstPeriod.start);
+        assert.equal(first.payload.period.end,firstPeriod.end);
+        await db.query('delete from monthly_config where id=$1',[first.payload.period.id]);
+    await db.query(`insert into monthly_config values
+      ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
+      [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
+
         assert.equal((await post('supervision',edit)).status,403);
         assert.equal((await post('admin',{id:closed,start:daysFrom(-15),end:daysFrom(7),previousStart:daysFrom(-15),previousEnd:daysFrom(-8)})).status,409);
         assert.equal((await post('admin',edit)).status,200);
@@ -91,6 +99,18 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         assert.deepEqual(copied,{min_sales_for_advance:3,max_advance_amount:'450000',default_team_target_per_seller:5,advance_deadline:daysFrom(12)});
       } finally { globalThis.fetch = oldFetch; }
 
+      await db.query(await migration('20261226062000_commercial_manager_team_goals.sql'));
+      const manager=id(31), managerStaff=id(32), outsider=id(33), outsiderStaff=id(34);
+      await db.query("insert into hr_roles(id,app_role_mapping) values(3,'gerente')");
+      await db.query('insert into staff_members(id,role_id,active) values($1,3,true),($2,3,true)',[managerStaff,outsiderStaff]);
+      await db.query("insert into profiles values($1,'gerente',$2,null,'Gerencia'),($3,'gerente',$4,null,'Gerencia ajena')",[manager,managerStaff,outsider,outsiderStaff]);
+      await db.query('update staff_members set effective_manager_staff_id=$1 where id=$2',[managerStaff,supervisorStaff]);
+      const direct = (actor: string) => db.query("select naveplan_private.write_commercial_total_goal($1,$2,$3,'manager',17,null,null)",[actor,active,team]);
+      await assert.rejects(()=>direct(outsider),{code:'42501'});
+      await assert.rejects(()=>direct(supervisor),{code:'42501'});
+      await direct(manager);
+      const assigned = await db.query('select kind,value from naveplan_private.read_commercial_total_goals($1,$2)',[supervisor,active]);
+      assert.deepEqual(assigned.rows,[{kind:'manager',value:17}]);
       const { rows: [{ oldRevision }] } = await db.query(`insert into naveplan_private.commercial_goal_revisions
         (period_id,period_end,kind,brand,recipient_id,recipient_name,value,actor_id)
         values ($1,$2,'official_brand','Fiat',$3,'Marca',5,$4) returning id as "oldRevision"`,

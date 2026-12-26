@@ -54,7 +54,7 @@ export function LevelMetrics({ report, manager, team, seller }: {
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">
     <h3 className="text-lg font-semibold">Indicadores del nivel seleccionado</h3>
     <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
         <dt className="text-sm text-slate-300">{label}</dt>
         <dd className="mt-2 text-xl font-semibold tabular-nums">{value ?? 'No disponible'}</dd>
       </div>)}

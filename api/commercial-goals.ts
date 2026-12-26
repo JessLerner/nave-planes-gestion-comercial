@@ -42,7 +42,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const revision = (value: unknown) => value === null || (typeof value === 'string'
         && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n);
       if (!uuid(body.periodId) || (body.teamId !== null && !uuid(body.teamId))
-        || !['proposal','approval','direction'].includes(String(body.kind))
+        || !['proposal','approval','direction','manager'].includes(String(body.kind))
         || typeof body.value !== 'number' || !Number.isInteger(body.value) || body.value < 0 || body.value > 2147483647
         || !revision(body.expectedRevision) || !revision(body.proposalId)) {
         return res.status(400).json({ message: 'Revisá los datos de la meta.' });

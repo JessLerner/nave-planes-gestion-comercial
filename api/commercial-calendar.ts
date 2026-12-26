@@ -16,6 +16,10 @@ export const calendarWriteSql = {
   overlap: `select exists(select 1 from public.monthly_config
     where id is distinct from $1::uuid and start_date <= $3::date and end_date >= $2::date) as conflict`,
   today: "select (clock_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date::text as today",
+  createFirst: `insert into public.monthly_config
+    (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
+    select $1,$2,2,0,$3,0 where not exists (select 1 from public.monthly_config)
+    returning id,start_date::text as start,end_date::text as end,operational_exclusions::text[] as exclusions`,
   create: `insert into public.monthly_config
     (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
     select $2,$3,min_sales_for_advance,max_advance_amount,$4,default_team_target_per_seller
@@ -49,7 +53,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ message: 'Las exclusiones deben estar dentro del período.' });
     }
     const creating = body.id === undefined;
-    if (creating ? !uuid(body.templateId) || !isOperationalDate(body.advanceDeadline)
+    if (creating ? (body.templateId !== null && !uuid(body.templateId)) || !isOperationalDate(body.advanceDeadline)
       : !uuid(body.id) || !isOperationalDate(body.previousStart) || !isOperationalDate(body.previousEnd)) {
       return res.status(400).json({ message: creating
         ? 'Seleccioná una plantilla y un vencimiento de adelantos ya aprobado.'
@@ -89,7 +93,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return res.status(409).json({ message: 'Las fechas se superponen con otro período oficial.' });
       }
       const { rows: [period] } = creating
-        ? await client.query(calendarWriteSql.create, [body.templateId, body.start, body.end, body.advanceDeadline])
+        ? body.templateId === null
+          ? await client.query(calendarWriteSql.createFirst, [body.start, body.end, body.advanceDeadline])
+          : await client.query(calendarWriteSql.create, [body.templateId, body.start, body.end, body.advanceDeadline])
         : await client.query(calendarWriteSql.update, params);
       if (!period) {
         await client.query('rollback');

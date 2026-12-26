@@ -1,3 +1,6 @@
+import { TotalGoalControls } from './TotalGoalControls';
+import { GoalOverview } from './GoalOverview';
+import type { Report } from './PacingDashboard';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
@@ -14,8 +17,8 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
 
-export function CommercialGoalsPanel() {
-  const { session } = useAuth();
+export function CommercialGoalsPanel({ report }: { report?: Report }) {
+  const { session, user } = useAuth();
   const token = session?.access_token;
   const calendar = useOperationalCalendar();
   const periodId = calendar.selected?.id ?? '';
@@ -25,6 +28,7 @@ export function CommercialGoalsPanel() {
   const [kind, setKind] = useState<CommercialGoalKind>('official_brand');
   const [recipient, setRecipient] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [configOpen, setConfigOpen] = useState(false);
   const [result, setResult] = useState<{ token: string; key: string; data?: CommercialGoalsReport; error?: string }>();
   const requestKey = `${periodId}/${refresh}/${calendar.version}/${calendar.today}`;
 
@@ -72,6 +76,21 @@ export function CommercialGoalsPanel() {
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
+      <TotalGoalControls report={report} />
+      {data && period?.open && token && targets.some(target => target.editable) &&
+        <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer font-semibold">Configurar objetivos</summary>
+          <div className="mt-3 divide-y divide-slate-800">
+            {targets.filter(target => target.editable).map(target => {
+              const latest = goals.find(row => row.recipient_id === target.recipient_id);
+              return <GoalForm key={[period.id, brand, kind, target.recipient_id, latest?.id].join('/')}
+                target={target} latest={latest} token={token} periodId={period.id} brand={brand}
+                onSaved={() => { setRefresh(value => value + 1); }}
+                onRefresh={() => setRefresh(value => value + 1)} />;
+            })}
+          </div>
+        </details>}
+      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
       <div className={`${panel} space-y-4 p-4 sm:p-5`}>
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -136,8 +155,8 @@ export function CommercialGoalsPanel() {
           {targets.map(target => {
             const history = goals.filter(row => row.recipient_id === target.recipient_id);
             return <GoalRow key={`${period.id}/${brand}/${kind}/${target.recipient_id}/${history[0]?.id ?? ''}`}
-              target={target} history={history} token={token!} periodId={period.id} brand={brand}
-              stages={data.stages} teamId={selectedTeam} sellerId={selectedSeller} reload={() => setRefresh(value => value + 1)} />;
+              target={target} history={history} brand={brand}
+              stages={data.stages} teamId={selectedTeam} sellerId={selectedSeller} />;
           })}
         </div>
       </>}
@@ -145,11 +164,11 @@ export function CommercialGoalsPanel() {
   );
 }
 
-function GoalRow({ target, history, token, periodId, brand, stages, teamId, sellerId, reload }: {
-  target: CommercialGoalTarget; history: CommercialGoalRevision[]; token: string;
-  periodId: string; brand: string; stages?: CommercialStageReport; teamId: string; sellerId: string; reload: () => void;
+function GoalForm({ target, latest, token, periodId, brand, onSaved, onRefresh }: {
+  target: CommercialGoalTarget; latest?: CommercialGoalRevision; token: string;
+  periodId: string; brand: string; onSaved: () => void; onRefresh: () => void;
 }) {
-  const latest = history[0];
+
   const [value, setValue] = useState(latest?.value.toString() ?? '');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string>();
@@ -172,7 +191,7 @@ function GoalRow({ target, history, token, periodId, brand, stages, teamId, sell
         if (response.status === 409) setConflict(true);
         return;
       }
-      reload();
+      onSaved();
     } catch {
       setMessage('No se pudo guardar el objetivo.');
     } finally {
@@ -181,23 +200,29 @@ function GoalRow({ target, history, token, periodId, brand, stages, teamId, sell
   }
   const [conflict, setConflict] = useState(false);
 
+  return <form className="flex flex-wrap items-end gap-2 py-2" onSubmit={save}>
+    <label className="grid gap-1 text-sm text-slate-300">
+      {target.kind === 'official_brand' ? brand : target.recipient_name} · Meta
+      <input className={input + ' w-24 py-1'} type="number" min="0" max="2147483647" step="1" required
+        value={value} onChange={event => setValue(event.target.value)} />
+    </label>
+    <button className={button + ' py-1'} disabled={saving || conflict || value === latest?.value.toString()}>
+      {saving ? 'Guardando…' : 'Guardar'}
+    </button>
+    {message && <p role="alert" className="text-sm text-red-300">{message}</p>}
+    {conflict && <button type="button" className="text-sm text-blue-300 underline" onClick={onRefresh}>Actualizar</button>}
+  </form>;
+}
+
+function GoalRow({ target, history, brand, stages, teamId, sellerId }: {
+  target: CommercialGoalTarget; history: CommercialGoalRevision[]; brand: string;
+  stages?: CommercialStageReport; teamId: string; sellerId: string;
+}) {
+  const latest = history[0];
   return (
-    <article className={`${panel} space-y-3 p-4`}>
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h3 className="font-semibold">{target.kind === 'official_brand' ? brand : target.recipient_name}</h3>
-          <p className="text-sm text-slate-300">{latest ? `${latest.value} ventas` : 'Sin objetivo configurado'}</p>
-        </div>
-        {target.editable && <form className="flex flex-wrap items-end gap-2" onSubmit={save}>
-          <label className="grid gap-1 text-sm text-slate-300">Objetivo en ventas
-            <input className={`${input} w-36`} type="number" min="0" max="2147483647" step="1" required
-              value={value} onChange={event => setValue(event.target.value)} />
-          </label>
-          <button className={button} disabled={saving || conflict || value === latest?.value.toString()} type="submit">
-            {saving ? 'Guardando…' : 'Guardar'}
-          </button>
-        </form>}
-      </div>
+    <article className={panel + ' space-y-3 p-4'}>
+      <h3 className="font-semibold">{target.kind === 'official_brand' ? brand : target.recipient_name}</h3>
+      <p className="text-sm text-slate-300">{latest ? latest.value + ' ventas' : 'Sin objetivo configurado'}</p>
       {target.kind !== 'suggested_seller' && <dl className="grid gap-2 sm:grid-cols-3">
         {(Object.entries(COMMERCIAL_STAGES) as [CommercialStage, string][]).map(([stage, label]) => {
           const advance = commercialStageProgress(stage, stages, latest, target, brand, teamId, sellerId);
@@ -211,8 +236,6 @@ function GoalRow({ target, history, token, periodId, brand, stages, teamId, sell
           </div>;
         })}
       </dl>}
-      {message && <p role="alert" className="text-sm text-red-300">{message}</p>}
-      {conflict && <button type="button" className="text-sm text-blue-300 underline" onClick={reload}>Actualizar el objetivo</button>}
       {history.length > 0 && <details>
         <summary className="cursor-pointer text-sm text-blue-300">Historial ({history.length})</summary>
         <ul className="mt-2 divide-y divide-slate-800 text-sm text-slate-300">

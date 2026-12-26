@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectFoxMonth, foxCutRequest, selectFoxCommercialCut } from './foxCommercialCut';
+import { foxExtractionDate, selectFoxMonth, foxCutRequest, selectFoxCommercialCut } from './foxCommercialCut';
 
 const scope = { teamIds: ['team-a'], sellerId: 'seller-1' };
 const counts = { total_leads: 4, sin_gestion: 0, con_gestion: 4, abiertos: 2, cerrados: 2, vendidos: 1 };
@@ -57,4 +57,12 @@ test('el cambio de mes oculta la cartera anterior aunque aún sea la última cor
   assert.deepEqual(selectFoxMonth(active,scope,past,past)?.counts,counts);
   assert.equal(selectFoxMonth(active,scope,current,current),null);
   assert.equal(selectFoxMonth({...active,summary:{snapshot_date:'2026-10-31'}},scope,past,past),null);
+});
+
+test('Fox distingue extracción ART de fecha nominal futura', () => {
+  const source = (extracted_at: string) => ({ sync: { lastSuccessfulRun: { snapshot_date: '2026-12-31', extracted_at } } });
+  assert.equal(foxExtractionDate(source('2026-12-16T03:26:19Z'), '2026-12-17'), '2026-12-16');
+  assert.equal(foxExtractionDate(source('2026-12-16T02:00:00Z'), '2026-12-17'), '2026-12-15');
+  assert.equal(foxExtractionDate(source('2026-12-31T12:00:00Z'), '2026-12-17'), null);
+  assert.equal(foxExtractionDate(sample, '2026-12-17'), null);
 });

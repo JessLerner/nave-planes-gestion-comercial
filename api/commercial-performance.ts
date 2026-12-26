@@ -110,16 +110,16 @@ export const commercialPerformanceQuery = `
         select id, team_id, name, individual_target from current_contributors where not is_supervision
       ), attributed_sales as (
         select case when $7::boolean then seller.team_id else o.team_id end as team_id,
-               o.seller_id, o.brand,
+               o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status, o.scoring_notes,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
         left join public.sellers seller on seller.id = o.seller_id and seller.active
         left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
         left join current_contributors visible on visible.id = o.seller_id
-        where o.operation_date between $5::date and $6::date and o.status <> 'caido'
+        where o.operation_date between $5::date and $6::date
           and (not $7::boolean or (staff.id is not null and visible.id is not null))
-      ), sales as (
-        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, count(*)::integer as count
+      ), scoped_operations as (
+        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status, a.scoring_notes
         from attributed_sales a
         left join scoped_teams t on t.id = a.team_id
           and not exists (
@@ -127,7 +127,9 @@ export const commercialPerformanceQuery = `
             where $7::boolean and cs.id = a.seller_id and cs.team_id = 'exception'
           )
         where t.id is not null or a.manager_seller
-        group by coalesce(t.id::text, 'exception'), a.seller_id, a.brand
+      ), sales as (
+        select team_id, seller_id, brand, count(*)::integer as count
+        from scoped_operations where status <> 'caido' group by team_id, seller_id, brand
       ), report_sellers as (
         select * from current_sellers where $7::boolean
         union all
@@ -135,6 +137,16 @@ export const commercialPerformanceQuery = `
         from sales
         join visible_sellers s on s.id = sales.seller_id
         where not $7::boolean and not s.is_supervision
+      ), active_vendor_staff as (
+        select staff.id, staff.roster_incomplete_reason is not null as incomplete,
+          exists (
+            select 1 from current_sellers c join public.sellers s on s.id = c.id
+            where s.staff_member_id = staff.id and c.team_id <> 'exception'
+          ) as covered
+        from public.staff_members staff
+        join public.hr_roles job on job.id = staff.role_id
+        where $2::text in ('admin','direccion') and staff.id = any($4::uuid[])
+          and staff.active and job.name = 'Vendedor'
       ), report_teams as (
         select id::text as id, name, supervisor, manager, manager_id, target_override from scoped_teams
         union all
@@ -142,7 +154,32 @@ export const commercialPerformanceQuery = `
         where exists (select 1 from report_sellers where team_id = 'exception')
           or exists (select 1 from sales where team_id = 'exception')
       )
-      select coalesce((select jsonb_agg(t order by t.name, t.id) from report_teams t), '[]') as teams,
+      select case when $2::text in ('admin','direccion') then (
+               select jsonb_build_object(
+                 'roster', (select jsonb_build_object(
+                   'active', count(*), 'covered', count(*) filter (where covered),
+                   'incomplete', count(*) filter (where incomplete),
+                   'uncovered', count(*) filter (where not covered and not incomplete)
+                 ) from active_vendor_staff),
+                 'ticket', round(avg(total_collected) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric), 2),
+                 'priced', count(*) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric),
+                 'daily', (select jsonb_agg(d order by d.day) from (
+                   select operation_date::text as day, count(*) as units
+                   from scoped_operations where status <> 'caido' group by operation_date
+                 ) d)
+               ) from scoped_operations where status <> 'caido'
+             ) end as overview,
+             coalesce((select jsonb_agg(row_to_json(m)) from (
+               select o.team_id, s.id as seller_id, o.brand,
+                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'approved') as approved,
+                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected,
+                 count(*) filter (where o.status = 'caido') as canceled,
+                 count(*) filter (where o.status = 'caido'
+                   and coalesce(o.scoring_notes,'') ~* 'reemplaza[[:space:]]+por.*sx') as replacements
+               from scoped_operations o left join report_sellers s on s.id=o.seller_id and s.team_id=o.team_id
+               group by o.team_id,s.id,o.brand
+             ) m), '[]') as operations_metrics,
+             coalesce((select jsonb_agg(t order by t.name, t.id) from report_teams t), '[]') as teams,
              coalesce((select jsonb_agg(jsonb_build_object('id', s.id, 'team_id', s.team_id, 'name', s.name)
                order by s.name, s.id) from current_sellers s
                where $8::boolean and s.team_id <> 'exception'), '[]') as current_roster,

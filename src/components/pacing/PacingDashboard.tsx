@@ -1,3 +1,6 @@
+import { LevelMetrics } from './LevelMetrics';
+import { AdministrativeOverview } from './AdministrativeOverview';
+import { selectCommercialPeriod } from '../../utils/commercialPeriod';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
@@ -9,7 +12,10 @@ import { configuredCommercialTarget, commercialIndicators } from '../../utils/co
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
-type Report = {
+export type Report = {
+  sales_coverage_certified?: boolean;
+  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; canceled:number; replacements:number}[];
+  overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
@@ -28,10 +34,10 @@ const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900
 
 export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const { session, user } = useAuth();
-  const [showGoals, setShowGoals] = useState(false);
+  const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = ['admin', 'direccion', 'gerente', 'supervisor'].some(role => role === user?.role);
   const token = session?.access_token;
-  const { today, version } = useOperationalCalendar();
+  const { today, version, selected: goalPeriod } = useOperationalCalendar();
   const [monthChoice, setMonthChoice] = useState('');
   const [periodId, setPeriodId] = useState('');
   const currentMonth = today.slice(0, 7);
@@ -45,7 +51,9 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   const [teamId, setTeamId] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
-  const requestKey = `${month}/${periodId}/${today}/${refresh}/${version}`;
+  const reportMonth = showGoals && goalPeriod ? goalPeriod.start.slice(0, 7) : month;
+  const reportPeriod = showGoals ? goalPeriod?.id ?? 'calendar' : periodId;
+  const requestKey = `${reportMonth}/${reportPeriod}/${today}/${refresh}/${version}`;
 
   useEffect(() => {
     const reload = () => setRefresh(value => value + 1);
@@ -58,8 +66,8 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ month });
-    if (periodId) params.set('period', periodId);
+    const params = new URLSearchParams({ month: reportMonth });
+    if (reportPeriod) params.set('period', reportPeriod);
     fetch(`/api/commercial-performance?${params}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
@@ -74,7 +82,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       if (!controller.signal.aborted) setResult({ requestKey, token, error: 'No se pudo cargar el tablero.' });
     });
     return () => controller.abort();
-  }, [month, periodId, requestKey, token]);
+  }, [reportMonth, reportPeriod, requestKey, token]);
 
   const current = token && result?.token === token && result.requestKey === requestKey ? result : undefined;
   const report = current && 'report' in current ? current.report : undefined;
@@ -97,6 +105,9 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
     }
   }
   const selectedSeller = sellers.has(sellerId) ? sellerId : '';
+  const overview = (user?.role === 'admin' || user?.role === 'direccion')
+    && !selectedManager && !selectedTeam && !selectedSeller;
+  const official = report && selectCommercialPeriod(report.month, report.today, report.periods, periodId || undefined);
 
   return (
     <div className="space-y-5">
@@ -104,14 +115,14 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
         <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
         <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
       </nav>}
-      {showGoals && canSeeGoals ? <CommercialGoalsPanel /> : <>
+      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} /> : <>
       <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
           <p className="text-sm text-slate-400">Ventas registradas en Operaciones, excluidas las caídas</p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="grid gap-1 text-sm text-slate-300">
+        <div className="flex min-w-0 max-w-full flex-wrap items-end gap-3">
+          <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
             Mes
             <input type="month" className={field} value={month} min="2000-01" max="2099-12"
               onChange={event => {
@@ -122,7 +133,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             <button type="button" className={field} onClick={() => setMonth('')}>Mes actual</button>
           )}
           {periods.length > 0 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Período
               <select className={field} value={periodId} onChange={event => {
                 setPeriodId(event.target.value);
@@ -138,7 +149,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {managers.size > 1 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Gerencia
               <select className={field} value={selectedManager} onChange={event => {
                 setManagerId(event.target.value);
@@ -151,7 +162,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {teams.length > 1 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Equipo
               <select className={field} value={selectedTeam} onChange={event => { setTeamId(event.target.value); setSellerId(''); }}>
                 <option value="">Todos mis equipos</option>
@@ -160,7 +171,7 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
             </label>
           )}
           {sellers.size > 0 && (
-            <label className="grid gap-1 text-sm text-slate-300">
+            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Vendedor
               <select className={field} value={selectedSeller} onChange={event => setSellerId(event.target.value)}>
                 <option value="">Todos los visibles</option>
@@ -173,7 +184,14 @@ export function PacingDashboard({ onOpenFox }: { onOpenFox: () => void }) {
       </div>
       {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
-      {report && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
+      {report && overview && <>
+        <AdministrativeOverview report={report} officialId={official?.id} />
+        <FoxCommercialCutPanel month={report.month} currentMonth={report.today.slice(0, 7)}
+          teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
+          managerId="" sellerId="" onOpenFox={onOpenFox} />
+      </>}
+      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
       </>}
     </div>
   );
@@ -201,7 +219,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   });
   const target = sellerId
     ? configuredTarget(sellers[0]?.individual_target)
-    : teams.length === 1 ? teamRows[0].target : null;
+    : teamRows.some(row => row.target !== null) ? teamRows.reduce((sum, row) => sum + (row.target ?? 0), 0) : null;
   const totalSales = count(sales);
   const pace = period.open && elapsed > 0
     ? commercialIndicators(totalSales, target, elapsed, days.totalWorkingDays)
@@ -220,7 +238,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   for (const sale of sales) brands.set(sale.brand, (brands.get(sale.brand) ?? 0) + sale.count);
   const unassigned = count(sales.filter(sale => sale.seller_id === null));
   const stats = [
-    ['Ventas acumuladas', totalSales],
+    ['Ventas de Operaciones', totalSales],
     ['Objetivo', target ?? 'Sin meta disponible'],
     ['Cumplimiento', pace?.achievement != null ? `${pace.achievement}%` : '—'],
     ['Proyección al cierre', pace?.projectedSales ?? '—'],
@@ -250,7 +268,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               </div>
             ))}
           </dl>
-          {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. La cobertura de fuentes externas se informa por separado.</p>}
+          {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. Los leads marcados como vendidos en Fox se muestran por separado y no se suman a Operaciones.</p>}
           {pace && <p className="text-sm text-slate-300">
             Ritmo actual: {pace.dailyPace} ventas por día hábil
             {pace.requiredDailyPace !== null && ` · Ritmo necesario: ${pace.requiredDailyPace}`}
@@ -264,7 +282,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <table className="w-full text-sm">
                 <thead className="bg-slate-800 text-slate-300">
                   <tr><th scope="col" className="px-4 py-3 text-left">{period.open ? 'Equipo y responsables' : 'Equipo registrado'}</th>
-                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', 'Ventas', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
+                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {teamRows.map(team => (
@@ -311,7 +329,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-slate-300">
-                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas</th><th scope="col" className={cell}>Meta individual</th></tr>
+                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>Meta individual</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {sellers.map(seller => (

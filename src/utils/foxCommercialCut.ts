@@ -1,4 +1,4 @@
-import { commercialMonthBounds } from './commercialPeriod';
+import { argentinaDate, commercialMonthBounds } from './commercialPeriod';
 
 const metrics = ['total_leads', 'sin_gestion', 'con_gestion', 'abiertos', 'cerrados', 'vendidos'] as const;
 type Metric = typeof metrics[number];
@@ -42,6 +42,14 @@ function sumVisible(rows: unknown[], scope: FoxCutScope, date: string): FoxComme
     }
   }
   return counts.total_leads > 0 ? { date, counts } : null;
+}
+
+export function foxExtractionDate(value: unknown, today: string): string | null {
+  const run = asRecord(asRecord(asRecord(value)?.sync)?.lastSuccessfulRun);
+  const stamp = run?.extracted_at;
+  if (typeof stamp !== 'string' || !/(Z|[+-]\d\d:\d\d)$/.test(stamp) || !Number.isFinite(Date.parse(stamp))) return null;
+  const date = argentinaDate(new Date(stamp));
+  return date <= today ? date : null;
 }
 
 export function isCurrentFoxCut(value: unknown, month: string) {

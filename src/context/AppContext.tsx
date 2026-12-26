@@ -1,3 +1,4 @@
+import { individualRoster, teamSalesCount } from '../utils/individualRoster';
 import React, { createContext, useContext, useState, useMemo, useEffect } from 'react';
 import {
   User,
@@ -291,7 +292,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   }, [monthlyConfig]);
 
   // Active sellers
-  const activeSellers = useMemo(() => sellers.filter(s => s.active), [sellers]);
+  const activeSellers = useMemo(() => individualRoster(sellers, teams), [sellers, teams]);
 
   // Sellers by team
   const sellersByTeam = useMemo(() => {
@@ -334,14 +335,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
   // Team metrics with dynamic ideal targets
   const teamMetrics = useMemo(() => {
     return teams.map(team => {
-      const teamSellers = sellers.filter(s => s.team_id === team.id && s.active);
+      const teamSellers = activeSellers.filter(s => s.team_id === team.id);
       const teamTarget = calculateTeamTarget(
         monthlyConfig.default_team_target_per_seller,
         teamSellers.length,
         team.target_override
       );
-      const teamOps = operations.filter(op => op.team_id === team.id && op.status !== 'caido');
-      const currentSales = teamOps.length;
+      const currentSales = teamSalesCount(team.id, operations);
 
       const pacing = calculatePacing(
         currentSales,
@@ -363,7 +363,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
         sellersAtOneCount: ones,
       };
     });
-  }, [teams, sellers, operations, monthlyConfig, workingDaysInfo, salesBySeller]);
+  }, [teams, activeSellers, operations, monthlyConfig, workingDaysInfo, salesBySeller]);
 
   // Overall company pacing
   const overallPacing = useMemo(() => {

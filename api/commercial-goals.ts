@@ -19,6 +19,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
     const identity = await verifySupabaseAccessToken(req);
     if (!identity) return res.status(401).json({ message: 'Sesión no válida.' });
+    if (req.method === 'GET' && req.query?.view === 'total') {
+      const period = req.query?.period;
+      if (!uuid(period)) return res.status(400).json({ message: 'Período inválido.' });
+      const { rows } = await pool.query(
+        'select * from naveplan_private.read_commercial_total_goals($1,$2)', [identity.id, period]);
+      return res.status(200).json({ rows });
+    }
     if (req.method === 'GET') {
       const id = req.query?.period;
       if (id !== undefined && !uuid(id)) return res.status(400).json({ message: 'Período inválido.' });
@@ -31,6 +38,20 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     const body = req.body as Record<string, unknown> | null | undefined;
+    if (body?.view === 'total') {
+      const revision = (value: unknown) => value === null || (typeof value === 'string'
+        && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n);
+      if (!uuid(body.periodId) || (body.teamId !== null && !uuid(body.teamId))
+        || !['proposal','approval','direction'].includes(String(body.kind))
+        || typeof body.value !== 'number' || !Number.isInteger(body.value) || body.value < 0 || body.value > 2147483647
+        || !revision(body.expectedRevision) || !revision(body.proposalId)) {
+        return res.status(400).json({ message: 'Revisá los datos de la meta.' });
+      }
+      const { rows: [row] } = await pool.query(
+        'select naveplan_private.write_commercial_total_goal($1,$2,$3,$4,$5,$6,$7)::text as revision',
+        [identity.id,body.periodId,body.teamId,body.kind,body.value,body.expectedRevision,body.proposalId]);
+      return res.status(200).json(row);
+    }
     if (!body || !uuid(body.periodId) || !uuid(body.recipientId)
       || typeof body.kind !== 'string' || !Object.hasOwn(COMMERCIAL_GOAL_LABELS, body.kind)
       || !COMMERCIAL_GOAL_BRANDS.some(brand => brand === body.brand)

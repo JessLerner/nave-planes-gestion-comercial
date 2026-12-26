@@ -1,0 +1,72 @@
+import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
+import { calculateWorkingDays } from '../../utils/businessLogic';
+import type { Report } from './PacingDashboard';
+
+export function LevelMetrics({ report, manager, team, seller }: {
+  report: Report; manager: string; team: string; seller: string;
+}) {
+  const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
+  const ids = new Set(teams.map(t => t.id));
+  const visible = (row: { team_id: string; seller_id: string | null }) =>
+    ids.has(row.team_id) && (!seller || row.seller_id === seller);
+  const sales = report.sales.filter(visible);
+  const operations = report.operations_metrics?.filter(visible);
+  const byBrand = new Map<string, { sales: number; approved: number }>();
+  const bySeller = new Map<string, number>();
+  const byTeam = new Map<string, number>();
+  for (const row of sales) {
+    const brand = byBrand.get(row.brand) ?? { sales: 0, approved: 0 };
+    brand.sales += row.count;
+    byBrand.set(row.brand, brand);
+    byTeam.set(row.team_id, (byTeam.get(row.team_id) ?? 0) + row.count);
+    if (row.seller_id) bySeller.set(row.seller_id, (bySeller.get(row.seller_id) ?? 0) + row.count);
+  }
+  for (const row of operations ?? []) {
+    const brand = byBrand.get(row.brand) ?? { sales: 0, approved: 0 };
+    brand.approved += Number(row.approved);
+    byBrand.set(row.brand, brand);
+  }
+  const total = sales.reduce((sum, row) => sum + row.count, 0);
+  const declared = teams.filter(t => t.id !== 'exception' && t.target_override != null);
+  const roster = new Set((report.period.open ? report.sellers : report.current_roster)
+    .filter(s => ids.has(s.team_id) && (!seller || s.id === seller)).map(s => s.id));
+  const goal = seller ? report.sellers.find(s => s.id === seller)?.individual_target
+    : declared.length ? declared.reduce((sum, t) => sum + (t.target_override ?? 0), 0) : null;
+  const days = calculateWorkingDays(report.period.start, report.period.end, report.today);
+  const sum = (key: 'approved' | 'rejected' | 'canceled' | 'replacements') =>
+    operations?.reduce((n, row) => n + Number(row[key]), 0);
+  const canceled = sum('canceled');
+  const replacements = sum('replacements');
+  const format = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
+  const cards = [
+    [seller ? 'Objetivo individual' : 'Objetivos declarados por equipo', goal],
+    ['Cumplimiento', total && goal ? format.format(100 * total / goal) + '% · ' + total + ' de ' + goal : null],
+    ['Proyectado', total && days.elapsedWorkingDays ? Math.round(total * days.totalWorkingDays / days.elapsedWorkingDays) : null],
+    ['Días hábiles transcurridos / totales', days.elapsedWorkingDays + ' / ' + days.totalWorkingDays],
+    ['Vendedores con 0 planes', sellersWithZeroPlans(report.sales_coverage_certified === true, roster, sales)],
+    ['Vendedores con 1 plan registrado', total && roster.size ? [...roster].filter(id => bySeller.get(id) === 1).length : null],
+    ['Equipos con menos de 10 planes registrados', !seller && total ? teams.filter(t => t.id !== 'exception' && (byTeam.get(t.id) ?? 0) < 10).length : null],
+    ['Operaciones con cobro total', null], ['Operaciones con seña', null], ['Operaciones con descuento', null],
+    ['Scoring aprobado', sum('approved')], ['Operaciones en rechazo de scoring', sum('rejected')],
+    ['Operaciones anuladas', canceled], ['Anuladas con reemplazo SX en notas de scoring', replacements],
+    ['Anuladas sin reemplazo SX identificado', canceled == null || replacements == null ? null : canceled - replacements],
+  ] as const;
+  return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">
+    <h3 className="text-lg font-semibold">Indicadores del nivel seleccionado</h3>
+    <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+        <dt className="text-sm text-slate-300">{label}</dt>
+        <dd className="mt-2 text-xl font-semibold tabular-nums">{value ?? 'No disponible'}</dd>
+      </div>)}
+    </dl>
+    <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+      <h4 className="font-medium">Ventas y scoring aprobado por marca</h4>
+      {byBrand.size ? <ul className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {[...byBrand].sort(([a], [b]) => a.localeCompare(b)).map(([brand, counts]) => <li key={brand} className="rounded bg-slate-950 p-2 text-sm">
+          <strong>{brand}</strong> · {counts.sales} ventas · {operations ? counts.approved : '—'} aprobadas
+        </li>)}
+      </ul> : <p className="mt-2 text-sm text-slate-400">Sin registros para este alcance.</p>}
+    </div>
+    <p className="text-xs text-slate-400">Cero planes requiere cobertura certificada. Cobro total, seña y descuento requieren los campos de Parte Diario. Los datos ingresados y sin gestión figuran en el corte de Fox.</p>
+  </section>;
+}

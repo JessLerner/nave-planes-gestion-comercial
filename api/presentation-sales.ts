@@ -1,5 +1,6 @@
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
+import { recordActivity } from './lib/activity/record';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
@@ -101,10 +102,29 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   ))) return res.status(400).json({ success: false });
   try {
     if (saving) {
-      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision]);
-      if (!minute) return res.status(404).json({ success: false });
-      if (minute.sales_minute_revision === null) return res.status(409).json({ success: false });
-      return res.status(200).json({ success: true, data: minute });
+      const tx = await pool.connect();
+      try {
+        await tx.query('begin');
+        const { rows: [minute] } = await tx.query(updateMinute, [actor.id, id, salesMethod, revision]);
+        if (!minute || minute.sales_minute_revision === null) {
+          await tx.query('rollback');
+          return res.status(minute ? 409 : 404).json({ success: false });
+        }
+        const scope = await tx.query<{team_id:string;manager_staff_id:string|null}>(
+          'select team.id team_id,team.manager_staff_id '+eligibleSales+' and sale.id=$2',
+          [actor.id,id]);
+        if (!scope.rowCount) throw new Error('La estructura comercial cambió.');
+        await recordActivity(tx,{eventId:crypto.randomUUID(),occurredAt:new Date().toISOString(),
+          actor:{kind:'human',userId:actor.id,role:'supervisor'},module:'presentadas',action:'update',
+          result:'success',scope:{teamId:scope.rows[0].team_id,managerStaffId:scope.rows[0].manager_staff_id}});
+        await tx.query('commit');
+        return res.status(200).json({ success: true, data: minute });
+      } catch (error) {
+        await tx.query('rollback');
+        throw error;
+      } finally {
+        tx.release();
+      }
     }
     if (linking) {
       const { rows: [draft] } = await pool.query(linkDraft, [actor.id, id]);

@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { databasePool } from './lib/database';
+import { recordActivity } from './lib/activity/record';
 
 type Request = { method?: string; headers?: Record<string, string | string[] | undefined>; body?: Record<string, unknown> };
 type Response = { status: (code: number) => Response; json: (body: unknown) => Response };
@@ -53,6 +54,7 @@ export default async function handler(request: Request, response: Response) {
         return response.status(400).json({ success: false, message: 'La operación no contiene los datos obligatorios válidos.' });
       }
       const usedCarDetails = objectValue(request.body?.used_car_details);
+      await database.query('begin');
       const created = await database.query(`
         insert into public.sales_operations (
           operation_date, client_name, client_dni, client_phone, subscription_number, brand, model, plan_type,
@@ -77,9 +79,13 @@ export default async function handler(request: Request, response: Response) {
         numericValue(request.body?.cuota_1_value), numericValue(request.body?.total_collected), stringValue(request.body?.factory_account) || null,
         request.body?.used_car_flag === true, usedCarDetails ? JSON.stringify(usedCarDetails) : null, sellerId, teamId, stringValue(request.body?.lead_source, 120) || null, userId,
       ]);
-      if (!created.rowCount) return response.status(403).json({
-        success: false, message: 'El vendedor no pertenece a un equipo comercial autorizado para tu cuenta.',
-      });
+      if (!created.rowCount) {
+        await database.query('rollback');
+        return response.status(403).json({ success: false, message: 'El vendedor no pertenece a un equipo comercial autorizado para tu cuenta.' });
+      }
+      const team = await database.query<{manager_staff_id:string|null}>('select manager_staff_id from public.teams where id=$1',[teamId]);
+      await recordActivity(database,{eventId:crypto.randomUUID(),occurredAt:new Date().toISOString(),actor:{kind:'human',userId,role:profile.role},module:'cantadas',action:'create',result:'success',scope:{managerStaffId:team.rows[0]?.manager_staff_id??null,teamId}});
+      await database.query('commit');
       return response.status(201).json({ success: true, operation: created.rows[0] });
     }
 

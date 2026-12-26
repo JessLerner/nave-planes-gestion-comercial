@@ -13,7 +13,7 @@ export const roleNames:Record<ActivityRole,string> = {
 };
 export const stateNames = {online:'En línea',idle:'Inactivo',offline:'Desconectado'};
 export const moduleNames:Record<ActivityEvent['module'],string> = {
-  legajos:'Legajos', ventas:'Ventas', cantadas:'OP Cantadas', presentadas:'Presentadas',
+  legajos:'Legajos', incorporaciones:'Incorporaciones', ventas:'Ventas', cantadas:'OP Cantadas', presentadas:'Presentadas',
   parte_diario:'Parte Diario', listas:'Listas de precios', permisos:'Permisos', cuentas:'Cuentas',
   sesion:'Sesión', fox:'FoxCRM', scoring:'Scoring', avisos:'Avisos de baja', anticipos:'Anticipos', recursos:'Recursos'
 };

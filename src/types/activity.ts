@@ -1,4 +1,4 @@
-export const modules = ['legajos','ventas','cantadas','presentadas','parte_diario','listas','permisos','cuentas','sesion','fox','scoring','avisos','anticipos','recursos'] as const;
+export const modules = ['legajos','incorporaciones','ventas','cantadas','presentadas','parte_diario','listas','permisos','cuentas','sesion','fox','scoring','avisos','anticipos','recursos'] as const;
 export const actions = ['create','update','deactivate','team_change','supervisor_change','delete','void','deposit_cancel','present','status_change','permission_change','login','logout','sync'] as const;
 export const roles = ['admin','direccion','gerente','supervisor','rrhh','vendedor','system'] as const;
 export type ActivityRole = typeof roles[number];

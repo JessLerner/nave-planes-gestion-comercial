@@ -6,7 +6,7 @@ create table naveplan_private.activity_events (
   actor_id uuid,
   actor_role text,
   module text not null check (module in (
-    'legajos','ventas','cantadas','presentadas','parte_diario','listas','permisos',
+    'legajos','incorporaciones','ventas','cantadas','presentadas','parte_diario','listas','permisos',
     'cuentas','sesion','fox','scoring','avisos','anticipos','recursos'
   )),
   action text not null check (action in (

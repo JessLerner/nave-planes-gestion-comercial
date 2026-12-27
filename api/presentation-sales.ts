@@ -151,3 +151,78 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(503).json({ success: false, message: 'La integración de ID Ventas aún no está disponible.' });
   }
 }
+
+
+export async function contractFront(request: Request): Promise<Response> {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const reject = (status: number, message: string) => Response.json({ message }, { status, headers });
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reject(401, 'Tu sesión venció.');
+  if (await getOperationalRole(actor.id) !== 'supervisor') return reject(403, 'Sin permiso.');
+  const id = new URL(request.url).searchParams.get('id');
+  if (!id || !operationIdPattern.test(id)) return reject(400, 'Venta inválida.');
+  if (request.method === 'GET') {
+    const { rows: [draft] } = await pool.query(
+      `${draftCandidate}
+       select draft.contract_front_pdf from candidate
+       join public.presentation_drafts draft on draft.operation_id=candidate.id
+         and draft.seller_staff_member_id=candidate.staff_member_id`,
+      [actor.id, id]);
+    if (!draft?.contract_front_pdf) return reject(404, 'El frente no está disponible.');
+    return new Response(new Uint8Array(draft.contract_front_pdf), { headers: {
+      ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="frente-contrato.pdf"',
+      'X-Content-Type-Options': 'nosniff',
+    } });
+  }
+  if (request.method !== 'PUT') return reject(405, 'Método inválido.');
+  const expected = request.headers.get('If-Match');
+  if (!expected || !/^"\d{1,10}"$/.test(expected) || Number(expected.slice(1,-1)) > 2147483646) {
+    return reject(400, 'Revisión inválida.');
+  }
+  const { rows: [sale] } = await pool.query(detailSale, [actor.id, id]);
+  if (sale?.draft_status !== 'linked') return reject(404, 'El borrador no está disponible.');
+  const revision = Number(expected.slice(1,-1));
+  if (sale.sales_minute_revision !== revision) return reject(409, 'El borrador cambió. Volvé a abrirlo.');
+  const limit = 15 * 1024 * 1024;
+  if (request.headers.get('Content-Type') !== 'application/pdf' || !request.body) return reject(415, 'Seleccioná un PDF.');
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > limit) {
+        await reader.cancel();
+        return reject(413, 'El PDF supera 15 MB.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  let front: Uint8Array;
+  try {
+    const { PDFDocument, PDFName } = await import('pdf-lib');
+    const source = await PDFDocument.load(Buffer.concat(chunks), { updateMetadata: false });
+    const document = await PDFDocument.create();
+    source.getPage(0).node.delete(PDFName.of('Annots'));
+    const [page] = await document.copyPages(source, [0]);
+    document.addPage(page);
+    front = await document.save();
+  } catch {
+    return reject(422, 'El PDF está protegido o su primera página no pudo leerse.');
+  }
+  if (front.byteLength > 4 * 1024 * 1024) return reject(413, 'El frente supera 4 MB.');
+  const result = await pool.query(`
+    ${draftCandidate}
+    update public.presentation_drafts draft
+    set contract_front_pdf=$3, sales_minute_revision=draft.sales_minute_revision+1
+    from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
+      and draft.sales_minute_revision=$4 returning draft.sales_minute_revision
+  `, [actor.id, id, Buffer.from(front), revision]);
+  return result.rowCount
+    ? Response.json({ revision: result.rows[0].sales_minute_revision }, { headers })
+    : reject(409, 'El borrador cambió. Volvé a abrirlo.');
+}

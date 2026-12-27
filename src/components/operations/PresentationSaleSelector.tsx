@@ -49,6 +49,48 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
 
+  async function handleFront(file?: File) {
+    if (inFlight.current || locked) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setSaving(true);
+    setFeedback('');
+    try {
+      const url = endpoint + '/contract-front?id=' + encodeURIComponent(sale.id);
+      const response = await fetch(url, {
+        method: file ? 'PUT' : 'GET',
+        headers: file ? {
+          Authorization: 'Bearer ' + token, 'Content-Type': 'application/pdf',
+          'If-Match': '"' + saved.sales_minute_revision + '"',
+        } : { Authorization: 'Bearer ' + token },
+        body: file,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        if ([401, 403, 409].includes(response.status)) setLocked(true);
+        const { message } = await response.json();
+        throw new Error(message);
+      }
+      if (file) {
+        const { revision } = await response.json();
+        setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
+        setFeedback('Primera página guardada.');
+      } else {
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'frente-contrato.pdf';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'Error al recuperar el frente.');
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
+
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || locked || !method || !changed) return;
@@ -137,6 +179,18 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {saving ? 'Guardando minuta…' : 'Guardar minuta'}
     </button>
+    <div className="space-y-2 border-t border-slate-700 pt-3">
+      <label className="block">Suscripción (PDF)
+        <input className="block" type="file" accept="application/pdf,.pdf" disabled={saving || locked}
+          onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) void handleFront(file);
+          }} />
+      </label>
+      <button type="button" disabled={saving || locked} onClick={() => void handleFront()}
+        className="rounded border border-slate-600 px-3 py-2">Descargar primera página</button>
+    </div>
     <p role="status">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
   </form>;
 }

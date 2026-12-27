@@ -5,3 +5,7 @@ PRESENTATION_PRIVATE_TEMPLATES es un binding de solo lectura del Worker. Debe ap
 Ambos PDF usan el supervisor que confirmó la presentación, identificado por el evento guardado. Si no consta su Legajo, se indica el faltante. La fecha de venta de Caja es la fecha de la cantada. Los PDF ya emitidos conservan su contenido. C18 queda vacía mientras no exista regla para esa fila y C19 mantiene SUM(C14:C18).
 
 Una rectificación de una confirmada debe crear una revisión documental nueva, con la operación, revisión previa, motivo, actor y fecha. El evento de confirmación original sigue siendo inmutable. Está pendiente decidir qué rol puede rectificar y si la nueva revisión requiere aprobación adicional.
+
+Caja usa las claves privadas rev17/v1/cash.json y rev17/v1/cash-sheet.pdf. El manifiesto aprobado debe mapear supervisor, saleDate, seller, subscription, client, brand, cashTotal y paymentAmountC14 a paymentAmountC17. El campo seller se ubica en el pie, fuera de la grilla de importes.
+
+El orden de composición es Planilla de Caja, primera página del contrato, tarjeta de pago cuando corresponde y comprobante aplicable. La tarjeta se lee como adjunto privado payment_card de la operación autorizada. Un importe LAPOS acredita pago con tarjeta. Si sólo Mercado Pago podría acreditarlo, la generación indica que falta confirmar el medio real. Efectivo solo conserva el frente sin incorporar tarjeta ni comprobante. Transferencia incorpora comprobante.

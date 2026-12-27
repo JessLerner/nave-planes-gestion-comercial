@@ -52,9 +52,12 @@ export async function composeAdministrativeDossier(
   return output.save();
 }
 
-export async function composeCashDossier(sheet: Uint8Array, attachments: readonly RenderedAttachment[]) {
+export async function composeCashDossier(
+  sheet: Uint8Array, attachments: readonly RenderedAttachment[], contractFront?: Uint8Array,
+) {
   const output = await PDFDocument.create();
   await append(output, { type: 'application/pdf', bytes: sheet });
+  if (contractFront) await append(output, { type: 'application/pdf', bytes: contractFront }, true);
   for (const attachment of attachments) await append(output, attachment);
   return output.save();
 }

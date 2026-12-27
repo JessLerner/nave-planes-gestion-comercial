@@ -464,7 +464,7 @@ export async function downloadPresentationPdf(
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
         staff.full_name as seller_name, nullif(trim(presenter.full_name),'') as presenter_name,
-        sale.operation_date::text as sale_date, sale.cantada_source->'fields'->>'debit' as debit
+        sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, sale.cantada_source->'fields'->>'debit' as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
@@ -477,10 +477,42 @@ export async function downloadPresentationPdf(
     if (!draft.presenter_name) return reject(422, 'Falta acreditar quién confirmó la presentación.', ['presenter']);
     if (kind === 'cash') {
       const missing: string[] = [];
-      if (!parseCashPayments(draft.sales_details?.cashPayments)) missing.push('Desglose conciliado de Caja');
+      const payments = parseCashPayments(draft.sales_details?.cashPayments);
+      if (!payments) missing.push('Desglose conciliado de Caja');
       if (!draft.sale_date) missing.push('Fecha de la cantada');
-      if (missing.length) return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
-      return reject(503, 'La generación con la plantilla privada de Caja todavía no está disponible.');
+      if (!draft.contract_front_pdf?.length) missing.push('contractFront');
+      if (missing.length || !payments) return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
+      const renderer = await import('./presentation-pdf-download');
+      const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
+      try {
+        const kinds = renderer.cashRequiredDocuments(payments.amounts);
+        const { rows } = await db.query(
+          'select kind,content_type,content from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
+          [id, kinds],
+        );
+        const documents = new Map<string, import('./lib/presentation-dossiers').RenderedAttachment>();
+        for (const row of rows) documents.set(row.kind, { type: row.content_type, bytes: new Uint8Array(row.content) });
+        await db.query('commit');
+        const missingDocuments = kinds.filter(kind => !documents.has(kind));
+        if (missingDocuments.length) return reject(422, 'Faltan documentos para generar Caja.', missingDocuments);
+        const template = storage && await renderer.readCashTemplate(storage);
+        if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
+        const [year, month, day] = draft.sale_date.split('-');
+        const result = await renderer.renderCash({
+          amounts: payments.amounts, contractFront: new Uint8Array(draft.contract_front_pdf), documents,
+          values: {
+            supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name,
+            subscription: draft.subscription_number, client: draft.client_name, brand: draft.brand,
+          },
+        }, template);
+        return new Response(new Uint8Array(result), { headers: {
+          ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
+          'Content-Disposition': 'attachment; filename="expediente-caja.pdf"',
+        } });
+      } catch (error) {
+        if (error instanceof MissingPresentationFields) return reject(422, error.message, error.fields);
+        throw error;
+      }
     }
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     if (!draft.contract_front_pdf || !['si','no'].includes(debit)) {

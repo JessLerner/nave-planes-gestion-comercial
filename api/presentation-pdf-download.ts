@@ -1,5 +1,5 @@
-import { composeAdministrativeDossier, type RenderedAttachment } from './lib/presentation-dossiers';
-import { fillTemplate, MissingPresentationFields, type PresentationTemplate } from './lib/presentation-template-pdf';
+import { composeAdministrativeDossier, composeCashDossier, type RenderedAttachment } from './lib/presentation-dossiers';
+import { cashTotalInCents, fillTemplate, MissingPresentationFields, type PresentationTemplate } from './lib/presentation-template-pdf';
 
 export type PrivatePresentationTemplates = {
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; json(): Promise<unknown> } | null>;
@@ -51,4 +51,51 @@ export async function renderAdministrative(snapshot: {
   });
   const minute = await fillTemplate(config.template, snapshot.values);
   return composeAdministrativeDossier(minute, snapshot.contractFront, attachments);
+}
+
+export async function readCashTemplate(storage: PrivatePresentationTemplates): Promise<PresentationTemplate | null> {
+  const [manifest, pdf] = await Promise.all([
+    storage.get('rev17/v1/cash.json'),
+    storage.get('rev17/v1/cash-sheet.pdf'),
+  ]);
+  if (!manifest || !pdf) return null;
+  const value = await manifest.json() as { approvedForGeneration?: boolean; fields?: PresentationTemplate['fields'] } | null;
+  if (value?.approvedForGeneration !== true || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields)) return null;
+  const required = ['supervisor', 'saleDate', 'seller', 'subscription', 'client', 'brand', 'cashTotal',
+    'paymentAmountC14', 'paymentAmountC15', 'paymentAmountC16', 'paymentAmountC17'];
+  if (!required.every(key => typeof value.fields?.[key]?.name === 'string') ||
+      !Object.values(value.fields).every(field => typeof field?.name === 'string' && typeof field.required === 'boolean')) return null;
+  return { pdf: new Uint8Array(await pdf.arrayBuffer()), fields: value.fields };
+}
+
+export function cashRequiredDocuments(amounts: readonly (number | null)[]) {
+  const [lapos, , transfer, mercadoPago] = amounts;
+  if (!lapos && mercadoPago) throw new MissingPresentationFields(['Confirmar si Mercado Pago se abonó con tarjeta']);
+  return [...(lapos ? ['payment_card'] : []), ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : [])];
+}
+
+export async function renderCash(snapshot: {
+  contractFront: Uint8Array;
+  documents: ReadonlyMap<string, RenderedAttachment>;
+  values: Record<string, string | null>;
+  amounts: readonly (number | null)[];
+}, template: PresentationTemplate) {
+  const kinds = cashRequiredDocuments(snapshot.amounts);
+  const missing = kinds.filter(kind => !snapshot.documents.has(kind));
+  if (!snapshot.contractFront.length) missing.unshift('contractFront');
+  if (missing.length) throw new MissingPresentationFields(missing);
+  const paymentRows = [...snapshot.amounts, null];
+  const number = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const form = await fillTemplate(template, {
+    ...snapshot.values,
+    ...Object.fromEntries(snapshot.amounts.map((amount, index) => [
+      'paymentAmountC' + (14 + index), amount === null ? null : number.format(amount / 100),
+    ])),
+    cashTotal: number.format(cashTotalInCents(paymentRows) / 100),
+  });
+  const attachments = kinds.flatMap(kind => {
+    const attachment = snapshot.documents.get(kind);
+    return attachment ? [attachment] : [];
+  });
+  return composeCashDossier(form, attachments, snapshot.contractFront);
 }

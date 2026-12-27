@@ -81,7 +81,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql','20261227193000_presentation_draft_details.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];

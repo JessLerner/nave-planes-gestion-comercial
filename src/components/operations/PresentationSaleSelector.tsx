@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type Minute = { sales_method: string | null; sales_minute_revision: number };
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string };
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '' };
+type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
@@ -39,6 +41,8 @@ const draftErrors: Record<number, string> = {
 function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: string; initial: Minute }) {
   const [saved, setSaved] = useState(initial);
   const [method, setMethod] = useState(initial.sales_method ?? '');
+  const [details, setDetails] = useState({ ...emptyDetails, ...initial.sales_details });
+  const changed = method !== saved.sales_method || JSON.stringify(details) !== JSON.stringify({ ...emptyDetails, ...saved.sales_details });
   const [feedback, setFeedback] = useState('');
   const [saving, setSaving] = useState(false);
   const [locked, setLocked] = useState(false);
@@ -47,7 +51,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || locked || !method || method === saved.sales_method) return;
+    if (inFlight.current || locked || !method || !changed) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -56,7 +60,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       const response = await fetch(endpoint, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: saved.sales_minute_revision }),
+        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: saved.sales_minute_revision, salesDetails: details }),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -70,6 +74,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       const { data }: { data: Minute } = await response.json();
       if (controller.signal.aborted) return;
       setSaved(data);
+      setDetails({ ...emptyDetails, ...data.sales_details });
       setFeedback('Minuta guardada.');
     } catch {
       if (!controller.signal.aborted) setFeedback('No se pudo confirmar el guardado de la minuta.');
@@ -96,8 +101,39 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       <option value="presencial">Presencial</option>
       <option value="hogar">Hogar</option>
     </select>
-    <p className="text-slate-300">Quedan por revisar los datos comerciales y del titular, usado, bonificaciones y campos de la plantilla oficial.</p>
-    <button type="submit" disabled={saving || locked || (saved.sales_method !== null && method === saved.sales_method)}
+    <fieldset disabled={saving || locked} className="grid gap-3 sm:grid-cols-2">
+      <label>Teléfono alternativo
+        <input className="block rounded bg-slate-900 p-2" type="tel" maxLength={40} value={details.alternatePhone}
+          onChange={event => setDetails({ ...details, alternatePhone: event.target.value })} />
+      </label>
+      <label>Plan
+        <select className="block rounded bg-slate-900 p-2" value={details.contractPlan}
+          onChange={event => {
+            const contractPlan = event.target.value;
+            setDetails({ ...details, contractPlan, groupOrder: !contractPlan || contractPlan === 'no_aplica' ? '' : details.groupOrder });
+          }}>
+          <option value="">Seleccionar</option>
+          <option value="subite">Subite</option>
+          <option value="reencauce">Reencauce</option>
+          <option value="volver_ahorro">Volver al Ahorro</option>
+          <option value="no_aplica">No aplica</option>
+        </select>
+      </label>
+      {details.contractPlan && details.contractPlan !== 'no_aplica' && <label>Grupo y orden
+        <input className="block rounded bg-slate-900 p-2" type="text" maxLength={40} value={details.groupOrder}
+          onChange={event => setDetails({ ...details, groupOrder: event.target.value })} />
+      </label>}
+      <label>Bonificación
+        <select className="block rounded bg-slate-900 p-2" value={details.bonus}
+          onChange={event => setDetails({ ...details, bonus: event.target.value })}>
+          <option value="">Seleccionar</option>
+          <option value="chequera">Chequera de beneficios oficial</option>
+          <option value="patentamiento_8">Patentamiento 8%</option>
+          <option value="sin_bonificaciones">Sin bonificaciones</option>
+        </select>
+      </label>
+    </fieldset>
+    <button type="submit" disabled={saving || locked || !method || !changed}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {saving ? 'Guardando minuta…' : 'Guardar minuta'}
     </button>
@@ -110,6 +146,7 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
   const [cashSeller, setCashSeller] = useState(sale.cash_seller_name ?? null);
   const [minute, setMinute] = useState<Minute>({
     sales_method: sale.sales_method ?? null,
+    sales_details: sale.sales_details,
     sales_minute_revision: sale.sales_minute_revision ?? 0,
   });
   const [pending, setPending] = useState(false);

@@ -44,7 +44,9 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
   (select draft.sales_method from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_method,
   (select draft.sales_minute_revision from public.presentation_drafts draft
-    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision,
+  (select draft.sales_details from public.presentation_drafts draft
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details
   ${eligibleSales} and sale.id = $2`;
 
 const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
@@ -70,7 +72,7 @@ const linkDraft = `
     select id, staff_member_id, actor_id from candidate
     on conflict (operation_id) do update set operation_id = excluded.operation_id
       where existing.seller_staff_member_id = excluded.seller_staff_member_id
-    returning operation_id, seller_staff_member_id, created_at, sales_method, sales_minute_revision
+    returning operation_id, seller_staff_member_id, created_at, sales_method, sales_minute_revision, sales_details
   )
   select linked.*, nullif(trim(staff.full_name), '') as cash_seller_name
   from candidate left join linked on linked.operation_id = candidate.id
@@ -84,12 +86,28 @@ const updateMinute = `
       and draft.seller_staff_member_id = candidate.staff_member_id
   ), saved as (
     update public.presentation_drafts draft
-    set sales_method = $3, sales_minute_revision = draft.sales_minute_revision + 1
+    set sales_method = $3, sales_details = coalesce($5::jsonb, draft.sales_details), sales_minute_revision = draft.sales_minute_revision + 1
     from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
-    returning draft.sales_method, draft.sales_minute_revision
+    returning draft.sales_method, draft.sales_minute_revision, draft.sales_details
   )
   select saved.* from target left join saved on true
 `;
+
+function parseSalesDetails(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus'];
+  if (Object.keys(input).length !== keys.length || !keys.every(key => typeof input[key] === 'string')) return null;
+  const alternatePhone = String(input.alternatePhone).trim();
+  const contractPlan = String(input.contractPlan);
+  const groupOrder = String(input.groupOrder).trim();
+  const bonus = String(input.bonus);
+  if (alternatePhone.length > 40 || groupOrder.length > 40 ||
+      !['', 'subite', 'reencauce', 'volver_ahorro', 'no_aplica'].includes(contractPlan) ||
+      !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
+      ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
+  return { alternatePhone, contractPlan, groupOrder, bonus };
+}
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PATCH') return res.status(405).json({ success: false });
@@ -105,14 +123,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(400).json({ success: false });
   }
   const { salesMethod, revision } = body;
+  const details = body.salesDetails === undefined ? undefined : parseSalesDetails(body.salesDetails);
   if ((linking && Object.keys(body).length !== 1) || (saving && (
-    Object.keys(body).length !== 3 ||
+    Object.keys(body).length !== (details === undefined ? 3 : 4) || details === null ||
     typeof salesMethod !== 'string' || !['telefonica', 'presencial', 'hogar'].includes(salesMethod) ||
     typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0 || revision > 2147483646
   ))) return res.status(400).json({ success: false });
   try {
     if (saving) {
-      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision]);
+      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision, details ? JSON.stringify(details) : null]);
       if (!minute) return res.status(404).json({ success: false });
       if (minute.sales_minute_revision === null) return res.status(409).json({ success: false });
       return res.status(200).json({ success: true, data: minute });

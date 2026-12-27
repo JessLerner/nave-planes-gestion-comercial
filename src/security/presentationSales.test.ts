@@ -14,7 +14,7 @@ test('ID Ventas: procedencia, unicidad y alcance vigente para lista y detalle', 
       create table public.teams(id text, active int, is_sales_team int, supervisor_staff_id text);
       create table public.sellers(id text, team_id text, active int, staff_member_id text);
       create table public.staff_members(id text, active int, full_name text);
-      create table public.presentation_drafts(operation_id text, seller_staff_member_id text, sales_method text, sales_minute_revision int);
+      create table public.presentation_drafts(operation_id text, seller_staff_member_id text, sales_method text, sales_minute_revision int, sales_details text);
       create table public.source_sync_runs(id text, source_key text, source_sheet text, imported_by text, run_status text);
       create table public.source_sync_errors(run_id text, source_key text, created_at text);
       create table public.sales_operations(id text primary key, external_id text unique, operation_date text, brand text, client_name text,
@@ -39,7 +39,7 @@ test('ID Ventas: procedencia, unicidad y alcance vigente para lista y detalle', 
     assert.equal(detail('one')?.id, 'valid');
     assert.equal(detail('one')?.draft_status, 'available');
     assert.equal(detail('one')?.cash_seller_name, null);
-    db.exec("insert into public.presentation_drafts values ('valid','staff','hogar',1)");
+    db.exec("insert into public.presentation_drafts (operation_id, seller_staff_member_id, sales_method, sales_minute_revision) values ('valid','staff','hogar',1)");
     assert.equal(detail('one')?.draft_status, 'linked');
     assert.equal(detail('one')?.sales_method, 'hogar');
     assert.equal(detail('one')?.cash_seller_name, 'Ana Sintética & Equipo');

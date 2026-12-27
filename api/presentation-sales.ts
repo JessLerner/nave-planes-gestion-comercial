@@ -502,9 +502,15 @@ export async function downloadPresentationPdf(
     `, [actor.id,id]);
     if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
     if (!privateDatabaseAvailable) return reject(503, 'El almacenamiento privado de expedientes todavía no está conectado.');
-    const { rows: [issued] } = await db.query(
+    async function withPrivateRole<T>(query: () => Promise<T>): Promise<T> {
+      await db.query('set local role service_role');
+      const result = await query();
+      await db.query('set local role none');
+      return result;
+    }
+    const { rows: [issued] } = await withPrivateRole(() => db.query(
       'select content from presentation_private.issued_dossiers where operation_id=$1 and kind=$2', [id, kind],
-    );
+    ));
     const pdfResponse = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: {
       ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
       'Content-Disposition': kind === 'cash' ? 'attachment; filename="expediente-caja.pdf"' : 'attachment; filename="expediente-administrativo.pdf"',
@@ -518,10 +524,10 @@ export async function downloadPresentationPdf(
     const { postgresTemplateReader, templateVersion } = await import('./lib/presentation-template-postgres');
     const storage = postgresTemplateReader(db);
     async function issue(bytes: Uint8Array) {
-      await db.query(
+      await withPrivateRole(() => db.query(
         'insert into presentation_private.issued_dossiers (operation_id, kind, template_version, issued_by, content) values ($1,$2,$3,$4,$5)',
         [id, kind, templateVersion, actor!.id, Buffer.from(bytes)],
-      );
+      ));
       await db.query('commit');
       return pdfResponse(bytes);
     }
@@ -547,7 +553,7 @@ export async function downloadPresentationPdf(
         for (const row of rows) documents.set(row.kind, { type: row.content_type, bytes: new Uint8Array(row.content) });
         const missingDocuments = kinds.filter(kind => !documents.has(kind));
         if (missingDocuments.length) return reject(422, 'Faltan documentos para generar Caja.', missingDocuments);
-        const template = await renderer.readCashTemplate(storage);
+        const template = await withPrivateRole(() => renderer.readCashTemplate(storage));
         if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
         const [year, month, day] = draft.sale_date.split('-');
         const result = await renderer.renderCash({
@@ -575,7 +581,7 @@ export async function downloadPresentationPdf(
       return reject(422, 'Falta revisar el titular y el número del contrato.', ['contractHolder', 'contractNumber']);
     }
     const renderer = await import('./presentation-pdf-download');
-    const config = await renderer.readAdministrativeTemplate(storage);
+    const config = await withPrivateRole(() => renderer.readAdministrativeTemplate(storage));
     if (!config) return reject(503, 'La plantilla privada de Minuta de Ventas aún no está disponible.');
     const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
     const [year, month, day] = draft.sale_date.split('-');

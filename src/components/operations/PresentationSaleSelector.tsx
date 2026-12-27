@@ -92,6 +92,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [reviewedTotal, setReviewedTotal] = useState(() =>
     initial.sales_details?.cashPayments ? (initial.sales_details.cashPayments.reviewedTotal / 100).toFixed(2) : '');
   const [cashProblem, setCashProblem] = useState('');
+  const [cashDirty, setCashDirty] = useState(false);
 
   function reviewCashPayments() {
     const amounts = cashAmounts.map(centsFromInput);
@@ -101,6 +102,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       setCashProblem('Los importes por medio deben coincidir con el total acreditado en los comprobantes.');
       return;
     }
+    setCashDirty(false);
     setCashProblem('Desglose conciliado. Guardá el borrador para conservarlo.');
     setDetails(previous => ({ ...previous, cashPayments: { amounts, reviewedTotal: total } }));
   }
@@ -289,6 +291,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || locked || confirmed || !method || !changed) return;
+    if (cashDirty) { setCashProblem('Conciliá los importes de Caja antes de guardar.'); return; }
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);

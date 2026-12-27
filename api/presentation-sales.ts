@@ -463,19 +463,24 @@ export async function downloadPresentationPdf(
     const { rows: [draft] } = await db.query(`
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
-        staff.full_name as seller_name, sale.cantada_source->'fields'->>'debit' as debit
+        staff.full_name as seller_name, nullif(trim(presenter.full_name),'') as presenter_name,
+        sale.operation_date::text as sale_date, sale.cantada_source->'fields'->>'debit' as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
       join public.sellers seller on seller.id=sale.seller_id and seller.staff_member_id=draft.seller_staff_member_id
+      left join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id
+      left join public.profiles presenting_profile on presenting_profile.id=confirmation.confirmed_by
+      left join public.staff_members presenter on presenter.id=presenting_profile.staff_member_id
     `, [actor.id,id]);
     if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
+    if (!draft.presenter_name) return reject(422, 'Falta acreditar quién confirmó la presentación.', ['presenter']);
     if (kind === 'cash') {
       const missing: string[] = [];
       if (!parseCashPayments(draft.sales_details?.cashPayments)) missing.push('Desglose conciliado de Caja');
-      missing.push('Supervisor histórico acreditado a la fecha de venta');
-      missing.push('Definición de la fecha impresa de Caja');
-      return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
+      if (!draft.sale_date) missing.push('Fecha de la cantada');
+      if (missing.length) return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
+      return reject(503, 'La generación con la plantilla privada de Caja todavía no está disponible.');
     }
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     if (!draft.contract_front_pdf || !['si','no'].includes(debit)) {
@@ -494,6 +499,7 @@ export async function downloadPresentationPdf(
     const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
     await db.query('commit');
     const values = {
+      supervisor: draft.presenter_name, saleDate: draft.sale_date,
       seller: draft.seller_name, brand: draft.brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
       contractHolder, contractNumber,
       alternatePhone: draft.sales_details?.alternatePhone ?? null,

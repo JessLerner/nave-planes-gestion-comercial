@@ -25,6 +25,7 @@ export async function readAdministrativeTemplate(storage: PrivatePresentationTem
   const kinds = [...value.required, ...value.optional];
   if (new Set(kinds).size !== kinds.length || !kinds.every(kind => known.has(kind)) ||
       !['dni_front', 'dni_back', 'secured_delivery'].every(kind => value.required!.includes(kind))) return null;
+  if (value.fields.supervisor?.required !== true) return null;
   if (!Object.values(value.fields).every(field => typeof field?.name === 'string' && typeof field.required === 'boolean')) return null;
   return { template: { pdf: new Uint8Array(await pdf.arrayBuffer()), fields: value.fields },
     required: value.required, optional: value.optional };

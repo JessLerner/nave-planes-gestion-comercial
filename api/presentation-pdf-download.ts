@@ -68,10 +68,10 @@ export async function readCashTemplate(storage: PrivatePresentationTemplates): P
   return { pdf: new Uint8Array(await pdf.arrayBuffer()), fields: value.fields };
 }
 
-export function cashRequiredDocuments(amounts: readonly (number | null)[]) {
+export function cashRequiredDocuments(amounts: readonly (number | null)[], mercadoPagoFunding?: 'card' | 'without_card') {
   const [lapos, , transfer, mercadoPago] = amounts;
-  if (!lapos && mercadoPago) throw new MissingPresentationFields(['Confirmar si Mercado Pago se abonó con tarjeta']);
-  return [...(lapos ? ['payment_card'] : []), ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : [])];
+  if (mercadoPago && !mercadoPagoFunding) throw new MissingPresentationFields(['Acreditar si Mercado Pago se abonó con tarjeta según el comprobante revisado']);
+  return [...(lapos || (mercadoPago && mercadoPagoFunding === 'card') ? ['payment_card'] : []), ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : [])];
 }
 
 export async function renderCash(snapshot: {
@@ -79,8 +79,9 @@ export async function renderCash(snapshot: {
   documents: ReadonlyMap<string, RenderedAttachment>;
   values: Record<string, string | null>;
   amounts: readonly (number | null)[];
+  mercadoPagoFunding?: 'card' | 'without_card';
 }, template: PresentationTemplate) {
-  const kinds = cashRequiredDocuments(snapshot.amounts);
+  const kinds = cashRequiredDocuments(snapshot.amounts, snapshot.mercadoPagoFunding);
   const missing = kinds.filter(kind => !snapshot.documents.has(kind));
   if (!snapshot.contractFront.length) missing.unshift('contractFront');
   if (missing.length) throw new MissingPresentationFields(missing);

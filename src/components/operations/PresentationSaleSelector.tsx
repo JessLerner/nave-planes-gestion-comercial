@@ -4,7 +4,7 @@ import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null };
-type CashPayments = { amounts: (number | null)[]; reviewedTotal: number };
+type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; mercadoPagoFunding?: 'card' | 'without_card' };
 const cashMethods = ['LAPOS presencial', 'Efectivo', 'Transferencia', 'Mercado Pago'];
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
 const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null };
@@ -93,6 +93,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     initial.sales_details?.cashPayments ? (initial.sales_details.cashPayments.reviewedTotal / 100).toFixed(2) : '');
   const [cashProblem, setCashProblem] = useState('');
   const [cashDirty, setCashDirty] = useState(false);
+  const [mercadoPagoFunding, setMercadoPagoFunding] = useState<NonNullable<CashPayments['mercadoPagoFunding']> | ''>(
+    initial.sales_details?.cashPayments?.mercadoPagoFunding ?? '',
+  );
 
   function reviewCashPayments() {
     const amounts = cashAmounts.map(centsFromInput);
@@ -104,7 +107,14 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
     setCashDirty(false);
     setCashProblem('Desglose conciliado. Guardá el borrador para conservarlo.');
-    setDetails(previous => ({ ...previous, cashPayments: { amounts, reviewedTotal: total } }));
+    if (amounts[3] && !mercadoPagoFunding) {
+      setCashProblem('Indicá, según el comprobante revisado, si Mercado Pago se abonó con tarjeta.');
+      return;
+    }
+    setDetails(previous => ({ ...previous, cashPayments: {
+      amounts, reviewedTotal: total,
+      ...(amounts[3] && mercadoPagoFunding ? { mercadoPagoFunding } : {}),
+    } }));
   }
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -362,6 +372,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                 value={cashAmounts[index]} onChange={event => {
                   const value = event.target.value;
                   setCashAmounts(previous => previous.map((amount, row) => row === index ? value : amount));
+                  if (index === 3) setMercadoPagoFunding('');
                   setCashDirty(true);
                   setCashProblem('');
                 }} />
@@ -374,6 +385,19 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                   setCashProblem('');
                 }} />
             </label>
+            {Boolean(centsFromInput(cashAmounts[3])) && <label>Mercado Pago según el comprobante revisado
+              <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+                value={mercadoPagoFunding} onChange={event => {
+                  const value = event.target.value;
+                  setMercadoPagoFunding(value === 'card' || value === 'without_card' ? value : '');
+                  setCashDirty(true);
+                  setCashProblem('');
+                }}>
+                <option value="">Pendiente de acreditar</option>
+                <option value="card">Con tarjeta</option>
+                <option value="without_card">Sin tarjeta</option>
+              </select>
+            </label>}
             <button type="button" onClick={reviewCashPayments} className="self-end rounded border border-slate-600 p-2">Conciliar importes</button>
           </fieldset>
           {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}

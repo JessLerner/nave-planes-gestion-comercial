@@ -160,12 +160,15 @@ function parseSalesDetails(value: unknown) {
 export function parseCashPayments(value: unknown) {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const input = value as { amounts?: unknown; reviewedTotal?: unknown };
-  if (Object.keys(input).length !== 2 || !Array.isArray(input.amounts) || input.amounts.length !== 4 ||
+  const input = value as { amounts?: unknown; reviewedTotal?: unknown; mercadoPagoFunding?: unknown };
+  if (!Object.keys(input).every(key => ['amounts', 'reviewedTotal', 'mercadoPagoFunding'].includes(key)) ||
+      !Array.isArray(input.amounts) || input.amounts.length !== 4 ||
       !input.amounts.every(amount => amount === null || (Number.isSafeInteger(amount) && amount > 0)) ||
       typeof input.reviewedTotal !== 'number' || !Number.isSafeInteger(input.reviewedTotal) || input.reviewedTotal <= 0 ||
       input.amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0) !== input.reviewedTotal) return false;
-  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal };
+  const funding = input.mercadoPagoFunding;
+  if (funding !== undefined && (!input.amounts[3] || (funding !== 'card' && funding !== 'without_card'))) return false;
+  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, mercadoPagoFunding: funding };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -485,7 +488,7 @@ export async function downloadPresentationPdf(
       const renderer = await import('./presentation-pdf-download');
       const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
       try {
-        const kinds = renderer.cashRequiredDocuments(payments.amounts);
+        const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding);
         const { rows } = await db.query(
           'select kind,content_type,content from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
           [id, kinds],
@@ -499,7 +502,7 @@ export async function downloadPresentationPdf(
         if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
         const [year, month, day] = draft.sale_date.split('-');
         const result = await renderer.renderCash({
-          amounts: payments.amounts, contractFront: new Uint8Array(draft.contract_front_pdf), documents,
+          amounts: payments.amounts, mercadoPagoFunding: payments.mercadoPagoFunding, contractFront: new Uint8Array(draft.contract_front_pdf), documents,
           values: {
             supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name,
             subscription: draft.subscription_number, client: draft.client_name, brand: draft.brand,
@@ -510,7 +513,7 @@ export async function downloadPresentationPdf(
           'Content-Disposition': 'attachment; filename="expediente-caja.pdf"',
         } });
       } catch (error) {
-        if (error instanceof MissingPresentationFields) return reject(422, error.message, error.fields);
+        if (error instanceof MissingPresentationFields) return reject(422, 'Falta completar: ' + error.fields.join(', ') + '.', error.fields);
         throw error;
       }
     }

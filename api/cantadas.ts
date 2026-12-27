@@ -17,7 +17,18 @@ const scope = `from public.sales_operations o
     and current_staff.active and current_staff.roster_incomplete_reason is null
   left join public.teams team on team.id=o.team_id or (
     team.id=current_seller.team_id and current_staff.id is not null and team.active and team.is_sales_team
-    and not exists(select 1 from public.monthly_config p where o.operation_date between p.start_date and p.end_date)
+    and (
+      select count(*) = 0 or (
+        count(*) = 1 and bool_and(
+          (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
+        ) and (
+          select count(*) = 1 from public.monthly_config active
+          where (now() at time zone 'America/Argentina/Buenos_Aires')::date between active.start_date and active.end_date
+        )
+      )
+      from public.monthly_config p
+      where o.operation_date between p.start_date and p.end_date
+    )
   )
   where starts_with(o.external_id,'app_control_operaciones:id_ventas:')
     and (actor.role::text in ('admin','direccion')

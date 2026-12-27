@@ -110,6 +110,7 @@ export const commercialPerformanceQuery = `
         select id, team_id, name, individual_target from current_contributors where not is_supervision
       ), attributed_sales as (
         select case
+                 when $7::boolean and inactive_staff.id is not null then o.team_id
                  when $7::boolean then seller.team_id
                  when o.team_id is null and o.cantada_source is not null
                    and starts_with(o.external_id, 'app_control_operaciones:id_ventas:')
@@ -124,11 +125,15 @@ export const commercialPerformanceQuery = `
                o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
-        left join public.sellers seller on seller.id = o.seller_id and seller.active
+        left join public.sellers historical_seller on historical_seller.id = o.seller_id
+        left join public.staff_members inactive_staff on inactive_staff.id = historical_seller.staff_member_id and not inactive_staff.active
+        left join public.sellers seller on seller.id = historical_seller.id and seller.active
         left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
         left join current_contributors visible on visible.id = o.seller_id
         where o.operation_date between $5::date and $6::date
-          and (not $7::boolean or (staff.id is not null and visible.id is not null))
+          and (not $7::boolean
+            or (staff.id is not null and visible.id is not null)
+            or (inactive_staff.id is not null and o.team_id is not null))
       ), scoped_operations as (
         select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status
         from attributed_sales a

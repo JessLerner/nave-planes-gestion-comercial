@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string };
-const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '' };
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string };
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '' };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -174,6 +174,14 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
           <option value="sin_bonificaciones">Sin bonificaciones</option>
         </select>
       </label>
+      <label>Medio de pago
+        <select className="block rounded bg-slate-900 p-2" value={details.paymentMethod}
+          onChange={event => setDetails({ ...details, paymentMethod: event.target.value })}>
+          <option value="">Seleccionar</option>
+          <option value="efectivo">Efectivo</option>
+          <option value="otro">Otro medio de pago</option>
+        </select>
+      </label>
     </fieldset>
     <button type="submit" disabled={saving || locked || !method || !changed}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
@@ -282,6 +290,7 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
 
 function Selector({ token, initialId }: { token: string; initialId?: string }) {
   const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts', token);
+  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string }>>(endpoint + '?view=confirmed', token);
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
   return <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5 text-sm">
@@ -292,6 +301,16 @@ function Selector({ token, initialId }: { token: string; initialId?: string }) {
         className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2" />
     </label>
     {data ? <SaleOptions rows={data} search={search} select={setId} /> : <p role="status">{error || 'Cargando ventas…'}</p>}
+    </details>
+    <details className="space-y-3">
+      <summary className="cursor-pointer font-semibold">Presentadas confirmadas</summary>
+      {confirmed.error && <p role="status">{confirmed.error}</p>}
+      {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}
+      {confirmed.data && <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">
+        {confirmed.data.map(sale => <li key={sale.id} className="py-2">
+          {clientLabel(sale)} · {sale.brand} · {new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}
+        </li>)}
+      </ul>}
     </details>
     {id && <SaleDetail key={id} id={id} token={token} />}
   </section>;

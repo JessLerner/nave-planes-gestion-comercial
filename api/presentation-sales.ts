@@ -49,16 +49,21 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details
   ${eligibleSales} and sale.id = $2`;
 
+const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at
+  ${eligibleSales.replace('  where sale.source_updated_at', '  join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
+  order by confirmation.confirmed_at desc, sale.id`;
+
 const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
   ${eligibleSales} and exists (select 1 from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id)
+  and not exists (select 1 from public.presentation_confirmations c where c.operation_id=sale.id)
   order by sale.operation_date desc, sale.id`;
 
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const draftCandidate = `
   with candidate as (
-    select sale.id, seller.staff_member_id, supervisor.id as actor_id
+    select sale.id, seller.staff_member_id, supervisor.id as actor_id, sale.cantada_source->'fields'->>'debit' as debit
     ${eligibleSales} and sale.id = $2 and exists (
       select 1 from public.staff_members staff
       where staff.id = seller.staff_member_id and staff.active for share
@@ -88,6 +93,7 @@ const updateMinute = `
     update public.presentation_drafts draft
     set sales_method = $3, sales_details = coalesce($5::jsonb, draft.sales_details), sales_minute_revision = draft.sales_minute_revision + 1
     from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
+      and not exists (select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
     returning draft.sales_method, draft.sales_minute_revision, draft.sales_details
   )
   select saved.* from target left join saved on true
@@ -96,17 +102,19 @@ const updateMinute = `
 function parseSalesDetails(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const input = value as Record<string, unknown>;
-  const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus'];
+  const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus', 'paymentMethod'];
   if (Object.keys(input).length !== keys.length || !keys.every(key => typeof input[key] === 'string')) return null;
   const alternatePhone = String(input.alternatePhone).trim();
   const contractPlan = String(input.contractPlan);
   const groupOrder = String(input.groupOrder).trim();
   const bonus = String(input.bonus);
+  const paymentMethod = String(input.paymentMethod);
   if (alternatePhone.length > 40 || groupOrder.length > 40 ||
       !['', 'subite', 'reencauce', 'volver_ahorro', 'no_aplica'].includes(contractPlan) ||
+      !['', 'efectivo', 'otro'].includes(paymentMethod) ||
       !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
-  return { alternatePhone, contractPlan, groupOrder, bonus };
+  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -142,7 +150,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!draft.operation_id) return res.status(409).json({ success: false, message: 'El Legajo del vínculo existente requiere revisión.' });
       return res.status(200).json({ success: true, data: draft });
     }
-    const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
+    const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(req.query?.view === 'confirmed' ? listConfirmed : req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
     if (id && !result.rows.length) return res.status(404).json({ success: false });
     return res.status(200).json({ success: true, data: id ? result.rows[0] : result.rows });
   } catch (error) {
@@ -220,9 +228,68 @@ export async function contractFront(request: Request): Promise<Response> {
     update public.presentation_drafts draft
     set contract_front_pdf=$3, sales_minute_revision=draft.sales_minute_revision+1
     from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
-      and draft.sales_minute_revision=$4 returning draft.sales_minute_revision
+      and draft.sales_minute_revision=$4
+      and not exists (select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
+    returning draft.sales_minute_revision
   `, [actor.id, id, Buffer.from(front), revision]);
   return result.rowCount
     ? Response.json({ revision: result.rows[0].sales_minute_revision }, { headers })
     : reject(409, 'El borrador cambió. Volvé a abrirlo.');
+}
+
+
+const requiredDocuments = ['dni_front', 'dni_back', 'secured_delivery', 'payment_card', 'email_confirmation'];
+
+export async function confirmPresentation(request: Request): Promise<Response> {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const reply = (status: number, body: object) => Response.json(body, { status, headers });
+  if (request.method !== 'POST') return reply(405, { message: 'Método inválido.' });
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reply(401, { message: 'Tu sesión venció.' });
+  if (await getOperationalRole(actor.id) !== 'supervisor') return reply(403, { message: 'Sin permiso.' });
+  const body = await request.json().catch(() => null) as { operationId?: unknown; revision?: unknown } | null;
+  if (typeof body?.operationId !== 'string' || !operationIdPattern.test(body.operationId) ||
+      typeof body.revision !== 'number' || !Number.isInteger(body.revision) || body.revision < 0 || body.revision > 2147483647) {
+    return reply(400, { message: 'Venta o revisión inválida.' });
+  }
+
+  const db = await pool.connect();
+  try {
+    await db.query('begin');
+    const { rows: [draft] } = await db.query(`${draftCandidate}
+      select draft.sales_minute_revision, draft.sales_method, draft.sales_details,
+        draft.contract_front_pdf is not null as has_front, candidate.debit
+      from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
+        and draft.seller_staff_member_id=candidate.staff_member_id
+      for update of draft`, [actor.id, body.operationId]);
+    if (!draft) return reply(404, { message: 'Borrador fuera de alcance.' });
+    const { rows: [prior] } = await db.query(
+      'select confirmed_at, draft_revision from public.presentation_confirmations where operation_id=$1', [body.operationId]);
+    if (prior) return prior.draft_revision === body.revision
+      ? reply(200, { confirmedAt: prior.confirmed_at })
+      : reply(409, { message: 'Esta presentación ya fue confirmada.' });
+    if (draft.sales_minute_revision !== body.revision) return reply(409, { message: 'El borrador cambió.' });
+    if (!draft.sales_method || !draft.has_front) return reply(422, { message: 'Completá la forma de venta y el frente del contrato.' });
+    const { rows: documents } = await db.query(
+      'select kind from public.presentation_draft_documents where operation_id=$1', [body.operationId]);
+    const uploaded = new Set(documents.map(document => document.kind));
+    const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
+    const payment = draft.sales_details?.paymentMethod;
+    if (!['si', 'no'].includes(debit) || !['efectivo', 'otro'].includes(payment)) {
+      return reply(422, { message: 'Falta confirmar el medio de pago o la adhesión al débito.' });
+    }
+    const required = [...requiredDocuments, ...(debit === 'si' ? ['debit_authorization'] : []),
+      ...(payment === 'otro' ? ['payment_receipt'] : [])];
+    const missing = required.filter(kind => !uploaded.has(kind));
+    if (missing.length) return reply(422, { message: 'Falta documentación obligatoria.', missing });
+    const { rows: [event] } = await db.query(
+      'insert into public.presentation_confirmations(operation_id,confirmed_by,draft_revision) values($1,$2,$3) returning confirmed_at',
+      [body.operationId, actor.id, body.revision]);
+    await db.query('update public.presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1', [body.operationId]);
+    await db.query('commit');
+    return reply(200, { confirmedAt: event.confirmed_at });
+  } finally {
+    await db.query('rollback').catch(() => undefined);
+    db.release();
+  }
 }

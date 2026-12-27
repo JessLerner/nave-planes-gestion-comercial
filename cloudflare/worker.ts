@@ -196,13 +196,13 @@ export default {
       return Response.json({ success: false, message: 'Esta ruta ETL sólo existe en el entorno local aislado.' }, { status: 404 });
     }
     if (path === '/api/price-sheet-bridge') return new Response(null,{status:404});
-    if (path === '/api/presentation-sales/contract-front') {
+    if (path === '/api/presentation-sales/contract-front' || path === '/api/presentation-sales/confirm') {
       configureLegacyEnvironment(environment);
       try {
-        const { contractFront } = await import('../api/presentation-sales');
-        return await contractFront(request);
+        const { contractFront, confirmPresentation } = await import('../api/presentation-sales');
+        return await (path.endsWith('/confirm') ? confirmPresentation(request) : contractFront(request));
       } catch {
-        return Response.json({ message: 'No se pudo procesar el frente del contrato.' }, {
+        return Response.json({ message: 'No se pudo procesar la solicitud de Presentaciones.' }, {
           status: 503, headers: { 'Cache-Control': 'private, no-store' },
         });
       }

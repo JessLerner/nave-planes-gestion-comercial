@@ -1,3 +1,4 @@
+import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../src/types/presentation-document-fields';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
@@ -136,7 +137,7 @@ function parseSalesDetails(value: unknown) {
   const input = value as Record<string, unknown>;
   const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus', 'paymentMethod'];
   const identityKeys = ['contractHolder', 'contractNumber'];
-  if (!Object.keys(input).every(key => [...keys, ...identityKeys, 'cashPayments'].includes(key)) ||
+  if (!Object.keys(input).every(key => [...keys, ...identityKeys, 'cashPayments', 'documentFields'].includes(key)) ||
       !keys.every(key => typeof input[key] === 'string') ||
       identityKeys.some(key => input[key] !== undefined && typeof input[key] !== 'string')) return null;
   const contractHolder = String(input.contractHolder ?? '').trim();
@@ -154,7 +155,17 @@ function parseSalesDetails(value: unknown) {
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
   const cashPayments = input.cashPayments === undefined ? undefined : parseCashPayments(input.cashPayments);
   if (cashPayments === false) return null;
-  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments };
+  let documentFields: PresentationManualFields | undefined;
+  if (input.documentFields !== undefined) {
+    if (!input.documentFields || typeof input.documentFields !== 'object' || Array.isArray(input.documentFields)) return null;
+    const allowed = { ...presentationMinuteFields, ...presentationCashFields };
+    const entries = Object.entries(input.documentFields);
+    if (entries.some(([key, value]) => !Object.hasOwn(allowed, key) || typeof value !== 'string' ||
+        value.length > 160 || /[\x00-\x1f\x7f]/.test(value) ||
+        (value.trim() && presentationFieldChoices[key] && !presentationFieldChoices[key].includes(value.trim())))) return null;
+    documentFields = Object.fromEntries(entries.map(([key, value]) => [key, (value as string).trim()]));
+  }
+  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments, documentFields };
 }
 
 export function parseCashPayments(value: unknown) {
@@ -303,8 +314,9 @@ export async function contractFront(request: Request): Promise<Response> {
 }
 
 
-const requiredDocuments = ['dni_front', 'dni_back', 'secured_delivery', 'payment_card', 'email_confirmation'];
-const documentKinds = new Set([...requiredDocuments, 'debit_authorization', 'payment_receipt']);
+const requiredDocuments = ['dni_front', 'dni_back', 'secured_delivery', 'email_confirmation'];
+const documentKinds = new Set([...requiredDocuments, 'debit_authorization', 'payment_card', 'payment_receipt', 'debit_holder_front', 'debit_holder_back',
+  'debit_payment_proof', 'used_car_registration', 'cash_holder_front', 'cash_holder_back']);
 const documentExtensions: Record<string, string> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
 
 export async function presentationDocument(request: Request): Promise<Response> {
@@ -422,8 +434,19 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     if (!['si', 'no'].includes(debit) || !['efectivo', 'otro'].includes(payment)) {
       return reply(422, { message: 'Falta confirmar el medio de pago o la adhesión al débito.' });
     }
-    const required = [...requiredDocuments, ...(debit === 'si' ? ['debit_authorization'] : []),
-      ...(payment === 'otro' ? ['payment_receipt'] : [])];
+    const details = draft.sales_details;
+    const cash = parseCashPayments(details?.cashPayments);
+    const fields = details?.documentFields;
+    if (!details?.contractHolder || !details?.contractNumber || !cash ||
+        !['Sí', 'No'].includes(fields?.usedCar) || !['Sí', 'No'].includes(fields?.paymentHolderDiffers) ||
+        (cash.amounts[3] && !cash.mercadoPagoFunding)) {
+      return reply(422, { message: 'Revisá titular y contrato, importes de Caja, titular del medio de pago y entrega de usado antes de confirmar.' });
+    }
+    const { cashRequiredDocuments } = await import('./presentation-pdf-download');
+    const required = [...requiredDocuments,
+      ...(debit === 'si' ? ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof'] : []),
+      ...(fields.usedCar === 'Sí' ? ['used_car_registration'] : []),
+      ...cashRequiredDocuments(cash.amounts, cash.mercadoPagoFunding, fields.paymentHolderDiffers === 'Sí')];
     const missing = required.filter(kind => !uploaded.has(kind));
     if (missing.length) return reply(422, { message: 'Falta documentación obligatoria.', missing });
     const { rows: [event] } = await db.query(
@@ -441,12 +464,12 @@ export async function confirmPresentation(request: Request): Promise<Response> {
 
 export async function downloadPresentationPdf(
   request: Request,
-  storage?: import('./presentation-pdf-download').PrivatePresentationTemplates,
+  privateDatabaseAvailable: boolean,
 ) {
   const headers = { 'Cache-Control': 'private, no-store' };
   const reject = (status: number, message: string, missing?: string[]) =>
     Response.json({ message, missing }, { status, headers });
-  if (request.method !== 'GET') return reject(405, 'Método inválido.');
+  if (request.method !== 'GET' && request.method !== 'POST') return reject(405, 'Método inválido.');
   const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
   if (!actor) return reject(401, 'Tu sesión venció.');
   const role = await getOperationalRole(actor.id);
@@ -462,12 +485,12 @@ export async function downloadPresentationPdf(
     : `${managementConfirmedScope} and sale.id=$2`;
   const db = await pool.connect();
   try {
-    await db.query('begin isolation level repeatable read read only');
+    await db.query(request.method === 'GET' ? 'begin read only' : 'begin');
     const { rows: [draft] } = await db.query(`
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
         staff.full_name as seller_name, nullif(trim(presenter.full_name),'') as presenter_name,
-        sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, sale.cantada_source->'fields'->>'debit' as debit
+        sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, confirmation.operation_id as confirmed_operation, sale.cantada_source->'fields'->>'debit' as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
@@ -475,8 +498,33 @@ export async function downloadPresentationPdf(
       left join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id
       left join public.profiles presenting_profile on presenting_profile.id=confirmation.confirmed_by
       left join public.staff_members presenter on presenter.id=presenting_profile.staff_member_id
+      ${request.method === 'POST' ? 'for update of draft' : ''}
     `, [actor.id,id]);
     if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
+    if (!privateDatabaseAvailable) return reject(503, 'El almacenamiento privado de expedientes todavía no está conectado.');
+    const { rows: [issued] } = await db.query(
+      'select content from presentation_private.issued_dossiers where operation_id=$1 and kind=$2', [id, kind],
+    );
+    const pdfResponse = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: {
+      ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': kind === 'cash' ? 'attachment; filename="expediente-caja.pdf"' : 'attachment; filename="expediente-administrativo.pdf"',
+    } });
+    if (issued) {
+      await db.query('commit');
+      return pdfResponse(issued.content);
+    }
+    if (request.method === 'GET') return reject(404, 'El expediente todavía no fue emitido.');
+    if (!draft.confirmed_operation) return reject(422, 'Confirmá la presentación antes de emitir el expediente.');
+    const { postgresTemplateReader, templateVersion } = await import('./lib/presentation-template-postgres');
+    const storage = postgresTemplateReader(db);
+    async function issue(bytes: Uint8Array) {
+      await db.query(
+        'insert into presentation_private.issued_dossiers (operation_id, kind, template_version, issued_by, content) values ($1,$2,$3,$4,$5)',
+        [id, kind, templateVersion, actor!.id, Buffer.from(bytes)],
+      );
+      await db.query('commit');
+      return pdfResponse(bytes);
+    }
     if (!draft.presenter_name) return reject(422, 'Falta acreditar quién confirmó la presentación.', ['presenter']);
     if (kind === 'cash') {
       const missing: string[] = [];
@@ -484,34 +532,33 @@ export async function downloadPresentationPdf(
       if (!payments) missing.push('Desglose conciliado de Caja');
       if (!draft.sale_date) missing.push('Fecha de la cantada');
       if (!draft.contract_front_pdf?.length) missing.push('contractFront');
+      const manual = draft.sales_details?.documentFields ?? {};
+      if (!['Sí', 'No'].includes(manual.paymentHolderDiffers)) missing.push('Acreditar titular del medio de pago');
       if (missing.length || !payments) return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
       const renderer = await import('./presentation-pdf-download');
       const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
       try {
-        const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding);
+        const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding, manual.paymentHolderDiffers === 'Sí');
         const { rows } = await db.query(
           'select kind,content_type,content from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
           [id, kinds],
         );
         const documents = new Map<string, import('./lib/presentation-dossiers').RenderedAttachment>();
         for (const row of rows) documents.set(row.kind, { type: row.content_type, bytes: new Uint8Array(row.content) });
-        await db.query('commit');
         const missingDocuments = kinds.filter(kind => !documents.has(kind));
         if (missingDocuments.length) return reject(422, 'Faltan documentos para generar Caja.', missingDocuments);
-        const template = storage && await renderer.readCashTemplate(storage);
+        const template = await renderer.readCashTemplate(storage);
         if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
         const [year, month, day] = draft.sale_date.split('-');
         const result = await renderer.renderCash({
-          amounts: payments.amounts, mercadoPagoFunding: payments.mercadoPagoFunding, contractFront: new Uint8Array(draft.contract_front_pdf), documents,
+          amounts: payments.amounts, mercadoPagoFunding: payments.mercadoPagoFunding,
+          differentPaymentHolder: manual.paymentHolderDiffers === 'Sí', contractFront: new Uint8Array(draft.contract_front_pdf), documents,
           values: {
-            supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name,
+            ...manual, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name ? 'Vendedor: ' + draft.seller_name : null,
             subscription: draft.subscription_number, client: draft.client_name, brand: draft.brand,
           },
         }, template);
-        return new Response(new Uint8Array(result), { headers: {
-          ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
-          'Content-Disposition': 'attachment; filename="expediente-caja.pdf"',
-        } });
+        return await issue(result);
       } catch (error) {
         if (error instanceof MissingPresentationFields) return reject(422, 'Falta completar: ' + error.fields.join(', ') + '.', error.fields);
         throw error;
@@ -527,14 +574,14 @@ export async function downloadPresentationPdf(
     if (!contractHolder || !contractNumber) {
       return reject(422, 'Falta revisar el titular y el número del contrato.', ['contractHolder', 'contractNumber']);
     }
-    if (!storage) return reject(503, 'La plantilla privada de Minuta de Ventas todavía no está configurada.');
     const renderer = await import('./presentation-pdf-download');
     const config = await renderer.readAdministrativeTemplate(storage);
     if (!config) return reject(503, 'La plantilla privada de Minuta de Ventas aún no está disponible.');
     const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
-    await db.query('commit');
+    const [year, month, day] = draft.sale_date.split('-');
+    const manual = draft.sales_details?.documentFields ?? {};
     const values = {
-      supervisor: draft.presenter_name, saleDate: draft.sale_date,
+      ...manual, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'),
       seller: draft.seller_name, brand: draft.brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
       contractHolder, contractNumber,
       alternatePhone: draft.sales_details?.alternatePhone ?? null,
@@ -548,12 +595,9 @@ export async function downloadPresentationPdf(
     const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
     try {
       const result = await renderer.renderAdministrative({
-        contractFront: new Uint8Array(draft.contract_front_pdf), documents, values, debit,
+        contractFront: new Uint8Array(draft.contract_front_pdf), documents, values, debit, usedCar: manual.usedCar,
       }, config);
-      return new Response(new Uint8Array(result), { headers: {
-        ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
-        'Content-Disposition': 'attachment; filename="expediente-administrativo.pdf"',
-      } });
+      return await issue(result);
     } catch (error) {
       if (error instanceof MissingPresentationFields) return reject(422, error.message, error.fields);
       throw error;

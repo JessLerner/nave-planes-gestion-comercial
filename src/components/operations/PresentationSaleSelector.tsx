@@ -1,9 +1,10 @@
 import { ArrowLeft, Check, ClipboardList, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null };
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields };
 type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; mercadoPagoFunding?: 'card' | 'without_card' };
 const cashMethods = ['LAPOS presencial', 'Efectivo', 'Transferencia', 'Mercado Pago'];
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
@@ -50,7 +51,7 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
     setError('');
     try {
       const params = new URLSearchParams({ id, kind });
-      const response = await fetch(endpoint + '/dossier?' + params, { headers: { Authorization: 'Bearer ' + token } });
+      const response = await fetch(endpoint + '/dossier?' + params, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
       if (!response.ok) throw new Error((await response.json()).message || 'No se pudo generar el expediente.');
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
@@ -71,6 +72,28 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
     </div>
     {error && <p role="alert" className="text-amber-200">{error}</p>}
   </div>;
+}
+
+function DocumentFields({ fields, values, disabled, onChange }: {
+  fields: typeof presentationMinuteFields | typeof presentationCashFields;
+  values?: PresentationManualFields;
+  disabled: boolean;
+  onChange: (key: keyof PresentationManualFields, value: string) => void;
+}) {
+  return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
+    {Object.entries(fields).map(([key, label]) => {
+      const field = key as keyof PresentationManualFields;
+      const choices = presentationFieldChoices[key];
+      return <label key={key}>{label}
+        {choices ? <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+          value={values?.[field] ?? ''} onChange={event => onChange(field, event.target.value)}>
+          <option value="">Pendiente de revisar</option>
+          {choices.map(choice => <option key={choice}>{choice}</option>)}
+        </select> : <input className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+          maxLength={160} value={values?.[field] ?? ''} onChange={event => onChange(field, event.target.value)} />}
+      </label>;
+    })}
+  </fieldset>;
 }
 
 function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail; token: string; initial: Minute; onConfirmed: () => void }) {
@@ -129,7 +152,14 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'dni_back', label: 'DNI dorso', applicable: true },
     { kind: 'debit_authorization', label: 'Medio de pago adherido al débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
     { kind: 'secured_delivery', label: 'Entrega asegurada', applicable: true },
-    { kind: 'payment_card', label: 'Tarjeta con la que pagó', applicable: true },
+    { kind: 'payment_card', label: 'Tarjeta con la que pagó', applicable: details.cashPayments?.amounts[0] ||
+      details.cashPayments?.mercadoPagoFunding === 'card' ? true : details.cashPayments ? false : null },
+    { kind: 'debit_holder_front', label: 'DNI frente del titular del débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
+    { kind: 'debit_holder_back', label: 'DNI dorso del titular del débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
+    { kind: 'debit_payment_proof', label: 'Constancia CBU o tarjeta adherida', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
+    { kind: 'used_car_registration', label: 'Cédula del usado', applicable: details.documentFields?.usedCar === 'Sí' ? true : false },
+    { kind: 'cash_holder_front', label: 'DNI frente del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
+    { kind: 'cash_holder_back', label: 'DNI dorso del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
     { kind: 'email_confirmation', label: 'Confirmación del mail', applicable: true },
     { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'otro' ? true : details.paymentMethod === 'efectivo' ? false : null },
   ];
@@ -138,7 +168,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const missing = required.filter(slot => !stored(slot.kind));
   const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
   const readinessKnown = Boolean(documents.data) && !documents.error && slots.every(slot => slot.applicable !== null);
-  const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && !changed;
+  const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && Boolean(saved.sales_details?.contractHolder && saved.sales_details?.contractNumber &&
+    saved.sales_details.cashPayments && saved.sales_details.documentFields?.usedCar && saved.sales_details.documentFields?.paymentHolderDiffers) && !changed;
   const status = confirmed ? 'Confirmada en NAVE.Plan' : ready ? 'Lista para confirmar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
 
   async function confirm() {
@@ -285,8 +316,17 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         };
         const holder = unique(/(?:^|\n)\s*(?:APELLIDO Y NOMBRE DEL TITULAR|TITULAR DEL PLAN)\s*:\s*([^\n]{2,120})/gi);
         const number = unique(/(?:^|\n)\s*(?:N[°º.]?\s*DE SOLICITUD|N[°º.]?\s*DE CONTRATO)\s*:\s*([\w/-]{2,48})(?=\s*(?:\n|$))/gi);
+        const suggestions = {
+          birthDate: unique(/(?:^|\n)\s*FECHA DE NACIMIENTO\s*:\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})(?=\s*(?:\n|$))/gi),
+          taxId: unique(/(?:^|\n)\s*(?:CUIL|CUIT)\s*:\s*(\d{2}-?\d{8}-?\d)(?=\s*(?:\n|$))/gi),
+          address: unique(/(?:^|\n)\s*DOMICILIO(?: DEL TITULAR)?\s*:\s*([^\n]{3,140})/gi),
+          contractPhone: unique(/(?:^|\n)\s*TEL[EÉ]FONO DEL TITULAR\s*:\s*([+\d() -]{6,38})(?=\s*(?:\n|$))/gi),
+          email1: unique(/(?:^|\n)\s*(?:MAIL|CORREO ELECTR[OÓ]NICO) DEL TITULAR\s*:\s*([^\s@]+@[^\s@]+\.[^\s@]+)(?=\s*(?:\n|$))/gi),
+        };
         if (!controller.signal.aborted) {
-          setDetails(previous => ({ ...previous, contractHolder: previous.contractHolder || holder, contractNumber: previous.contractNumber || number }));
+          const found = Object.fromEntries(Object.entries(suggestions).filter(([, value]) => value));
+          setDetails(previous => ({ ...previous, contractHolder: previous.contractHolder || holder, contractNumber: previous.contractNumber || number,
+            documentFields: { ...found, ...previous.documentFields } }));
           setFeedback(holder && number ? 'Revisá los datos sugeridos y guardá la minuta para confirmarlos.' : 'El frente no permite identificar ambos datos con certeza. Completalos manualmente.');
         }
       } finally { await task.destroy(); }
@@ -400,12 +440,19 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
             </label>}
             <button type="button" onClick={reviewCashPayments} className="self-end rounded border border-slate-600 p-2">Conciliar importes</button>
           </fieldset>
+          <DocumentFields fields={presentationCashFields} values={details.documentFields} disabled={saving || locked || confirmed}
+            onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
           {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}
           <p className="text-slate-300">La generación del PDF desde la plantilla original todavía no está disponible.</p>
         </section>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
 
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
+    <details className="rounded border border-slate-700 p-3">
+      <summary className="cursor-pointer font-medium">Datos adicionales para el expediente</summary>
+      <DocumentFields fields={presentationMinuteFields} values={details.documentFields} disabled={saving || locked || confirmed}
+        onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
+    </details>
     <dl className="grid gap-2 sm:grid-cols-2">
       <div><dt>Fecha de la cantada</dt><dd>{sale.operation_date.slice(0, 10)}</dd></div>
       <div><dt>Cliente de la cantada</dt><dd>{sale.client_name}</dd></div>

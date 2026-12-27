@@ -19,7 +19,7 @@ export async function readAdministrativeTemplate(storage: PrivatePresentationTem
     approvedForGeneration?: boolean; fields?: PresentationTemplate['fields']; required?: string[]; optional?: string[];
   } | null;
   const known = new Set(['debit_authorization', 'secured_delivery', 'dni_front', 'dni_back',
-    'email_confirmation', 'debit_holder_front', 'debit_holder_back', 'used_car_registration']);
+    'email_confirmation', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof', 'used_car_registration']);
   if (value?.approvedForGeneration !== true || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields) ||
       !Array.isArray(value.required) || !Array.isArray(value.optional)) return null;
   const kinds = [...value.required, ...value.optional];
@@ -36,15 +36,22 @@ export async function renderAdministrative(snapshot: {
   documents: ReadonlyMap<string, RenderedAttachment>;
   values: Record<string, string | null>;
   debit: string;
+  usedCar?: string;
 }, config: NonNullable<Awaited<ReturnType<typeof readAdministrativeTemplate>>>) {
   const required = new Set(config.required);
-  if (snapshot.debit === 'si') required.add('debit_authorization');
+  for (const kind of ['debit_holder_front', 'debit_holder_back', 'debit_authorization', 'debit_payment_proof', 'used_car_registration']) required.delete(kind);
+  if (!['Sí', 'No'].includes(snapshot.usedCar ?? '')) throw new MissingPresentationFields(['Acreditar si entrega auto usado']);
+  if (snapshot.debit === 'si') {
+    for (const kind of ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof']) required.add(kind);
+  }
+  if (snapshot.usedCar === 'Sí') required.add('used_car_registration');
   const missing = [...required].filter(kind => !snapshot.documents.has(kind));
   if (missing.length) throw new MissingPresentationFields(missing);
   const canonicalOrder = ['debit_authorization', 'secured_delivery', 'dni_front', 'dni_back',
-    'debit_holder_front', 'debit_holder_back', 'email_confirmation', 'used_car_registration'];
+    'debit_holder_front', 'debit_holder_back', 'debit_payment_proof', 'used_car_registration', 'email_confirmation'];
   const selected = new Set([...required, ...config.optional]);
-  if (snapshot.debit === 'no') selected.delete('debit_authorization');
+  if (snapshot.debit === 'no') for (const kind of ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof']) selected.delete(kind);
+  if (snapshot.usedCar === 'No') selected.delete('used_car_registration');
   const attachments = canonicalOrder.flatMap(kind => {
     const attachment = snapshot.documents.get(kind);
     return selected.has(kind) && attachment ? [attachment] : [];
@@ -68,10 +75,14 @@ export async function readCashTemplate(storage: PrivatePresentationTemplates): P
   return { pdf: new Uint8Array(await pdf.arrayBuffer()), fields: value.fields };
 }
 
-export function cashRequiredDocuments(amounts: readonly (number | null)[], mercadoPagoFunding?: 'card' | 'without_card') {
+export function cashRequiredDocuments(amounts: readonly (number | null)[], mercadoPagoFunding?: 'card' | 'without_card', differentPaymentHolder = false) {
   const [lapos, , transfer, mercadoPago] = amounts;
   if (mercadoPago && !mercadoPagoFunding) throw new MissingPresentationFields(['Acreditar si Mercado Pago se abonó con tarjeta según el comprobante revisado']);
-  return [...(lapos || (mercadoPago && mercadoPagoFunding === 'card') ? ['payment_card'] : []), ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : [])];
+  return [
+    ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : []),
+    ...(lapos || (mercadoPago && mercadoPagoFunding === 'card') ? ['payment_card'] : []),
+    ...(differentPaymentHolder ? ['cash_holder_front', 'cash_holder_back'] : []),
+  ];
 }
 
 export async function renderCash(snapshot: {
@@ -79,9 +90,10 @@ export async function renderCash(snapshot: {
   documents: ReadonlyMap<string, RenderedAttachment>;
   values: Record<string, string | null>;
   amounts: readonly (number | null)[];
+  differentPaymentHolder: boolean;
   mercadoPagoFunding?: 'card' | 'without_card';
 }, template: PresentationTemplate) {
-  const kinds = cashRequiredDocuments(snapshot.amounts, snapshot.mercadoPagoFunding);
+  const kinds = cashRequiredDocuments(snapshot.amounts, snapshot.mercadoPagoFunding, snapshot.differentPaymentHolder);
   const missing = kinds.filter(kind => !snapshot.documents.has(kind));
   if (!snapshot.contractFront.length) missing.unshift('contractFront');
   if (missing.length) throw new MissingPresentationFields(missing);

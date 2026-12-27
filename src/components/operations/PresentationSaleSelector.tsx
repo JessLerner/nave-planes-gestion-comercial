@@ -249,9 +249,22 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
             <button type="button" key={key} aria-pressed={panel === key} onClick={() => setPanel(key)}
               className={'rounded-lg border px-2 py-2 text-sm ' + (panel === key ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 bg-slate-800 text-slate-200')}>{label}</button>)}
         </div>
-        {panel !== 'ventas' && <p className="rounded-lg border border-slate-700 p-4 text-slate-300">
-          La generación de la Planilla de Caja todavía no está disponible.
-        </p>}
+        {panel === 'caja' && <section className="space-y-3 rounded-lg border border-slate-800 p-3" aria-label="Datos de la Planilla de Caja">
+          <h4 className="font-semibold">Planilla de Caja</h4>
+          <dl className="grid gap-3 sm:grid-cols-2">
+            {([
+              ['Empresa', 'NAVE.PLAN'],
+              ['Suscripción', sale.subscription_number],
+              ['Cliente', sale.client_name],
+              ['Marca de suscripción', sale.brand],
+              ['Vendedor', sale.cash_seller_name],
+            ] as const).map(([label, value]) => <div key={label}>
+              <dt className="text-xs text-slate-400">{label}</dt>
+              <dd className="font-medium">{value?.trim() || 'Pendiente'}</dd>
+            </div>)}
+          </dl>
+          <p className="text-slate-300">La generación del PDF desde la plantilla original todavía no está disponible.</p>
+        </section>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
 
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
@@ -438,7 +451,7 @@ function DraftLink({ sale, token, onConfirmed }: { sale: Detail; token: string; 
       {error}
     </div>
     {status === 'linked' && cashSeller && <p className="text-slate-300">Vendedor del Legajo vinculado: {cashSeller}</p>}
-    {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} onConfirmed={onConfirmed} />}
+    {status === 'linked' && <SalesMinuteDraft sale={{ ...sale, cash_seller_name: cashSeller }} token={token} initial={minute} onConfirmed={onConfirmed} />}
   </div>;
 }
 

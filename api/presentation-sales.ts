@@ -463,19 +463,17 @@ export async function downloadPresentationPdf(
     const { rows: [draft] } = await db.query(`
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
-        staff.full_name as seller_name, historical_supervisor.full_name as historical_supervisor, sale.cantada_source->'fields'->>'debit' as debit
+        staff.full_name as seller_name, sale.cantada_source->'fields'->>'debit' as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
       join public.sellers seller on seller.id=sale.seller_id and seller.staff_member_id=draft.seller_staff_member_id
-      left join public.teams historical_team on historical_team.id=sale.team_id and historical_team.is_sales_team
-      left join public.staff_members historical_supervisor on historical_supervisor.id=historical_team.supervisor_staff_id
     `, [actor.id,id]);
     if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
     if (kind === 'cash') {
       const missing: string[] = [];
       if (!parseCashPayments(draft.sales_details?.cashPayments)) missing.push('Desglose conciliado de Caja');
-      if (!draft.historical_supervisor) missing.push('Supervisor histórico acreditado');
+      missing.push('Supervisor histórico acreditado a la fecha de venta');
       missing.push('Definición de la fecha impresa de Caja');
       return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
     }

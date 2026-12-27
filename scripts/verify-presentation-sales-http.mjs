@@ -570,9 +570,9 @@ async function openSelector(origin,session,id,documentFlow=false,advanceRevision
         await waitFor("document.body.innerText.includes('Adjunto guardado.')");
         console.log('Carga: conflicto real localizado y reemplazo exitoso al reintentar.');
       }
-      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Confirmar presentación'&&!b.disabled)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Confirmar presentación').click()");
-      await waitFor("document.body.textContent.includes('Presentación confirmada.') && document.querySelector('details:last-of-type li') !== null");
+      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Confirmar en NAVE.Plan'&&!b.disabled)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Confirmar en NAVE.Plan').click()");
+      await waitFor("document.body.textContent.includes('Confirmación interna registrada.') && document.querySelector('details:last-of-type li') !== null");
       return;
     }
     const draftButton = "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Crear borrador')";

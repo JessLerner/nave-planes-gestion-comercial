@@ -74,7 +74,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
   const readinessKnown = Boolean(documents.data) && !documents.error && slots.every(slot => slot.applicable !== null);
   const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && !changed;
-  const status = confirmed ? 'Presentada' : ready ? 'Lista para presentar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
+  const status = confirmed ? 'Confirmada en NAVE.Plan' : ready ? 'Lista para confirmar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
 
   async function confirm() {
     if (inFlight.current || locked || confirmed || !ready) return;
@@ -95,7 +95,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         throw new Error(result.message || 'No se pudo confirmar la presentación.');
       }
       setConfirmed(true);
-      setFeedback('Presentación confirmada.');
+      setFeedback('Confirmación interna registrada. Los PDF y el envío se gestionan por separado.');
       onConfirmed();
     } catch (error) {
       if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'No se pudo confirmar la presentación.');
@@ -377,15 +377,16 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         <h4 className="font-semibold">Expedientes</h4>
         <dl className="mt-2 divide-y divide-slate-800">
           {['Administrativo', 'Caja'].map(name => <div key={name} className="flex justify-between gap-3 py-2">
-            <dt>{name}</dt><dd className="text-slate-400">Generación pendiente</dd>
+            <dt>{name}</dt><dd className="text-slate-400">PDF aún no disponible</dd>
           </div>)}
         </dl>
+        <p className="mt-2 text-xs text-slate-400">Envío por correo aún no habilitado.</p>
       </section>
       <div className="flex flex-col gap-2">
         <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
           className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50">Guardar borrador</button>
         <button type="button" disabled={saving || locked || confirmed || !ready} onClick={() => void confirm()}
-          className="flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-white disabled:opacity-50"><Check size={16} /> Confirmar presentación</button>
+          className="flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-white disabled:opacity-50"><Check size={16} /> Confirmar en NAVE.Plan</button>
       </div>
       <p role="status" className="lg:col-span-3">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
     </div>
@@ -503,7 +504,7 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
     {data ? <SaleOptions rows={data} search={search} select={setId} /> : <p role="status">{error || 'Cargando ventas…'}</p>}
     </details>
     <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
-      <summary className="cursor-pointer font-semibold">Presentadas confirmadas</summary>
+      <summary className="cursor-pointer font-semibold">Confirmadas en NAVE.Plan</summary>
       {confirmed.error && <p role="status">{confirmed.error}</p>}
       {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}
       {confirmed.data && <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">

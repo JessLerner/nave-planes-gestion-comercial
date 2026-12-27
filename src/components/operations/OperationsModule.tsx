@@ -43,9 +43,10 @@ function scoringStateGroup(value?: string) {
 interface OperationsModuleProps {
   view?: OperationsView;
   presentationId?: string;
+  onBackFromPresentation?: () => void;
 }
 
-export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cantadas', presentationId }) => {
+export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cantadas', presentationId, onBackFromPresentation }) => {
   const {
     operations,
     readScoring,
@@ -292,7 +293,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
       {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
 
       {view === 'presentations' ? (
-        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={selectedTeamId + (presentationId ?? '')} initialId={presentationId} /> : <p>El selector está disponible para Supervisión.</p>
+        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={selectedTeamId + (presentationId ?? '')} initialId={presentationId} onBack={onBackFromPresentation} /> : <p>El selector está disponible para Supervisión.</p>
       ) : <>
       {view === 'cantadas' && currentUser.role === 'admin' && (
         <div className="space-y-3">

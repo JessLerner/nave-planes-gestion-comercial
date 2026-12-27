@@ -545,8 +545,13 @@ async function openSelector(origin,session,id,documentFlow=false) {
       await waitFor("location.search.startsWith('?operation=') && !!document.querySelector('#root')");
       await evaluate('window.name='+JSON.stringify(credentials)+";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true");
       await waitFor("document.getElementById('sales-minute-method')?.value==='hogar'");
-      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Confirmar presentación'&&!b.disabled)");
-      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Confirmar presentación').click()");
+      await waitFor("document.querySelector('progress')?.value===100");
+      await waitFor("document.querySelector('[aria-label=\"Ver DNI frente\"]') !== null");
+      await waitFor("document.querySelector('[aria-label=\"Reemplazar Suscripción (PDF)\"]') !== null");
+      await waitFor("!document.body.textContent.includes('Ningún archivo seleccionado')");
+
+      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Confirmar presentación'&&!b.disabled)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Confirmar presentación').click()");
       await waitFor("document.body.textContent.includes('Presentación confirmada.') && document.querySelector('details:last-of-type li') !== null");
       return;
     }

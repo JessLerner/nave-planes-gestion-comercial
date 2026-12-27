@@ -1,3 +1,4 @@
+import { ArrowLeft, Check, ClipboardList, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
@@ -5,7 +6,7 @@ type Sale = { client_name?: string; id: string; external_id: string; operation_d
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string };
 const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '' };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
-type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
+type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -17,7 +18,7 @@ function useSaleRead<T>(url: string, token: string) {
         const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
         const payload = await response.json();
         if (!response.ok) throw new Error(response.status === 404 ? 'Venta no disponible.' : payload.message || 'No se pudo consultar la selección.');
-        if (!controller.signal.aborted) setResult({ data: payload.data });
+        if (!controller.signal.aborted) setResult({ data: payload.data ?? payload });
       } catch (error) {
         if (!controller.signal.aborted) setResult({ error: error instanceof Error ? error.message : 'Error de consulta.' });
       }
@@ -46,6 +47,10 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [feedback, setFeedback] = useState('');
   const [saving, setSaving] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
+  const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
+  const [attachmentError, setAttachmentError] = useState<string>();
+  const [panel, setPanel] = useState('ventas');
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
 
@@ -54,15 +59,25 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const documents = useSaleRead<{ kinds: string[] }>(documentsUrl + '&v=' + documentVersion, token);
   const debit = sale.debit?.trim().normalize('NFD').replace(/\p{Mark}/gu, '').toLowerCase();
   const slots = [
-    ['dni_front', 'DNI frente'], ['dni_back', 'DNI dorso'],
-    ...(debit === 'si' ? [['debit_authorization', 'Medio de pago adherido al débito']] : []),
-    ['secured_delivery', 'Entrega asegurada'], ['payment_card', 'Tarjeta con la que pagó'],
-    ['email_confirmation', 'Confirmación del mail'],
-    ...(details.paymentMethod === 'otro' ? [['payment_receipt', 'Comprobante de pago o transferencia']] : []),
+    { kind: 'contract', label: 'Suscripción (PDF)', applicable: true },
+    { kind: 'dni_front', label: 'DNI frente', applicable: true },
+    { kind: 'dni_back', label: 'DNI dorso', applicable: true },
+    { kind: 'debit_authorization', label: 'Medio de pago adherido al débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
+    { kind: 'secured_delivery', label: 'Entrega asegurada', applicable: true },
+    { kind: 'payment_card', label: 'Tarjeta con la que pagó', applicable: true },
+    { kind: 'email_confirmation', label: 'Confirmación del mail', applicable: true },
+    { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'otro' ? true : details.paymentMethod === 'efectivo' ? false : null },
   ];
+  const stored = (kind: string) => kind === 'contract' ? frontSaved : Boolean(documents.data?.kinds?.includes(kind));
+  const required = slots.filter(slot => slot.applicable === true);
+  const missing = required.filter(slot => !stored(slot.kind));
+  const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
+  const readinessKnown = Boolean(documents.data) && !documents.error && slots.every(slot => slot.applicable !== null);
+  const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && !changed;
+  const status = confirmed ? 'Presentada' : ready ? 'Lista para presentar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
 
   async function confirm() {
-    if (inFlight.current || locked || changed) return;
+    if (inFlight.current || locked || confirmed || !ready) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -79,7 +94,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         if ([401, 403, 409].includes(response.status)) setLocked(true);
         throw new Error(result.message || 'No se pudo confirmar la presentación.');
       }
-      setLocked(true);
+      setConfirmed(true);
       setFeedback('Presentación confirmada.');
       onConfirmed();
     } catch (error) {
@@ -91,7 +106,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   }
 
   async function handleFront(file?: File, kind?: string) {
-    if (inFlight.current || locked) return;
+    if (inFlight.current || (file && (locked || confirmed))) return;
+    setAttachmentError(undefined);
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -116,6 +132,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         const { revision } = await response.json();
         setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
         if (kind) setDocumentVersion(value => value + 1);
+        else setFrontSaved(true);
         setFeedback(kind ? 'Adjunto guardado.' : 'Primera página guardada.');
       } else {
         const url = URL.createObjectURL(await response.blob());
@@ -126,7 +143,10 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (error) {
-      if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'Error al recuperar el frente.');
+      if (!controller.signal.aborted) {
+        setAttachmentError(kind ?? 'contract');
+        setFeedback(error instanceof Error ? error.message : 'Error al recuperar el documento.');
+      }
     } finally {
       inFlight.current = null;
       if (!controller.signal.aborted) setSaving(false);
@@ -135,7 +155,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || locked || !method || !changed) return;
+    if (inFlight.current || locked || confirmed || !method || !changed) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -168,7 +188,28 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
   }
 
-  return <form method="post" action={endpoint} aria-labelledby="sales-minute-title" className="space-y-3 border-t border-slate-700 pt-3" onSubmit={save}>
+  return <form method="post" action={endpoint} aria-labelledby="sales-minute-title" className="space-y-5" onSubmit={save}>
+    <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-700 bg-slate-900 p-4">
+      <h4 className="font-semibold">Documentación</h4>
+      {documents.data ? <>
+        <span className="text-slate-300">{required.length - missing.length} de {required.length} requisitos aplicables cargados</span>
+        <progress aria-label="Progreso documental" className="h-3 min-w-24 flex-1 accent-blue-500" max={100} value={progress} />
+        <strong>{progress}%</strong>
+      </> : <span role="status">{documents.error || 'Consultando archivos guardados…'}</span>}
+      <span className={confirmed || ready ? 'rounded-full bg-emerald-950 px-3 py-1 text-emerald-200' : 'rounded-full bg-blue-950 px-3 py-1 text-blue-200'}>{status}</span>
+    </div>
+    <div className="grid gap-4 xl:grid-cols-2">
+      <section className="min-w-0 rounded-xl border border-slate-700 bg-slate-900 p-3">
+        <div role="group" aria-label="Formularios" className="mb-4 grid grid-cols-3 gap-1">
+          { [['ventas', 'Minuta de Ventas'], ['licitaciones', 'Minuta de Licitaciones'], ['caja', 'Planilla de Caja']].map(([key, label]) =>
+            <button type="button" key={key} aria-pressed={panel === key} onClick={() => setPanel(key)}
+              className={'rounded-lg border px-2 py-2 text-sm ' + (panel === key ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 bg-slate-800 text-slate-200')}>{label}</button>)}
+        </div>
+        {panel !== 'ventas' && <p className="rounded-lg border border-slate-700 p-4 text-slate-300">
+          {panel === 'licitaciones' ? 'La plantilla de Minuta de Licitaciones aún no está disponible en este módulo.' : 'La plantilla de Caja y su generación aún no están disponibles en este módulo.'}
+        </p>}
+        <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
+
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
     <dl className="grid gap-2 sm:grid-cols-2">
       <div><dt>Fecha de la cantada</dt><dd>{sale.operation_date.slice(0, 10)}</dd></div>
@@ -177,7 +218,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <div><dt>Modelo</dt><dd>{sale.model ?? 'Pendiente de confirmar'}</dd></div>
     </dl>
     <label htmlFor="sales-minute-method" className="block">Forma de venta</label>
-    <select id="sales-minute-method" name="salesMethod" required disabled={saving || locked} value={method}
+    <select id="sales-minute-method" name="salesMethod" required disabled={saving || locked || confirmed} value={method}
       onChange={event => { setMethod(event.target.value); setFeedback(''); }}
       className="rounded border border-slate-600 bg-slate-900 p-2 text-white">
       <option value="" disabled>Seleccioná la forma confirmada</option>
@@ -185,9 +226,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <option value="presencial">Presencial</option>
       <option value="hogar">Hogar</option>
     </select>
-    <fieldset disabled={saving || locked} className="grid gap-3 sm:grid-cols-2">
+    <fieldset disabled={saving || locked || confirmed} className="grid gap-3 sm:grid-cols-2">
       <label>Teléfono alternativo
-        <input className="block rounded bg-slate-900 p-2" type="tel" maxLength={40} value={details.alternatePhone}
+        <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-white" type="tel" maxLength={40} value={details.alternatePhone}
           onChange={event => setDetails({ ...details, alternatePhone: event.target.value })} />
       </label>
       <label>Plan
@@ -229,37 +270,67 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {saving ? 'Guardando minuta…' : 'Guardar minuta'}
     </button>
-    <div className="space-y-2 border-t border-slate-700 pt-3">
-      <label className="block">Suscripción (PDF)
-        <input className="block" type="file" accept="application/pdf,.pdf" disabled={saving || locked}
-          onChange={event => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (file) void handleFront(file);
-          }} />
-      </label>
-      <button type="button" disabled={saving || locked} onClick={() => void handleFront()}
-        className="rounded border border-slate-600 px-3 py-2">Descargar primera página</button>
+        </div>
+      </section>
+      <section className="min-w-0 overflow-hidden rounded-xl border border-slate-700 bg-slate-900">
+        <h4 className="flex items-center gap-2 border-b border-slate-700 p-4 text-base font-semibold"><ClipboardList size={18} /> Documentación</h4>
+        <ul className="divide-y divide-slate-800">
+          {slots.map(({ kind, label, applicable }) => {
+            const loaded = stored(kind);
+            const error = attachmentError === kind;
+            const isContract = kind === 'contract';
+            const status = error ? 'Error' : applicable === false ? 'No aplica' : loaded ? 'Cargado'
+              : !documents.data ? 'Sin verificar' : applicable === null ? 'Por determinar' : 'Pendiente';
+            return <li key={kind} className="flex flex-wrap items-center gap-2 px-4 py-3">
+              <FileText size={18} className="shrink-0 text-blue-300" />
+              <div className="min-w-32 flex-1">
+                <p className="font-medium">{label}</p>
+                {loaded && isContract && <small className="text-slate-400">Primera página guardada</small>}
+              </div>
+              <span className={'rounded-full px-2 py-1 text-xs ' + (error ? 'bg-rose-950 text-rose-200' : status === 'Cargado' ? 'bg-emerald-950 text-emerald-200' : status === 'No aplica' ? 'bg-slate-800 text-slate-300' : 'bg-amber-950 text-amber-200')}>{status}</span>
+              {loaded && <button type="button" disabled={saving} aria-label={'Ver ' + label}
+                onClick={() => void handleFront(undefined, isContract ? undefined : kind)}
+                className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1"><Download size={14} /> Ver</button>}
+              {applicable === true && !confirmed && !locked && <label className={'flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 ' + (loaded ? 'border border-slate-600' : 'bg-blue-600 text-white')}>
+                <Upload size={14} /> {loaded ? 'Reemplazar' : 'Cargar'}
+                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="sr-only" type="file" disabled={saving}
+                  accept={isContract ? 'application/pdf,.pdf' : 'application/pdf,image/png,image/jpeg'}
+                  onChange={event => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    if (file) void handleFront(file, isContract ? undefined : kind);
+                  }} />
+              </label>}
+            </li>;
+          })}
+        </ul>
+      </section>
     </div>
-    <fieldset disabled={saving || locked} className="space-y-2 border-t border-slate-700 pt-3">
-      <legend>Documentación</legend>
-      {documents.error && <p role="status">{documents.error}</p>}
-      {slots.map(([kind, label]) => <div key={kind}>
-        <label className="block">{label}
-          <input className="block" type="file" accept="application/pdf,image/png,image/jpeg" onChange={event => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (file) void handleFront(file, kind);
-          }} />
-        </label>
-        {documents.data?.kinds.includes(kind) && <button type="button" onClick={() => void handleFront(undefined, kind)}>
-          Descargar {label.toLowerCase()}
-        </button>}
-      </div>)}
-    </fieldset>
-    <button type="button" disabled={saving || locked || changed} onClick={() => void confirm()}
-      className="rounded bg-emerald-700 px-4 py-2 text-white disabled:opacity-60">Confirmar presentación</button>
-    <p role="status">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
+    <div className="grid gap-4 rounded-xl border border-slate-700 bg-slate-900 p-4 lg:grid-cols-[1fr_1fr_auto]">
+      <section className="rounded-lg border border-slate-700 p-3">
+        <h4 className="font-semibold">Requisitos pendientes</h4>
+        {documents.data ? <>
+          <p className="mt-1 text-lg font-semibold text-amber-200">{missing.length} faltantes</p>
+          <ul className="list-disc pl-5 text-slate-300">{missing.map(slot => <li key={slot.kind}>{slot.label}</li>)}</ul>
+          {slots.some(slot => slot.applicable === null) && <p className="text-slate-400">Falta confirmar las condiciones de pago o débito.</p>}
+        </> : <p className="text-slate-400">Pendiente de comprobar archivos guardados.</p>}
+      </section>
+      <section className="rounded-lg border border-slate-700 p-3">
+        <h4 className="font-semibold">Expedientes</h4>
+        <dl className="mt-2 divide-y divide-slate-800">
+          {['Administrativo', 'Caja'].map(name => <div key={name} className="flex justify-between gap-3 py-2">
+            <dt>{name}</dt><dd className="text-slate-400">Generación pendiente</dd>
+          </div>)}
+        </dl>
+      </section>
+      <div className="flex flex-col gap-2">
+        <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
+          className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50">Guardar borrador</button>
+        <button type="button" disabled={saving || locked || confirmed || !ready} onClick={() => void confirm()}
+          className="flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-white disabled:opacity-50"><Check size={16} /> Confirmar presentación</button>
+      </div>
+      <p role="status" className="lg:col-span-3">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
+    </div>
   </form>;
 }
 
@@ -310,6 +381,7 @@ function DraftLink({ sale, token, onConfirmed }: { sale: Detail; token: string; 
   }
 
   return <div className="mt-4 space-y-2">
+    {status === 'available' && <p className="text-slate-300">Sin iniciar</p>}
     {status === 'available' && <button type="button" disabled={pending} onClick={() => void createDraft()}
       className="rounded bg-blue-700 px-4 py-2 text-white hover:bg-blue-600 focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {pending ? 'Guardando borrador…' : 'Crear borrador'}
@@ -328,11 +400,14 @@ function DraftLink({ sale, token, onConfirmed }: { sale: Detail; token: string; 
 function SaleDetail({ id, token, onConfirmed }: { id: string; token: string; onConfirmed: () => void }) {
   const { data, error } = useSaleRead<Detail>(endpoint + '?id=' + encodeURIComponent(id), token);
   if (!data) return <p role="status">{error || 'Cargando detalle…'}</p>;
-  return <section aria-label="Detalle de la cantada" className="rounded border border-slate-700 p-4">
-    <h3 className="font-semibold">{clientLabel(data)}</h3>
-    <p>{data.operation_date.slice(0, 10)} · {data.brand}</p>
-    {data.model && <p>Modelo: {data.model}</p>}
-    {data.subscription_number && <p>Suscripción: {data.subscription_number}</p>}
+  return <section aria-label="Detalle de la cantada" className="space-y-4">
+    <dl className="grid gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4 sm:grid-cols-3 xl:grid-cols-6">
+      {[
+        ['Cliente', clientLabel(data)], ['Marca', data.brand], ['Modelo', data.model],
+        ['Suscripción', data.subscription_number], ['Vendedor', data.cash_seller_name],
+        ['Fecha de la cantada', data.operation_date.slice(0, 10)],
+      ].map(([label, value]) => <div key={label}><dt className="text-xs text-slate-400">{label}</dt><dd className="font-semibold">{value || 'Pendiente'}</dd></div>)}
+    </dl>
     <DraftLink sale={data} token={token} onConfirmed={onConfirmed} />
   </section>;
 }
@@ -348,13 +423,17 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
     </button></li>)}</ul>;
 }
 
-function Selector({ token, initialId }: { token: string; initialId?: string }) {
+function Selector({ token, initialId, onBack }: { token: string; initialId?: string; onBack?: () => void }) {
   const [refresh, setRefresh] = useState(0);
   const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts&v=' + refresh, token);
   const confirmed = useSaleRead<Array<Sale & { confirmed_at: string }>>(endpoint + '?view=confirmed&v=' + refresh, token);
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
-  return <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5 text-sm">
+  return <section className="space-y-4 text-sm text-slate-100">
+    <h2 className="flex items-center gap-2 text-2xl font-semibold"><FileText size={24} /> Presentaciones</h2>
+    {onBack && <button type="button" onClick={onBack} className="flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-900 px-3 py-2">
+      <ArrowLeft size={16} /> Volver a operaciones
+    </button>}
     <details open={!initialId} className="space-y-3">
     <summary className="cursor-pointer font-semibold">Borradores de Presentaciones</summary>
     <label className="block">Buscar por cliente, marca o fecha
@@ -369,7 +448,7 @@ function Selector({ token, initialId }: { token: string; initialId?: string }) {
       {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}
       {confirmed.data && <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">
         {confirmed.data.map(sale => <li key={sale.id} className="py-2">
-          {clientLabel(sale)} · {sale.brand} · {new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}
+          <button type="button" className="w-full text-left hover:text-blue-200" onClick={() => setId(sale.id)}>{clientLabel(sale)} · {sale.brand} · {new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</button>
         </li>)}
       </ul>}
     </details>
@@ -377,7 +456,7 @@ function Selector({ token, initialId }: { token: string; initialId?: string }) {
   </section>;
 }
 
-export function PresentationSaleSelector({ initialId }: { initialId?: string }) {
+export function PresentationSaleSelector({ initialId, onBack }: { initialId?: string; onBack?: () => void }) {
   const { session } = useAuth();
-  return session ? <Selector key={session.user.id} token={session.access_token} initialId={initialId} /> : null;
+  return session ? <Selector key={session.user.id} token={session.access_token} initialId={initialId} onBack={onBack} /> : null;
 }

@@ -47,7 +47,10 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
   (select draft.sales_minute_revision from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision,
   (select draft.sales_details from public.presentation_drafts draft
-    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details,
+  exists (select 1 from public.presentation_drafts draft where draft.operation_id=sale.id
+    and draft.seller_staff_member_id=seller.staff_member_id and draft.contract_front_pdf is not null) as has_contract_front,
+  (select c.confirmed_at from public.presentation_confirmations c where c.operation_id=sale.id) as confirmed_at
   ${eligibleSales} and sale.id = $2`;
 
 const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at

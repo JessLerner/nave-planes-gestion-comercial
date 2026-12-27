@@ -244,13 +244,13 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     </div>
     <div className="grid gap-4 xl:grid-cols-2">
       <section className="min-w-0 rounded-xl border border-slate-700 bg-slate-900 p-3">
-        <div role="group" aria-label="Formularios" className="mb-4 grid grid-cols-3 gap-1">
-          { [['ventas', 'Minuta de Ventas'], ['licitaciones', 'Minuta de Licitaciones'], ['caja', 'Planilla de Caja']].map(([key, label]) =>
+        <div role="group" aria-label="Formularios" className="mb-4 grid grid-cols-2 gap-1">
+          { [['ventas', 'Minuta de Ventas'], ['caja', 'Planilla de Caja']].map(([key, label]) =>
             <button type="button" key={key} aria-pressed={panel === key} onClick={() => setPanel(key)}
               className={'rounded-lg border px-2 py-2 text-sm ' + (panel === key ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 bg-slate-800 text-slate-200')}>{label}</button>)}
         </div>
         {panel !== 'ventas' && <p className="rounded-lg border border-slate-700 p-4 text-slate-300">
-          {panel === 'licitaciones' ? 'La plantilla de Minuta de Licitaciones aún no está disponible en este módulo.' : 'La plantilla de Caja y su generación aún no están disponibles en este módulo.'}
+          La generación de la Planilla de Caja todavía no está disponible.
         </p>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
 

@@ -29,6 +29,7 @@ import { FoxExtensionBridge } from './components/crm/FoxExtensionBridge';
 function MainLayout() {
   const { currentUser } = useApp();
   const canManageEtl = currentUser.isPlatformOwner === true;
+  const [presentationId, setPresentationId] = useState<string>();
   const [activeTab, setActiveTab] = useState<string>('pacing');
   // Keep every visited workspace mounted. Switching sections must never erase
   // an unfinished form, filters, preview or import selection.
@@ -80,8 +81,8 @@ function MainLayout() {
           <div className="max-w-7xl mx-auto pb-12">
             {visitedTabs.has('pacing') && <div className={activeTab === 'pacing' ? '' : 'hidden'}><PacingDashboard onOpenCalendar={() => setIsCalendarConfigOpen(true)} onOpenFox={() => openTab('crm')} /></div>}
             {visitedTabs.has('crm') && <div className={activeTab === 'crm' ? '' : 'hidden'}><CrmLeadsModule /></div>}
-            {visitedTabs.has('operations') && <div className={activeTab === 'operations-scoring' || activeTab === 'operations-presentations' ? '' : 'hidden'}><OperationsModule view={operationView} /></div>}
-            {visitedTabs.has('operations-cantadas') && <div className={activeTab === 'operations-cantadas' ? '' : 'hidden'}><CantadasModule active={activeTab === 'operations-cantadas'} /></div>}
+            {visitedTabs.has('operations') && <div className={activeTab === 'operations-scoring' || activeTab === 'operations-presentations' ? '' : 'hidden'}><OperationsModule view={operationView} presentationId={presentationId} /></div>}
+            {visitedTabs.has('operations-cantadas') && <div className={activeTab === 'operations-cantadas' ? '' : 'hidden'}><CantadasModule active={activeTab === 'operations-cantadas'} onPresent={id => { setPresentationId(id); openTab('operations-presentations'); }} /></div>}
             {visitedTabs.has('operations-cantadas-reconciliation') && <CantadasReconciliation active={activeTab === 'operations-cantadas-reconciliation'} />}
             {visitedTabs.has('operations-parte-diario') && <div className={activeTab === 'operations-parte-diario' ? '' : 'hidden'}><ParteDiarioModule active={activeTab === 'operations-parte-diario'} /></div>}
             {visitedTabs.has('prices') && <div className={activeTab === 'prices' ? '' : 'hidden'}><PriceListModule /></div>}

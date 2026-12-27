@@ -47,6 +47,11 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_minute_revision
   ${eligibleSales} and sale.id = $2`;
 
+const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
+  ${eligibleSales} and exists (select 1 from public.presentation_drafts draft
+    where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id)
+  order by sale.operation_date desc, sale.id`;
+
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const draftCandidate = `
@@ -118,7 +123,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!draft.operation_id) return res.status(409).json({ success: false, message: 'El Legajo del vínculo existente requiere revisión.' });
       return res.status(200).json({ success: true, data: draft });
     }
-    const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(listSales, [actor.id]);
+    const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
     if (id && !result.rows.length) return res.status(404).json({ success: false });
     return res.status(200).json({ success: true, data: id ? result.rows[0] : result.rows });
   } catch (error) {

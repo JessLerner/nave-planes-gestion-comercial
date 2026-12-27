@@ -23,7 +23,7 @@ type Result = {
   annulEnabled: boolean; syncEnabled: boolean; canViewPending: boolean; lastSync: string | null;
   coverage: { total: number; pending: number; excluded: number; reconciled: number } | null;
 };
-type Dialog = { row: CantadaRow; action: 'edit' | 'delete' | 'present' | 'annul' | 'deposit_cancel'; intent: string };
+type Dialog = { row: CantadaRow; action: 'edit' | 'delete' | 'annul' | 'deposit_cancel'; intent: string };
 const numberInput = (amount: string) => {
   const clean = amount.replace(/[^\d.,]/g, '');
   if (clean.includes(',')) return clean.replace(/\./g, '').replace(',', '.');
@@ -58,9 +58,9 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
     const value = draft.row.fields[key] ?? '';
     return key === 'quota' || key === 'collected' ? numberInput(value) : value;
   };
-  const title = { present: 'Presentar operación', edit: 'Editar operación', delete: 'Eliminar operación',
+  const title = { edit: 'Editar operación', delete: 'Eliminar operación',
     annul: 'Anular operación', deposit_cancel: 'Cancelar seña' }[draft.action];
-  const informational = draft.action === 'present' || draft.action === 'deposit_cancel';
+  const informational = draft.action === 'deposit_cancel';
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || informational) return;
@@ -83,9 +83,7 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
           <button type="button" autoFocus aria-label="Cerrar" onClick={onClose} disabled={busy}><X className="h-4 w-4" /></button>
         </header>
         {informational ? (
-          <p className="text-sm text-slate-300">{draft.action === 'present'
-            ? 'Dirección definirá el circuito de presentación en la próxima etapa.'
-            : 'Dirección definirá las condiciones y los efectos de la cancelación de seña.'}</p>
+          <p className="text-sm text-slate-300">Dirección definirá las condiciones y los efectos de la cancelación de seña.</p>
         ) : (
           <form className="space-y-4" onSubmit={submit}>
             {draft.action === 'delete' ? (
@@ -129,7 +127,7 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
   );
 }
 
-export function CantadasModule({ active }: { active: boolean }) {
+export function CantadasModule({ active, onPresent }: { active: boolean; onPresent: (id: string) => void }) {
   const { session, user } = useAuth();
   const { selectedTeamId } = useApp();
   const token = session?.access_token;
@@ -280,7 +278,7 @@ export function CantadasModule({ active }: { active: boolean }) {
                     className="rounded p-1.5 text-rose-300 hover:bg-slate-800 disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>
                 </div>}
                 {user?.role === 'supervisor' && <div className="flex flex-wrap gap-1">
-                  <button type="button" onClick={() => open(row, 'present')} className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white">PRESENTAR</button>
+                  <button type="button" onClick={() => onPresent(row.id)} className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white">PRESENTAR</button>
                   <button type="button" disabled={!result.annulEnabled || row.state === 'annulled'} onClick={() => open(row, 'annul')}
                     className="rounded border border-amber-700 px-2 py-1 text-[10px] text-amber-200 disabled:opacity-50">ANULAR</button>
                   <button type="button" onClick={() => open(row, 'deposit_cancel')}

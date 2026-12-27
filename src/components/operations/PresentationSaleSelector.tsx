@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
-type Sale = { id: string; external_id: string; operation_date: string; brand: string };
+type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type Minute = { sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -27,7 +27,7 @@ function useSaleRead<T>(url: string, token: string) {
 }
 
 const endpoint = '/api/presentation-sales';
-const sourceId = (sale: Sale) => sale.external_id.slice('app_control_operaciones:id_ventas:'.length);
+const clientLabel = (sale: Sale) => sale.client_name?.trim() || 'Cliente sin nombre';
 
 const draftErrors: Record<number, string> = {
   401: 'Tu sesión venció. Volvé a iniciar sesión.',
@@ -170,9 +170,8 @@ function SaleDetail({ id, token }: { id: string; token: string }) {
   const { data, error } = useSaleRead<Detail>(endpoint + '?id=' + encodeURIComponent(id), token);
   if (!data) return <p role="status">{error || 'Cargando detalle…'}</p>;
   return <section aria-label="Detalle de la cantada" className="rounded border border-slate-700 p-4">
-    <h3 className="font-semibold">Venta {sourceId(data)}</h3>
+    <h3 className="font-semibold">{clientLabel(data)}</h3>
     <p>{data.operation_date.slice(0, 10)} · {data.brand}</p>
-    <p>Cliente: {data.client_name}</p>
     {data.model && <p>Modelo: {data.model}</p>}
     {data.subscription_number && <p>Suscripción: {data.subscription_number}</p>}
     <DraftLink sale={data} token={token} />
@@ -181,31 +180,33 @@ function SaleDetail({ id, token }: { id: string; token: string }) {
 
 export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: string; select: (id: string) => void }) {
   const term = search.trim().toLocaleLowerCase();
-  const matches = rows.filter(row => [sourceId(row), row.brand, row.operation_date.slice(0, 10)].some(value => value.toLocaleLowerCase().includes(term)));
-  if (!rows.length) return <p role="status">No hay ventas cantadas elegibles en tu equipo.</p>;
+  const matches = rows.filter(row => [clientLabel(row), row.brand, row.operation_date.slice(0, 10)].some(value => value.toLocaleLowerCase().includes(term)));
+  if (!rows.length) return <p role="status">No hay borradores en tu equipo. Iniciá uno desde OP Cantadas.</p>;
   if (!matches.length) return <p role="status">Sin coincidencias para la búsqueda.</p>;
   return <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">{matches.map(row =>
     <li key={row.id}><button type="button" className="w-full p-2 text-left hover:bg-slate-800" onClick={() => select(row.id)}>
-      {sourceId(row)} · {row.brand} · {row.operation_date.slice(0, 10)}
+      {clientLabel(row)} · {row.brand} · {row.operation_date.slice(0, 10)}
     </button></li>)}</ul>;
 }
 
-function Selector({ token }: { token: string }) {
-  const { data, error } = useSaleRead<Sale[]>(endpoint, token);
+function Selector({ token, initialId }: { token: string; initialId?: string }) {
+  const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts', token);
   const [search, setSearch] = useState('');
-  const [id, setId] = useState('');
+  const [id, setId] = useState(initialId ?? '');
   return <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5 text-sm">
-    <h2 className="font-semibold">Seleccionar venta cantada de Parte Diario</h2>
-    <label className="block">Buscar por ID Venta, marca o fecha
+    <details open={!initialId} className="space-y-3">
+    <summary className="cursor-pointer font-semibold">Borradores de Presentaciones</summary>
+    <label className="block">Buscar por cliente, marca o fecha
       <input type="search" value={search} onChange={event => { setSearch(event.target.value); setId(''); }}
         className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2" />
     </label>
     {data ? <SaleOptions rows={data} search={search} select={setId} /> : <p role="status">{error || 'Cargando ventas…'}</p>}
+    </details>
     {id && <SaleDetail key={id} id={id} token={token} />}
   </section>;
 }
 
-export function PresentationSaleSelector() {
+export function PresentationSaleSelector({ initialId }: { initialId?: string }) {
   const { session } = useAuth();
-  return session ? <Selector key={session.user.id} token={session.access_token} /> : null;
+  return session ? <Selector key={session.user.id} token={session.access_token} initialId={initialId} /> : null;
 }

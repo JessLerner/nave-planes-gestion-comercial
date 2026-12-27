@@ -70,6 +70,6 @@ test('ID Ventas: procedencia, unicidad y alcance vigente para lista y detalle', 
 
 test('la lista vacía comunica el estado sin ofrecer selección', () => {
   const html = renderToStaticMarkup(createElement(SaleOptions, { rows: [], search: '', select() {} }));
-  assert.match(html, /No hay ventas cantadas elegibles en tu equipo/);
+  assert.match(html, /No hay borradores en tu equipo/);
   assert.doesNotMatch(html, /<button/);
 });

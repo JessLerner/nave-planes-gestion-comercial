@@ -49,7 +49,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [locked, setLocked] = useState(false);
   const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
-  const [attachmentError, setAttachmentError] = useState<string>();
+  const [attachmentError, setAttachmentError] = useState<{ kind: string; message: string }>();
   const [panel, setPanel] = useState('ventas');
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -114,19 +114,47 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     setFeedback('');
     try {
       const url = kind ? documentsUrl + '&kind=' + encodeURIComponent(kind) : endpoint + '/contract-front?id=' + encodeURIComponent(sale.id);
+      const extension = file?.name.split('.').at(-1)?.toLowerCase();
+      const mime = file?.type && file.type !== 'application/octet-stream' ? file.type
+        : extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png'
+        : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : '';
       const response = await fetch(url, {
         method: file ? 'PUT' : 'GET',
         headers: file ? {
-          Authorization: 'Bearer ' + token, 'Content-Type': kind ? file.type : 'application/pdf',
+          Authorization: 'Bearer ' + token, 'Content-Type': kind ? mime : 'application/pdf',
           'If-Match': '"' + saved.sales_minute_revision + '"',
         } : { Authorization: 'Bearer ' + token },
         body: file,
         signal: controller.signal,
       });
       if (!response.ok) {
-        if ([401, 403, 409].includes(response.status)) setLocked(true);
-        const { message } = await response.json();
-        throw new Error(message);
+        if ([401, 403].includes(response.status)) setLocked(true);
+        const { message } = await response.json().catch(() => ({}));
+        if (file && response.status === 409) {
+          const current = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
+            headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
+          });
+          const { data }: { data?: Detail } = await current.json().catch(() => ({}));
+          if (current.ok && data?.draft_status === 'linked' && typeof data.sales_minute_revision === 'number') {
+            setFrontSaved(Boolean(data.has_contract_front));
+            setDocumentVersion(value => value + 1);
+            if (data.confirmed_at) {
+              setConfirmed(true);
+              throw new Error('La presentación ya fue confirmada.');
+            }
+            const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
+              const field = key as keyof SalesDetails;
+              return (data.sales_details?.[field] ?? '') === (saved.sales_details?.[field] ?? '');
+            });
+            if (sameFields) {
+              setSaved(previous => ({ ...previous, sales_minute_revision: data.sales_minute_revision! }));
+              throw new Error('Actualicé la revisión del borrador. Volvé a seleccionar el archivo.');
+            }
+            setLocked(true);
+            throw new Error('La minuta cambió. Volvé a abrir el borrador antes de adjuntar.');
+          }
+        }
+        throw new Error(message || 'No se pudo procesar el archivo.');
       }
       if (file) {
         const { revision } = await response.json();
@@ -144,8 +172,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setAttachmentError(kind ?? 'contract');
-        setFeedback(error instanceof Error ? error.message : 'Error al recuperar el documento.');
+        const message = error instanceof Error ? error.message : 'Error al recuperar el documento.';
+        setAttachmentError({ kind: kind ?? 'contract', message });
       }
     } finally {
       inFlight.current = null;
@@ -277,7 +305,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         <ul className="divide-y divide-slate-800">
           {slots.map(({ kind, label, applicable }) => {
             const loaded = stored(kind);
-            const error = attachmentError === kind;
+            const error = attachmentError?.kind === kind ? attachmentError.message : null;
             const isContract = kind === 'contract';
             const status = error ? 'Error' : applicable === false ? 'No aplica' : loaded ? 'Cargado'
               : !documents.data ? 'Sin verificar' : applicable === null ? 'Por determinar' : 'Pendiente';
@@ -286,14 +314,15 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
               <div className="min-w-32 flex-1">
                 <p className="font-medium">{label}</p>
                 {loaded && isContract && <small className="text-slate-400">Primera página guardada</small>}
+                {error && <p role="alert" className="mt-1 break-words text-xs text-rose-300">{error}</p>}
               </div>
               <span className={'rounded-full px-2 py-1 text-xs ' + (error ? 'bg-rose-950 text-rose-200' : status === 'Cargado' ? 'bg-emerald-950 text-emerald-200' : status === 'No aplica' ? 'bg-slate-800 text-slate-300' : 'bg-amber-950 text-amber-200')}>{status}</span>
               {loaded && <button type="button" disabled={saving} aria-label={'Ver ' + label}
                 onClick={() => void handleFront(undefined, isContract ? undefined : kind)}
                 className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1"><Download size={14} /> Ver</button>}
-              {applicable === true && !confirmed && !locked && <label className={'flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 ' + (loaded ? 'border border-slate-600' : 'bg-blue-600 text-white')}>
+              {applicable === true && !confirmed && !locked && <label className={'relative flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 focus-within:ring-2 focus-within:ring-blue-300 ' + (loaded ? 'border border-slate-600' : 'bg-blue-600 text-white')}>
                 <Upload size={14} /> {loaded ? 'Reemplazar' : 'Cargar'}
-                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="sr-only" type="file" disabled={saving}
+                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" type="file" disabled={saving}
                   accept={isContract ? 'application/pdf,.pdf' : 'application/pdf,image/png,image/jpeg'}
                   onChange={event => {
                     const file = event.currentTarget.files?.[0];
@@ -418,7 +447,7 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
   if (!rows.length) return <p role="status">No hay borradores en tu equipo. Iniciá uno desde OP Cantadas.</p>;
   if (!matches.length) return <p role="status">Sin coincidencias para la búsqueda.</p>;
   return <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">{matches.map(row =>
-    <li key={row.id}><button type="button" className="w-full p-2 text-left hover:bg-slate-800" onClick={() => select(row.id)}>
+    <li key={row.id}><button type="button" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-left hover:border-blue-500 hover:bg-slate-800" onClick={() => select(row.id)}>
       {clientLabel(row)} · {row.brand} · {row.operation_date.slice(0, 10)}
     </button></li>)}</ul>;
 }
@@ -430,11 +459,13 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
   return <section className="space-y-4 text-sm text-slate-100">
-    <h2 className="flex items-center gap-2 text-2xl font-semibold"><FileText size={24} /> Presentaciones</h2>
+    <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+    <h2 className="flex items-center gap-2 text-xl font-semibold"><FileText size={22} /> Presentaciones</h2>
     {onBack && <button type="button" onClick={onBack} className="flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-900 px-3 py-2">
       <ArrowLeft size={16} /> Volver a operaciones
     </button>}
-    <details open={!initialId} className="space-y-3">
+    </header>
+    <details open={!initialId} className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
     <summary className="cursor-pointer font-semibold">Borradores de Presentaciones</summary>
     <label className="block">Buscar por cliente, marca o fecha
       <input type="search" value={search} onChange={event => { setSearch(event.target.value); setId(''); }}
@@ -442,7 +473,7 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
     </label>
     {data ? <SaleOptions rows={data} search={search} select={setId} /> : <p role="status">{error || 'Cargando ventas…'}</p>}
     </details>
-    <details className="space-y-3">
+    <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
       <summary className="cursor-pointer font-semibold">Presentadas confirmadas</summary>
       {confirmed.error && <p role="status">{confirmed.error}</p>}
       {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}

@@ -263,18 +263,18 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
 
   return (
     <div className={view === 'scoring' ? 'min-w-0 space-y-2' : 'space-y-6'}>
-      {view !== 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {view === 'cantadas' && <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400">
             <FileCheck2 className="w-4 h-4" />
-            <span>{view === 'presentations' ? 'Presentaciones' : 'Control Operativo'}</span>
+            <span>Control Operativo</span>
           </div>
           <h2 className="text-xl font-bold text-white mt-1">
-            {view === 'presentations' ? 'Presentaciones' : 'OP Cantadas'}
+            OP Cantadas
           </h2>
-          {view !== 'presentations' && <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-400 mt-0.5">
             <strong className="text-amber-400">Regla estricta de Fábrica:</strong> Un contrato solo puede avanzar a "Apto Presentación a Fábrica" si el llamado de Scoring figura como <strong className="text-emerald-400">APROBADO</strong>.
-          </p>}
+          </p>
         </div>
 
         <div className="flex items-center gap-3">

@@ -123,7 +123,7 @@ const updateMinute = `
       and draft.seller_staff_member_id = candidate.staff_member_id
   ), saved as (
     update public.presentation_drafts draft
-    set sales_method = $3, sales_details = coalesce($5::jsonb, draft.sales_details), sales_minute_revision = draft.sales_minute_revision + 1
+    set sales_method = $3, sales_details = draft.sales_details || coalesce($5::jsonb, '{}'::jsonb), sales_minute_revision = draft.sales_minute_revision + 1
     from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
       and not exists (select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
     returning draft.sales_method, draft.sales_minute_revision, draft.sales_details
@@ -136,7 +136,7 @@ function parseSalesDetails(value: unknown) {
   const input = value as Record<string, unknown>;
   const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus', 'paymentMethod'];
   const identityKeys = ['contractHolder', 'contractNumber'];
-  if (!Object.keys(input).every(key => [...keys, ...identityKeys].includes(key)) ||
+  if (!Object.keys(input).every(key => [...keys, ...identityKeys, 'cashPayments'].includes(key)) ||
       !keys.every(key => typeof input[key] === 'string') ||
       identityKeys.some(key => input[key] !== undefined && typeof input[key] !== 'string')) return null;
   const contractHolder = String(input.contractHolder ?? '').trim();
@@ -152,7 +152,20 @@ function parseSalesDetails(value: unknown) {
       !['', 'efectivo', 'otro'].includes(paymentMethod) ||
       !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
-  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber };
+  const cashPayments = input.cashPayments === undefined ? undefined : parseCashPayments(input.cashPayments);
+  if (cashPayments === false) return null;
+  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments };
+}
+
+export function parseCashPayments(value: unknown) {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const input = value as { amounts?: unknown; reviewedTotal?: unknown };
+  if (Object.keys(input).length !== 2 || !Array.isArray(input.amounts) || input.amounts.length !== 4 ||
+      !input.amounts.every(amount => amount === null || (Number.isSafeInteger(amount) && amount > 0)) ||
+      typeof input.reviewedTotal !== 'number' || !Number.isSafeInteger(input.reviewedTotal) || input.reviewedTotal <= 0 ||
+      input.amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0) !== input.reviewedTotal) return false;
+  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -450,14 +463,22 @@ export async function downloadPresentationPdf(
     const { rows: [draft] } = await db.query(`
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
-        staff.full_name as seller_name, sale.cantada_source->'fields'->>'debit' as debit
+        staff.full_name as seller_name, historical_supervisor.full_name as historical_supervisor, sale.cantada_source->'fields'->>'debit' as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
       join public.sellers seller on seller.id=sale.seller_id and seller.staff_member_id=draft.seller_staff_member_id
+      left join public.teams historical_team on historical_team.id=sale.team_id and historical_team.is_sales_team
+      left join public.staff_members historical_supervisor on historical_supervisor.id=historical_team.supervisor_staff_id
     `, [actor.id,id]);
     if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
-    if (kind === 'cash') return reject(422, 'Falta acreditar el desglose de importes de Caja (C14:C18).', ['cashPaymentBreakdown']);
+    if (kind === 'cash') {
+      const missing: string[] = [];
+      if (!parseCashPayments(draft.sales_details?.cashPayments)) missing.push('Desglose conciliado de Caja');
+      if (!draft.historical_supervisor) missing.push('Supervisor histórico acreditado');
+      missing.push('Definición de la fecha impresa de Caja');
+      return reject(422, 'Falta completar: ' + missing.join(', ') + '.', missing);
+    }
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     if (!draft.contract_front_pdf || !['si','no'].includes(debit)) {
       return reject(422, 'Falta el frente del contrato o el estado de adhesión al débito.',

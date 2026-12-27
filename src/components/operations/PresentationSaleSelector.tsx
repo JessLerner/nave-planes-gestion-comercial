@@ -3,8 +3,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string };
-const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '' };
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null };
+type CashPayments = { amounts: (number | null)[]; reviewedTotal: number };
+const cashMethods = ['LAPOS presencial', 'Efectivo', 'Transferencia', 'Mercado Pago'];
+const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -82,6 +85,25 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
   const [attachmentError, setAttachmentError] = useState<{ kind: string; message: string }>();
   const [panel, setPanel] = useState('ventas');
+  const [cashAmounts, setCashAmounts] = useState<string[]>(() => cashMethods.map((_, index) => {
+    const value = initial.sales_details?.cashPayments?.amounts[index];
+    return value == null ? '' : (value / 100).toFixed(2);
+  }));
+  const [reviewedTotal, setReviewedTotal] = useState(() =>
+    initial.sales_details?.cashPayments ? (initial.sales_details.cashPayments.reviewedTotal / 100).toFixed(2) : '');
+  const [cashProblem, setCashProblem] = useState('');
+
+  function reviewCashPayments() {
+    const amounts = cashAmounts.map(centsFromInput);
+    const total = centsFromInput(reviewedTotal);
+    const sum = amounts.reduce<number>((accumulator, value) => accumulator + (value ?? 0), 0);
+    if (!total || cashAmounts.some((value, index) => value.trim() && !amounts[index]) || sum !== total) {
+      setCashProblem('Los importes por medio deben coincidir con el total acreditado en los comprobantes.');
+      return;
+    }
+    setCashProblem('Desglose conciliado. Guardá el borrador para conservarlo.');
+    setDetails(previous => ({ ...previous, cashPayments: { amounts, reviewedTotal: total } }));
+  }
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
 
@@ -184,7 +206,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           }
           const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
             const field = key as keyof SalesDetails;
-            return (data.sales_details?.[field] ?? '') === (saved.sales_details?.[field] ?? '');
+            return JSON.stringify(data.sales_details?.[field] ?? emptyDetails[field]) === JSON.stringify(saved.sales_details?.[field] ?? emptyDetails[field]);
           });
           if (!sameFields) {
             setLocked(true);

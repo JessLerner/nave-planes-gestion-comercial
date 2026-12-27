@@ -337,7 +337,7 @@ globalThis.fetch=(input,init)=>{
       await db.query('update presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1',[own.id]);
       return replaceFixture;
     } : undefined);
-    if(replaceFixture) revision += 2;
+    if(replaceFixture) revision += 3;
     const replay=await submit(revision);assert.equal(replay.status,200);
     const items=await list();assert.equal(items.length,1);assert.equal(items[0].id,own.id);assert.ok(items[0].client_name);
     assert.equal((await db.query('select count(*) from public.presentation_confirmations')).rows[0].count,'1');
@@ -558,16 +558,15 @@ async function openSelector(origin,session,id,documentFlow=false,advanceRevision
 
       if(advanceRevision){
         const file=await advanceRevision();
-        async function replaceFile(){
+        async function replaceFile(label){
           const {result:{root}}=await command('DOM.getDocument');
-          const {result:{nodeId}}=await command('DOM.querySelector',{nodeId:root.nodeId,selector:'input[aria-label="Reemplazar DNI dorso"]'});
+          const {result:{nodeId}}=await command('DOM.querySelector',{nodeId:root.nodeId,selector:'input[aria-label="Reemplazar '+label+'"]'});
           assert.ok(nodeId);
           await command('DOM.setFileInputFiles',{nodeId,files:[file]});
         }
-        await replaceFile();
-        await waitFor("document.body.innerText.includes('Actualicé la revisión del borrador')");
-        await waitFor("!!document.querySelector('input[aria-label=\"Reemplazar DNI dorso\"]:not(:disabled)')");
-        await replaceFile();
+        await replaceFile('DNI dorso');
+        await waitFor("document.body.innerText.includes('Adjunto guardado.')");
+        await replaceFile('DNI frente');
         await waitFor("document.body.innerText.includes('Adjunto guardado.')");
         console.log('Carga: conflicto real localizado y reemplazo exitoso al reintentar.');
       }

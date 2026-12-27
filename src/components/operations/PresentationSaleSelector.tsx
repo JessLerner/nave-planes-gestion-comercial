@@ -355,6 +355,28 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
               <dd className="font-medium">{value?.trim() || 'Pendiente'}</dd>
             </div>)}
           </dl>
+          <fieldset disabled={saving || locked || confirmed} className="grid gap-2 sm:grid-cols-2">
+            <legend className="mb-2 font-semibold">Importes de comprobantes revisados</legend>
+            {cashMethods.map((name, index) => <label key={name}>{name}
+              <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+                value={cashAmounts[index]} onChange={event => {
+                  const value = event.target.value;
+                  setCashAmounts(previous => previous.map((amount, row) => row === index ? value : amount));
+                  setCashDirty(true);
+                  setCashProblem('');
+                }} />
+            </label>)}
+            <label>Total acreditado en comprobantes
+              <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+                value={reviewedTotal} onChange={event => {
+                  setReviewedTotal(event.target.value);
+                  setCashDirty(true);
+                  setCashProblem('');
+                }} />
+            </label>
+            <button type="button" onClick={reviewCashPayments} className="self-end rounded border border-slate-600 p-2">Conciliar importes</button>
+          </fieldset>
+          {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}
           <p className="text-slate-300">La generación del PDF desde la plantilla original todavía no está disponible.</p>
         </section>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">

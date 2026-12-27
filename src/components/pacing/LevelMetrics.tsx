@@ -75,6 +75,6 @@ export function LevelMetrics({ report, manager, team, seller }: {
         </li>)}
       </ul> : <p className="mt-2 text-sm text-slate-400">Sin registros para este alcance.</p>}
     </div>
-    <p className="text-xs text-slate-400">Cero planes requiere cobertura certificada. Cobro total, seña y descuento requieren los campos de Parte Diario. Las anuladas requieren una fuente de Scoring validada para el período y alcance. Los datos ingresados y sin gestión figuran en el corte de Fox.</p>
+    <p className="text-xs text-slate-400">Cero planes requiere cobertura certificada. Cobro total, seña y descuento requieren los campos de Parte Diario. Las anuladas se atribuyen al período de la venta. El total está pendiente de verificar el vínculo con Operaciones, el estado vigente en Scoring y las sustituciones por SX. Los datos ingresados y sin gestión figuran en el corte de Fox.</p>
   </section>;
 }

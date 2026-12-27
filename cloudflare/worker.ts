@@ -16,6 +16,7 @@ import { acceptScoringSnapshot, type ScoringSnapshotStore } from '../api/lib/sco
 type LegacyHandler = (request: LegacyRequest, response: LegacyResponse, scoringStore?: ScoringSnapshotStore) => unknown | Promise<unknown>;
 
 type Environment = {
+  PRESENTATION_PRIVATE_TEMPLATES?: import('../api/presentation-pdf-download').PrivatePresentationTemplates;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   HYPERDRIVE?: { connectionString: string };
   DATABASE_URL?: string;
@@ -196,10 +197,11 @@ export default {
       return Response.json({ success: false, message: 'Esta ruta ETL sólo existe en el entorno local aislado.' }, { status: 404 });
     }
     if (path === '/api/price-sheet-bridge') return new Response(null,{status:404});
-    if (path === '/api/presentation-sales/contract-front' || path === '/api/presentation-sales/confirm' || path === '/api/presentation-sales/documents') {
+    if (path === '/api/presentation-sales/contract-front' || path === '/api/presentation-sales/confirm' || path === '/api/presentation-sales/documents' || path === '/api/presentation-sales/dossier') {
       configureLegacyEnvironment(environment);
       try {
-        const { contractFront, confirmPresentation, presentationDocument } = await import('../api/presentation-sales');
+        const { contractFront, confirmPresentation, presentationDocument, downloadPresentationPdf } = await import('../api/presentation-sales');
+        if (path.endsWith('/dossier')) return await downloadPresentationPdf(request, environment.PRESENTATION_PRIVATE_TEMPLATES);
         return await (path.endsWith('/confirm') ? confirmPresentation(request)
           : path.endsWith('/documents') ? presentationDocument(request) : contractFront(request));
       } catch {

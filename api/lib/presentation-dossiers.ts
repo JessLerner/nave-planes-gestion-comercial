@@ -42,14 +42,27 @@ async function append(
 }
 
 // The caller supplies attachments applicable to this sale in the approved order.
-export async function composePresentationDossiers(input: RenderedDossiers) {
-  const administrative = await PDFDocument.create();
-  await append(administrative, { type: 'application/pdf', bytes: input.salesMinute });
-  await append(administrative, { type: 'application/pdf', bytes: input.contractFront }, true);
-  for (const attachment of input.administrativeAttachments) await append(administrative, attachment);
+export async function composeAdministrativeDossier(
+  salesMinute: Uint8Array, contractFront: Uint8Array, attachments: readonly RenderedAttachment[],
+) {
+  const output = await PDFDocument.create();
+  await append(output, { type: 'application/pdf', bytes: salesMinute });
+  await append(output, { type: 'application/pdf', bytes: contractFront }, true);
+  for (const attachment of attachments) await append(output, attachment);
+  return output.save();
+}
 
-  const cash = await PDFDocument.create();
-  await append(cash, { type: 'application/pdf', bytes: input.cashSheet });
-  for (const attachment of input.cashAttachments) await append(cash, attachment);
-  return { administrative: await administrative.save(), cash: await cash.save() };
+export async function composeCashDossier(sheet: Uint8Array, attachments: readonly RenderedAttachment[]) {
+  const output = await PDFDocument.create();
+  await append(output, { type: 'application/pdf', bytes: sheet });
+  for (const attachment of attachments) await append(output, attachment);
+  return output.save();
+}
+
+export async function composePresentationDossiers(input: RenderedDossiers) {
+  const [administrative, cash] = await Promise.all([
+    composeAdministrativeDossier(input.salesMinute, input.contractFront, input.administrativeAttachments),
+    composeCashDossier(input.cashSheet, input.cashAttachments),
+  ]);
+  return { administrative, cash };
 }

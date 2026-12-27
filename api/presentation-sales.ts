@@ -57,7 +57,7 @@ const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmatio
   ${eligibleSales.replace('  where sale.source_updated_at', '  join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
   order by confirmation.confirmed_at desc, sale.id`;
 
-export const managementConfirmedSales = `
+const managementConfirmedScope = `
   select sale.id, sale.client_name, sale.subscription_number, sale.brand, sale.model,
     seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at
   from public.presentation_confirmations event
@@ -76,6 +76,10 @@ export const managementConfirmedSales = `
   ) then seller.team_id end)
   where (actor.role::text in ('admin','direccion') or
     (actor.role::text='gerente' and team.is_sales_team and actor.staff_member_id=team.manager_staff_id))
+    `;
+
+export const managementConfirmedSales = `
+  ${managementConfirmedScope}
     and ($2='' or strpos(lower(concat_ws(' ',sale.subscription_number,sale.client_name,sale.brand,sale.model,
       seller_staff.full_name,confirmer.full_name)),lower($2)) > 0)
   order by event.confirmed_at desc, sale.id
@@ -131,7 +135,13 @@ function parseSalesDetails(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const input = value as Record<string, unknown>;
   const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus', 'paymentMethod'];
-  if (Object.keys(input).length !== keys.length || !keys.every(key => typeof input[key] === 'string')) return null;
+  const identityKeys = ['contractHolder', 'contractNumber'];
+  if (!Object.keys(input).every(key => [...keys, ...identityKeys].includes(key)) ||
+      !keys.every(key => typeof input[key] === 'string') ||
+      identityKeys.some(key => input[key] !== undefined && typeof input[key] !== 'string')) return null;
+  const contractHolder = String(input.contractHolder ?? '').trim();
+  const contractNumber = String(input.contractNumber ?? '').trim();
+  if (contractHolder.length > 120 || contractNumber.length > 48 || Boolean(contractHolder) !== Boolean(contractNumber)) return null;
   const alternatePhone = String(input.alternatePhone).trim();
   const contractPlan = String(input.contractPlan);
   const groupOrder = String(input.groupOrder).trim();
@@ -142,7 +152,7 @@ function parseSalesDetails(value: unknown) {
       !['', 'efectivo', 'otro'].includes(paymentMethod) ||
       !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
-  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod };
+  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -406,6 +416,88 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     await db.query('update public.presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1', [body.operationId]);
     await db.query('commit');
     return reply(200, { confirmedAt: event.confirmed_at });
+  } finally {
+    await db.query('rollback').catch(() => undefined);
+    db.release();
+  }
+}
+
+
+export async function downloadPresentationPdf(
+  request: Request,
+  storage?: import('./presentation-pdf-download').PrivatePresentationTemplates,
+) {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const reject = (status: number, message: string, missing?: string[]) =>
+    Response.json({ message, missing }, { status, headers });
+  if (request.method !== 'GET') return reject(405, 'Método inválido.');
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reject(401, 'Tu sesión venció.');
+  const role = await getOperationalRole(actor.id);
+  if (!['supervisor', 'gerente', 'direccion', 'admin'].includes(role ?? '')) return reject(403, 'Sin permiso.');
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  const kind = url.searchParams.get('kind');
+  if (!id || !operationIdPattern.test(id) || (kind !== 'administrative' && kind !== 'cash')) {
+    return reject(400, 'Venta o expediente inválido.');
+  }
+  const selection = role === 'supervisor'
+    ? `select sale.id ${eligibleSales} and sale.id=$2`
+    : `${managementConfirmedScope} and sale.id=$2`;
+  const db = await pool.connect();
+  try {
+    await db.query('begin isolation level repeatable read read only');
+    const { rows: [draft] } = await db.query(`
+      with authorized as (${selection})
+      select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
+        staff.full_name as seller_name, sale.cantada_source->'fields'->>'debit' as debit
+      from authorized join public.sales_operations sale on sale.id=authorized.id
+      join public.presentation_drafts draft on draft.operation_id=sale.id
+      join public.staff_members staff on staff.id=draft.seller_staff_member_id
+      join public.sellers seller on seller.id=sale.seller_id and seller.staff_member_id=draft.seller_staff_member_id
+    `, [actor.id,id]);
+    if (!draft) return reject(404, 'El expediente está fuera de alcance o no tiene borrador vinculado.');
+    if (kind === 'cash') return reject(422, 'Falta acreditar el desglose de importes de Caja (C14:C18).', ['cashPaymentBreakdown']);
+    const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
+    if (!draft.contract_front_pdf || !['si','no'].includes(debit)) {
+      return reject(422, 'Falta el frente del contrato o el estado de adhesión al débito.',
+        [...(!draft.contract_front_pdf ? ['contractFront'] : []), ...(!['si','no'].includes(debit) ? ['debit'] : [])]);
+    }
+    const contractHolder = draft.sales_details?.contractHolder;
+    const contractNumber = draft.sales_details?.contractNumber;
+    if (!contractHolder || !contractNumber) {
+      return reject(422, 'Falta revisar el titular y el número del contrato.', ['contractHolder', 'contractNumber']);
+    }
+    if (!storage) return reject(503, 'La plantilla privada de Minuta de Ventas todavía no está configurada.');
+    const renderer = await import('./presentation-pdf-download');
+    const config = await renderer.readAdministrativeTemplate(storage);
+    if (!config) return reject(503, 'La plantilla privada de Minuta de Ventas aún no está disponible.');
+    const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
+    await db.query('commit');
+    const values = {
+      seller: draft.seller_name, brand: draft.brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
+      contractHolder, contractNumber,
+      alternatePhone: draft.sales_details?.alternatePhone ?? null,
+      groupOrder: draft.sales_details?.groupOrder ?? null,
+      contractPlan: ({ subite: 'Subite', reencauce: 'Reencauce', volver_ahorro: 'Volver al Ahorro', no_aplica: 'No aplica' } as Record<string, string>)[draft.sales_details?.contractPlan] ?? null,
+      bonus: ({ chequera: 'Chequera de beneficios oficial', patentamiento_8: 'Patentamiento 8%', sin_bonificaciones: 'Sin bonificaciones' } as Record<string, string>)[draft.sales_details?.bonus] ?? null,
+      debit: debit === 'si' ? 'Sí' : 'No',
+    };
+    const documents = new Map<string, import('./lib/presentation-dossiers').RenderedAttachment>();
+    for (const row of rows) documents.set(row.kind, { type: row.content_type, bytes: new Uint8Array(row.content) });
+    const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
+    try {
+      const result = await renderer.renderAdministrative({
+        contractFront: new Uint8Array(draft.contract_front_pdf), documents, values, debit,
+      }, config);
+      return new Response(new Uint8Array(result), { headers: {
+        ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'attachment; filename="expediente-administrativo.pdf"',
+      } });
+    } catch (error) {
+      if (error instanceof MissingPresentationFields) return reject(422, error.message, error.fields);
+      throw error;
+    }
   } finally {
     await db.query('rollback').catch(() => undefined);
     db.release();

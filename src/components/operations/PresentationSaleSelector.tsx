@@ -3,8 +3,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string };
-const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '' };
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string };
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '' };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -38,6 +38,37 @@ const draftErrors: Record<number, string> = {
   404: 'La cantada ya no está disponible para vincular.',
   409: 'El Legajo del vínculo existente requiere revisión.',
 };
+
+function DossierDownloads({ id, token }: { id: string; token: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function download(kind: 'administrative' | 'cash') {
+    setBusy(true);
+    setError('');
+    try {
+      const params = new URLSearchParams({ id, kind });
+      const response = await fetch(endpoint + '/dossier?' + params, { headers: { Authorization: 'Bearer ' + token } });
+      if (!response.ok) throw new Error((await response.json()).message || 'No se pudo generar el expediente.');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = kind === 'cash' ? 'expediente-caja.pdf' : 'expediente-administrativo.pdf';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'No se pudo generar el expediente.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="mt-2 space-y-2">
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={busy} onClick={() => void download('administrative')} className="rounded border border-slate-600 px-2 py-1">Descargar Administrativo</button>
+      <button type="button" disabled={busy} onClick={() => void download('cash')} className="rounded border border-slate-600 px-2 py-1">Descargar Caja</button>
+    </div>
+    {error && <p role="alert" className="text-amber-200">{error}</p>}
+  </div>;
+}
 
 function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail; token: string; initial: Minute; onConfirmed: () => void }) {
   const [saved, setSaved] = useState(initial);
@@ -197,6 +228,42 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
   }
 
+  async function readContractIdentity() {
+    if (inFlight.current || locked || confirmed || !frontSaved) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setSaving(true);
+    try {
+      const response = await fetch(endpoint + '/contract-front?id=' + encodeURIComponent(sale.id), {
+        headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('No se pudo leer el frente.');
+      const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
+      pdf.GlobalWorkerOptions.workerSrc = worker.default;
+      const task = pdf.getDocument({ data: new Uint8Array(await response.arrayBuffer()) });
+      try {
+        const document = await task.promise;
+        const { items } = await (await document.getPage(1)).getTextContent();
+        const text = items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('');
+        const unique = (pattern: RegExp) => {
+          const values = [...new Set(Array.from(text.matchAll(pattern), match => match[1].trim()))];
+          return values.length === 1 ? values[0] : '';
+        };
+        const holder = unique(/(?:^|\n)\s*(?:APELLIDO Y NOMBRE DEL TITULAR|TITULAR DEL PLAN)\s*:\s*([^\n]{2,120})/gi);
+        const number = unique(/(?:^|\n)\s*(?:N[°º.]?\s*DE SOLICITUD|N[°º.]?\s*DE CONTRATO)\s*:\s*([\w/-]{2,48})(?=\s*(?:\n|$))/gi);
+        if (!controller.signal.aborted) {
+          setDetails(previous => ({ ...previous, contractHolder: previous.contractHolder || holder, contractNumber: previous.contractNumber || number }));
+          setFeedback(holder && number ? 'Revisá los datos sugeridos y guardá la minuta para confirmarlos.' : 'El frente no permite identificar ambos datos con certeza. Completalos manualmente.');
+        }
+      } finally { await task.destroy(); }
+    } catch {
+      if (!controller.signal.aborted) setFeedback('No se pudo extraer la identidad del frente. Completala manualmente.');
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
+
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (inFlight.current || locked || confirmed || !method || !changed) return;
@@ -322,6 +389,15 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           <option value="otro">Otro medio de pago</option>
         </select>
       </label>
+      <label>Titular del contrato
+        <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" maxLength={120} value={details.contractHolder}
+          onChange={event => setDetails({ ...details, contractHolder: event.target.value })} />
+      </label>
+      <label>Número del contrato o solicitud
+        <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" maxLength={48} value={details.contractNumber}
+          onChange={event => setDetails({ ...details, contractNumber: event.target.value })} />
+      </label>
+      {frontSaved && <button type="button" onClick={() => void readContractIdentity()} className="rounded border border-slate-600 px-3 py-2">Sugerir datos del frente</button>}
     </fieldset>
     <button type="submit" disabled={saving || locked || !method || !changed}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
@@ -380,7 +456,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
             <dt>{name}</dt><dd className="text-slate-400">PDF aún no disponible</dd>
           </div>)}
         </dl>
-        <p className="mt-2 text-xs text-slate-400">Envío por correo aún no habilitado.</p>
+        <DossierDownloads id={sale.id} token={token} />
       </section>
       <div className="flex flex-col gap-2">
         <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
@@ -571,7 +647,7 @@ function ManagementPresentationList({ token }: { token: string }) {
           <td className="p-3">{row.seller_name || '—'}</td>
           <td className="p-3">{row.supervisor_name || '—'}</td>
           <td className="p-3">{new Date(row.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</td>
-          <td className="p-3 text-slate-400">Administrativo y Caja pendientes de generación</td>
+          <td className="p-3"><DossierDownloads id={row.id} token={token} /></td>
         </tr>)}</tbody>
       </table>}
     </div>

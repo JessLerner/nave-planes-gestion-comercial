@@ -15,7 +15,7 @@ export class MissingPresentationFields extends Error {
   }
 }
 
-async function fillTemplate(template: PresentationTemplate, values: FieldValues) {
+export async function fillTemplate(template: PresentationTemplate, values: FieldValues) {
   const entries = Object.entries(template.fields);
   if (!entries.length) throw new Error('La plantilla no tiene campos aprobados.');
   const names = entries.map(([, field]) => field.name);

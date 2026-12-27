@@ -84,7 +84,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql','20261227193000_presentation_draft_details.sql','20261227193100_presentation_contract_front.sql','20261227193200_presentation_confirmation.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql','20261227193000_presentation_draft_details.sql','20261227193100_presentation_contract_front.sql','20261227193200_presentation_confirmation.sql','20261227224604_presentation_private_postgres.sql','20261227234515_presentation_return_to_draft.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -308,7 +308,7 @@ globalThis.fetch=(input,init)=>{
     await db.query("update public.sales_operations set cantada_source=jsonb_build_object('fields',jsonb_build_object('debit','Sí')) where id=$1",[own.id]);
     const link=await fetch(api,{method:'POST',headers:json,body:JSON.stringify({operationId:own.id})});
     assert.equal(link.status,200);
-    const fields={alternatePhone:'',contractPlan:'no_aplica',groupOrder:'',bonus:'sin_bonificaciones',paymentMethod:'efectivo'};
+    const fields={alternatePhone:'',contractPlan:'no_aplica',groupOrder:'',bonus:'sin_bonificaciones',paymentMethod:'efectivo',contractHolder:'Titular sintético',contractNumber:'SX-fixture',documentFields:{usedCar:'No',paymentHolderDiffers:'No'},cashPayments:{amounts:[null,100,null,null],reviewedTotal:100}};
     const save=await fetch(api,{method:'PATCH',headers:json,body:JSON.stringify({operationId:own.id,salesMethod:'hogar',revision:0,salesDetails:fields})});
     assert.equal(save.status,200);
     assert.equal((await details()).sales_method,'hogar');
@@ -325,7 +325,7 @@ globalThis.fetch=(input,init)=>{
     assert.deepEqual(await list(),[]);
     const submit=rev=>fetch(confirm,{method:'POST',headers:json,body:JSON.stringify({operationId:own.id,revision:rev})});
     assert.equal((await submit(revision)).status,422);
-    for(const kind of ['dni_front','dni_back','secured_delivery','payment_card','email_confirmation','debit_authorization']){
+    for(const kind of ['dni_front','dni_back','secured_delivery','payment_card','email_confirmation','debit_authorization','debit_holder_front','debit_holder_back','debit_payment_proof']){
       const result=await upload(target(document,kind),bytes);
       assert.equal(result.status,200,`adjunto ${kind}: ${await result.clone().text()}`);revision=(await result.json()).revision;
     }

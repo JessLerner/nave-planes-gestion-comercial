@@ -726,14 +726,45 @@ type ManagementRow = {
   seller_name: string | null;
   supervisor_name: string | null;
   confirmed_at: string;
+  sales_minute_revision: number;
 };
 
 function ManagementPresentationList({ token }: { token: string }) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
-  const params = new URLSearchParams({ view: 'management-confirmed', q: query, page: String(page) });
-  const { data, error } = useSaleRead<{ rows: ManagementRow[]; more: boolean }>(endpoint + '?' + params, token);
+  const [refresh, setRefresh] = useState(0);
+  const [returning, setReturning] = useState<ManagementRow | null>(null);
+  const [returnBusy, setReturnBusy] = useState(false);
+  const [returnError, setReturnError] = useState('');
+  const [returnNotice, setReturnNotice] = useState('');
+  const returnInFlight = useRef(false);
+  const params = new URLSearchParams({ view: 'management-confirmed', q: query, page: String(page), refresh: String(refresh) });
+  const { data, error } = useSaleRead<{ rows: ManagementRow[]; more: boolean; canReturn?: boolean }>(endpoint + '?' + params, token);
+
+  async function returnToDraft(row: ManagementRow) {
+    if (returnInFlight.current) return;
+    returnInFlight.current = true;
+    setReturnBusy(true);
+    setReturnError('');
+    try {
+      const response = await fetch(endpoint + '/return-to-draft', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: row.id, revision: row.sales_minute_revision }),
+      });
+      if (!response.ok) throw new Error((await response.json()).message || 'No se pudo volver a Cantadas.');
+      setReturning(null);
+      setReturnNotice('La operación volvió a Cantadas. Supervisión puede editar el borrador y volver a confirmarlo.');
+      setPage(0);
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setReturnError(error instanceof Error ? error.message : 'No se pudo volver a Cantadas.');
+    } finally {
+      returnInFlight.current = false;
+      setReturnBusy(false);
+    }
+  }
   return <section className="space-y-4 text-sm text-slate-100">
     <header className="rounded-xl border border-slate-700 bg-slate-900 p-4">
       <h2 className="flex items-center gap-2 text-xl font-semibold"><FileText size={22} /> Presentaciones confirmadas</h2>
@@ -749,6 +780,21 @@ function ManagementPresentationList({ token }: { token: string }) {
         <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white">Buscar</button>
       </form>
     </header>
+    {returnNotice && <p role="status" className="rounded-lg border border-emerald-700 bg-emerald-950 p-3">{returnNotice}</p>}
+    {returning && <section role="alertdialog" aria-labelledby="return-draft-title" aria-describedby="return-draft-description"
+      className="space-y-3 rounded-xl border border-amber-700 bg-slate-900 p-4">
+      <h3 id="return-draft-title" className="font-semibold">Quitar de Presentadas y volver a Cantadas</h3>
+      <p id="return-draft-description">La operación de {returning.client_name} volverá a Cantadas. Se conservarán los adjuntos y la confirmación anterior en el historial.</p>
+      {returnError && <p role="alert" className="text-rose-200">{returnError}</p>}
+      <div className="flex gap-2">
+        <button type="button" autoFocus disabled={returnBusy} onClick={() => setReturning(null)}
+          className="rounded border border-slate-600 px-3 py-2">Cancelar</button>
+        <button type="button" disabled={returnBusy} onClick={() => void returnToDraft(returning)}
+          className="rounded bg-amber-700 px-3 py-2 font-semibold disabled:opacity-50">
+          {returnBusy ? 'Guardando…' : 'Confirmar vuelta a Cantadas'}
+        </button>
+      </div>
+    </section>}
     <div className="overflow-x-auto rounded-xl border border-slate-700 bg-slate-900">
       {error && <p className="p-4 text-rose-200" role="alert">{error}</p>}
       {!error && !data && <p className="p-4" role="status">Consultando presentaciones…</p>}
@@ -765,7 +811,14 @@ function ManagementPresentationList({ token }: { token: string }) {
           <td className="p-3">{row.seller_name || '—'}</td>
           <td className="p-3">{row.supervisor_name || '—'}</td>
           <td className="p-3">{new Date(row.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</td>
-          <td className="p-3"><DossierDownloads id={row.id} token={token} /></td>
+          <td className="p-3">
+            <DossierDownloads id={row.id} token={token} />
+            {data?.canReturn && <button type="button" disabled={returnBusy || Boolean(returning)}
+              className="mt-2 rounded border border-amber-700 px-2 py-1 text-amber-200 disabled:opacity-50"
+              onClick={() => { setReturning(row); setReturnError(''); setReturnNotice(''); }}>
+              Quitar de Presentadas / Volver a Cantadas
+            </button>}
+          </td>
         </tr>)}</tbody>
       </table>}
     </div>

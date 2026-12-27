@@ -51,17 +51,17 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details,
   exists (select 1 from public.presentation_drafts draft where draft.operation_id=sale.id
     and draft.seller_staff_member_id=seller.staff_member_id and draft.contract_front_pdf is not null) as has_contract_front,
-  (select c.confirmed_at from public.presentation_confirmations c where c.operation_id=sale.id) as confirmed_at
+  (select c.confirmed_at from presentation_private.effective_confirmations c where c.operation_id=sale.id) as confirmed_at
   ${eligibleSales} and sale.id = $2`;
 
 const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at
-  ${eligibleSales.replace('  where sale.source_updated_at', '  join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
+  ${eligibleSales.replace('  where sale.source_updated_at', '  join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
   order by confirmation.confirmed_at desc, sale.id`;
 
 const managementConfirmedScope = `
   select sale.id, sale.client_name, sale.subscription_number, sale.brand, sale.model,
-    seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at
-  from public.presentation_confirmations event
+    seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at, draft.sales_minute_revision
+  from presentation_private.effective_confirmations event
   join public.presentation_drafts draft on draft.operation_id=event.operation_id
   join public.sales_operations sale on sale.id=event.operation_id
   join public.profiles actor on actor.id=$1
@@ -89,7 +89,7 @@ export const managementConfirmedSales = `
 const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
   ${eligibleSales} and exists (select 1 from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id)
-  and not exists (select 1 from public.presentation_confirmations c where c.operation_id=sale.id)
+  and not exists (select 1 from presentation_private.effective_confirmations c where c.operation_id=sale.id)
   order by sale.operation_date desc, sale.id`;
 
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -126,7 +126,7 @@ const updateMinute = `
     update public.presentation_drafts draft
     set sales_method = $3, sales_details = draft.sales_details || coalesce($5::jsonb, '{}'::jsonb), sales_minute_revision = draft.sales_minute_revision + 1
     from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
-      and not exists (select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
+      and not exists (select 1 from presentation_private.effective_confirmations c where c.operation_id=draft.operation_id)
     returning draft.sales_method, draft.sales_minute_revision, draft.sales_details
   )
   select saved.* from target left join saved on true
@@ -195,7 +195,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ success: false, message: 'Búsqueda inválida.' });
     }
     const result = await pool.query(managementConfirmedSales, [actor.id, search.trim(), Number(rawPage) * 50]);
-    return res.status(200).json({ success: true, data: { rows: result.rows.slice(0, 50), more: result.rows.length > 50 } });
+    return res.status(200).json({ success: true, data: { rows: result.rows.slice(0, 50), more: result.rows.length > 50, canReturn: role === 'admin' } });
   }
   if (role !== 'supervisor') return res.status(403).json({ success: false });
   const linking = req.method === 'POST';
@@ -305,7 +305,7 @@ export async function contractFront(request: Request): Promise<Response> {
     set contract_front_pdf=$3, sales_minute_revision=draft.sales_minute_revision+1
     from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
       and draft.sales_minute_revision=$4
-      and not exists (select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
+      and not exists (select 1 from presentation_private.effective_confirmations c where c.operation_id=draft.operation_id)
     returning draft.sales_minute_revision
   `, [actor.id, id, Buffer.from(front), revision]);
   return result.rowCount
@@ -383,7 +383,7 @@ export async function presentationDocument(request: Request): Promise<Response> 
     update public.presentation_drafts draft set sales_minute_revision=draft.sales_minute_revision+1
     from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
       and draft.sales_minute_revision=$3
-      and not exists(select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
+      and not exists(select 1 from presentation_private.effective_confirmations c where c.operation_id=draft.operation_id)
     returning draft.operation_id, draft.sales_minute_revision
   ), saved as (
     insert into public.presentation_draft_documents(operation_id,kind,content_type,content)
@@ -405,7 +405,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
   if (await getOperationalRole(actor.id) !== 'supervisor') return reply(403, { message: 'Sin permiso.' });
   const body = await request.json().catch(() => null) as { operationId?: unknown; revision?: unknown } | null;
   if (typeof body?.operationId !== 'string' || !operationIdPattern.test(body.operationId) ||
-      typeof body.revision !== 'number' || !Number.isInteger(body.revision) || body.revision < 0 || body.revision > 2147483647) {
+      typeof body.revision !== 'number' || !Number.isInteger(body.revision) || body.revision < 0 || body.revision > 2147483646) {
     return reply(400, { message: 'Venta o revisión inválida.' });
   }
 
@@ -420,7 +420,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
       for update of draft`, [actor.id, body.operationId]);
     if (!draft) return reply(404, { message: 'Borrador fuera de alcance.' });
     const { rows: [prior] } = await db.query(
-      'select confirmed_at, draft_revision from public.presentation_confirmations where operation_id=$1', [body.operationId]);
+      'select confirmed_at, draft_revision from presentation_private.effective_confirmations where operation_id=$1', [body.operationId]);
     if (prior) return prior.draft_revision === body.revision
       ? reply(200, { confirmedAt: prior.confirmed_at })
       : reply(409, { message: 'Esta presentación ya fue confirmada.' });
@@ -449,8 +449,12 @@ export async function confirmPresentation(request: Request): Promise<Response> {
       ...cashRequiredDocuments(cash.amounts, cash.mercadoPagoFunding, fields.paymentHolderDiffers === 'Sí')];
     const missing = required.filter(kind => !uploaded.has(kind));
     if (missing.length) return reply(422, { message: 'Falta documentación obligatoria.', missing });
-    const { rows: [event] } = await db.query(
-      'insert into public.presentation_confirmations(operation_id,confirmed_by,draft_revision) values($1,$2,$3) returning confirmed_at',
+    const { rows: [original] } = await db.query(
+      'select 1 from public.presentation_confirmations where operation_id=$1', [body.operationId]);
+    const { rows: [event] } = await db.query(original
+      ? `insert into presentation_private.confirmation_transitions(operation_id,actor_id,draft_revision,state)
+         values($1,$2,$3,'confirmed') returning occurred_at as confirmed_at`
+      : 'insert into public.presentation_confirmations(operation_id,confirmed_by,draft_revision) values($1,$2,$3) returning confirmed_at',
       [body.operationId, actor.id, body.revision]);
     await db.query('update public.presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1', [body.operationId]);
     await db.query('commit');
@@ -461,6 +465,59 @@ export async function confirmPresentation(request: Request): Promise<Response> {
   }
 }
 
+
+export async function returnPresentationToDraft(request: Request): Promise<Response> {
+  const reply = (status: number, body: object) =>
+    Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+  if (request.method !== 'POST') return reply(405, { message: 'Método inválido.' });
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reply(401, { message: 'Tu sesión venció.' });
+  if (await getOperationalRole(actor.id) !== 'admin') return reply(403, { message: 'Esta acción requiere Administración General.' });
+  const body = await request.json().catch(() => null) as { operationId?: unknown; revision?: unknown } | null;
+  if (typeof body?.operationId !== 'string' || !operationIdPattern.test(body.operationId) ||
+      typeof body.revision !== 'number' || !Number.isInteger(body.revision) || body.revision < 0 || body.revision > 2147483646) {
+    return reply(400, { message: 'Venta o revisión inválida.' });
+  }
+
+  const db = await pool.connect();
+  try {
+    await db.query('begin');
+    const { rows: [draft] } = await db.query(`
+      select draft.sales_minute_revision
+      from public.presentation_drafts draft
+      join public.presentation_confirmations original on original.operation_id=draft.operation_id
+      join public.profiles actor on actor.id=$1 and actor.role='admin'
+      where draft.operation_id=$2
+      for update of draft for share of actor
+    `, [actor.id, body.operationId]);
+    if (!draft) return reply(404, { message: 'Presentación fuera de alcance.' });
+    const { rows: [latest] } = await db.query(`
+      select state, draft_revision
+      from presentation_private.confirmation_transitions where operation_id=$1
+      order by draft_revision desc limit 1
+    `, [body.operationId]);
+    if (latest?.state === 'returned') {
+      return latest.draft_revision === body.revision
+        ? reply(200, { success: true })
+        : reply(409, { message: 'La operación ya volvió a Cantadas. Actualizá el listado.' });
+    }
+    if (draft.sales_minute_revision !== body.revision) return reply(409, { message: 'La operación cambió. Actualizá el listado.' });
+    const { rows: [emitted] } = await db.query(
+      'select 1 from presentation_private.issued_dossiers where operation_id=$1 limit 1', [body.operationId],
+    );
+    if (emitted) return reply(409, { message: 'Ya hay un PDF emitido. Esta presentación requiere una rectificación documental.' });
+    await db.query(`
+      insert into presentation_private.confirmation_transitions(operation_id,draft_revision,state,actor_id)
+      values($1,$2,'returned',$3)
+    `, [body.operationId, body.revision, actor.id]);
+    await db.query('update public.presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1', [body.operationId]);
+    await db.query('commit');
+    return reply(200, { success: true });
+  } finally {
+    await db.query('rollback').catch(() => undefined);
+    db.release();
+  }
+}
 
 export async function downloadPresentationPdf(
   request: Request,
@@ -495,7 +552,7 @@ export async function downloadPresentationPdf(
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
       join public.sellers seller on seller.id=sale.seller_id and seller.staff_member_id=draft.seller_staff_member_id
-      left join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id
+      left join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id
       left join public.profiles presenting_profile on presenting_profile.id=confirmation.confirmed_by
       left join public.staff_members presenter on presenter.id=presenting_profile.staff_member_id
       ${request.method === 'POST' ? 'for update of draft' : ''}

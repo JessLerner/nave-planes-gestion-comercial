@@ -521,3 +521,69 @@ export function PresentationSaleSelector({ initialId, onBack }: { initialId?: st
   const { session } = useAuth();
   return session ? <Selector key={session.user.id} token={session.access_token} initialId={initialId} onBack={onBack} /> : null;
 }
+
+
+type ManagementRow = {
+  id: string;
+  client_name: string;
+  subscription_number: string | null;
+  brand: string;
+  model: string | null;
+  seller_name: string | null;
+  supervisor_name: string | null;
+  confirmed_at: string;
+};
+
+function ManagementPresentationList({ token }: { token: string }) {
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const params = new URLSearchParams({ view: 'management-confirmed', q: query, page: String(page) });
+  const { data, error } = useSaleRead<{ rows: ManagementRow[]; more: boolean }>(endpoint + '?' + params, token);
+  return <section className="space-y-4 text-sm text-slate-100">
+    <header className="rounded-xl border border-slate-700 bg-slate-900 p-4">
+      <h2 className="flex items-center gap-2 text-xl font-semibold"><FileText size={22} /> Presentaciones confirmadas</h2>
+      <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        setPage(0);
+        setQuery(search.trim());
+      }}>
+        <label className="min-w-52 flex-1">Buscar por SX, cliente, vendedor, supervisor, marca o modelo
+          <input type="search" value={search} maxLength={100} onChange={event => setSearch(event.target.value)}
+            className="mt-1 block w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2" />
+        </label>
+        <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white">Buscar</button>
+      </form>
+    </header>
+    <div className="overflow-x-auto rounded-xl border border-slate-700 bg-slate-900">
+      {error && <p className="p-4 text-rose-200" role="alert">{error}</p>}
+      {!error && !data && <p className="p-4" role="status">Consultando presentaciones…</p>}
+      {data && !data.rows.length && <p className="p-4 text-slate-300">No hay presentaciones confirmadas para esta búsqueda.</p>}
+      {Boolean(data?.rows.length) && <table className="w-full text-left" aria-label="Presentaciones confirmadas">
+        <thead className="border-b border-slate-700 text-slate-300"><tr>
+          {['SX', 'Cliente', 'Marca y modelo', 'Vendedor', 'Confirmó (Supervisión)', 'Confirmada', 'Expedientes'].map(title =>
+            <th key={title} scope="col" className="p-3">{title}</th>)}
+        </tr></thead>
+        <tbody className="divide-y divide-slate-800">{data?.rows.map(row => <tr key={row.id}>
+          <td className="p-3">{row.subscription_number || '—'}</td>
+          <th scope="row" className="p-3 font-semibold">{row.client_name}</th>
+          <td className="p-3">{[row.brand, row.model].filter(Boolean).join(' · ')}</td>
+          <td className="p-3">{row.seller_name || '—'}</td>
+          <td className="p-3">{row.supervisor_name || '—'}</td>
+          <td className="p-3">{new Date(row.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</td>
+          <td className="p-3 text-slate-400">Administrativo y Caja pendientes de generación</td>
+        </tr>)}</tbody>
+      </table>}
+    </div>
+    {(page > 0 || data?.more) && <nav className="flex items-center justify-end gap-3" aria-label="Páginas de presentaciones">
+      <button type="button" disabled={page === 0 || !data} onClick={() => setPage(value => value - 1)} className="rounded border border-slate-600 px-3 py-1 disabled:opacity-50">Anterior</button>
+      <span>Página {page + 1}</span>
+      <button type="button" disabled={!data?.more} onClick={() => setPage(value => value + 1)} className="rounded border border-slate-600 px-3 py-1 disabled:opacity-50">Siguiente</button>
+    </nav>}
+  </section>;
+}
+
+export function PresentationManagementList() {
+  const { session } = useAuth();
+  return session ? <ManagementPresentationList key={session.user.id} token={session.access_token} /> : null;
+}

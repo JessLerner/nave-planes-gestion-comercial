@@ -2,7 +2,7 @@ import { scoringList } from './scoringList';
 import { isPendingScoringLink, scoringTeamSelection } from '../../services/scoring/teamSelection';
 import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
 import { SellerSourceReview } from './SellerSourceReview';
-import { PresentationSaleSelector } from './PresentationSaleSelector';
+import { PresentationManagementList, PresentationSaleSelector } from './PresentationSaleSelector';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -293,7 +293,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
       {view === 'cantadas' && (currentUser.role === 'admin' || currentUser.role === 'direccion') && <PresentationIngestionDiagnostic />}
 
       {view === 'presentations' ? (
-        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={selectedTeamId + (presentationId ?? '')} initialId={presentationId} onBack={onBackFromPresentation} /> : <p>El selector está disponible para Supervisión.</p>
+        currentUser.role === 'supervisor' ? <PresentationSaleSelector key={selectedTeamId + (presentationId ?? '')} initialId={presentationId} onBack={onBackFromPresentation} /> : ['admin', 'direccion', 'gerente'].includes(currentUser.role) ? <PresentationManagementList /> : <p>Tu rol no tiene acceso a Presentaciones.</p>
       ) : <>
       {view === 'cantadas' && currentUser.role === 'admin' && (
         <div className="space-y-3">

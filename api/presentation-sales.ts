@@ -57,6 +57,30 @@ const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmatio
   ${eligibleSales.replace('  where sale.source_updated_at', '  join public.presentation_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
   order by confirmation.confirmed_at desc, sale.id`;
 
+export const managementConfirmedSales = `
+  select sale.id, sale.client_name, sale.subscription_number, sale.brand, sale.model,
+    seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at
+  from public.presentation_confirmations event
+  join public.presentation_drafts draft on draft.operation_id=event.operation_id
+  join public.sales_operations sale on sale.id=event.operation_id
+  join public.profiles actor on actor.id=$1
+  left join public.staff_members seller_staff on seller_staff.id=draft.seller_staff_member_id
+  left join public.profiles confirming_profile on confirming_profile.id=event.confirmed_by
+  left join public.staff_members confirmer on confirmer.id=confirming_profile.staff_member_id
+  left join public.sellers seller on seller.id=sale.seller_id and seller.active
+    and seller.staff_member_id=draft.seller_staff_member_id
+  left join public.teams team on team.id=coalesce(sale.team_id, case when seller_staff.active and (
+    select count(*)=1 and coalesce(bool_and(sale.operation_date between p.start_date and p.end_date),false)
+    from public.monthly_config p
+    where (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
+  ) then seller.team_id end)
+  where (actor.role::text in ('admin','direccion') or
+    (actor.role::text='gerente' and team.is_sales_team and actor.staff_member_id=team.manager_staff_id))
+    and ($2='' or strpos(lower(concat_ws(' ',sale.subscription_number,sale.client_name,sale.brand,sale.model,
+      seller_staff.full_name,confirmer.full_name)),lower($2)) > 0)
+  order by event.confirmed_at desc, sale.id
+  limit 51 offset $3`;
+
 const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
   ${eligibleSales} and exists (select 1 from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id)
@@ -125,7 +149,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PATCH') return res.status(405).json({ success: false });
   const actor = await verifySupabaseAccessToken(req);
   if (!actor) return res.status(401).json({ success: false });
-  if (await getOperationalRole(actor.id) !== 'supervisor') return res.status(403).json({ success: false });
+  const role = await getOperationalRole(actor.id);
+  if (req.method === 'GET' && req.query?.view === 'management-confirmed') {
+    if (role !== 'admin' && role !== 'direccion' && role !== 'gerente') return res.status(403).json({ success: false });
+    const search = req.query?.q ?? '';
+    const rawPage = req.query?.page ?? '0';
+    if (typeof search !== 'string' || search.length > 100 || typeof rawPage !== 'string' || !/^\d{1,4}$/.test(rawPage)) {
+      return res.status(400).json({ success: false, message: 'Búsqueda inválida.' });
+    }
+    const result = await pool.query(managementConfirmedSales, [actor.id, search.trim(), Number(rawPage) * 50]);
+    return res.status(200).json({ success: true, data: { rows: result.rows.slice(0, 50), more: result.rows.length > 50 } });
+  }
+  if (role !== 'supervisor') return res.status(403).json({ success: false });
   const linking = req.method === 'POST';
   const saving = req.method === 'PATCH';
   const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)

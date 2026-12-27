@@ -33,30 +33,38 @@ export function LevelMetrics({ report, manager, team, seller }: {
   const goal = seller ? report.sellers.find(s => s.id === seller)?.individual_target
     : declared.length ? declared.reduce((sum, t) => sum + (t.target_override ?? 0), 0) : null;
   const days = calculateWorkingDays(report.period.start, report.period.end, report.today);
-  const sum = (key: 'approved' | 'rejected' | 'canceled' | 'replacements') =>
+  const sum = (key: 'approved' | 'rejected') =>
     operations?.reduce((n, row) => n + Number(row[key]), 0);
-  const canceled = sum('canceled');
-  const replacements = sum('replacements');
   const format = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
+  const completeRoster = report.period.open && report.sales_coverage_certified === true && roster.size > 0;
+  const zeroPlans = sellersWithZeroPlans(completeRoster, roster, sales);
+  const onePlan = roster.size && (completeRoster || total > 0)
+    ? [...roster].filter(id => bySeller.get(id) === 1).length : null;
+  const riskColor = (value: number | null) => {
+    if (!completeRoster || value == null) return undefined;
+    const severity = Math.min(1, value / roster.size * 2);
+    return { color: `color-mix(in srgb, #f87171 ${severity * 100}%, white)` };
+  };
   const cards = [
     [seller ? 'Objetivo individual' : 'Objetivos declarados por equipo', goal],
-    ['Cumplimiento', total && goal ? format.format(100 * total / goal) + '% · ' + total + ' de ' + goal : null],
-    ['Proyectado', total && days.elapsedWorkingDays ? Math.round(total * days.totalWorkingDays / days.elapsedWorkingDays) : null],
+    ['Cumplimiento', goal && (total > 0 || report.sales_coverage_certified) ? format.format(100 * total / goal) + '% · ' + total + ' de ' + goal : null],
+    ['Proyectado', report.period.open && total && days.elapsedWorkingDays ? Math.round(total * days.totalWorkingDays / days.elapsedWorkingDays) : null],
     ['Días hábiles transcurridos / totales', days.elapsedWorkingDays + ' / ' + days.totalWorkingDays],
-    ['Vendedores con 0 planes', sellersWithZeroPlans(report.sales_coverage_certified === true, roster, sales)],
-    ['Vendedores con 1 plan registrado', total && roster.size ? [...roster].filter(id => bySeller.get(id) === 1).length : null],
-    ['Equipos con menos de 10 planes registrados', !seller && total ? teams.filter(t => t.id !== 'exception' && (byTeam.get(t.id) ?? 0) < 10).length : null],
+    ['Vendedores con 0 planes', zeroPlans],
+    ['Vendedores con 1 plan registrado', onePlan],
+    ['Equipos con menos de 10 planes registrados', !seller && report.sales_coverage_certified === true ? teams.filter(t => t.id !== 'exception' && (byTeam.get(t.id) ?? 0) < 10).length : null],
     ['Operaciones con cobro total', null], ['Operaciones con seña', null], ['Operaciones con descuento', null],
     ['Scoring aprobado', sum('approved')], ['Operaciones en rechazo de scoring', sum('rejected')],
-    ['Operaciones anuladas', canceled], ['Anuladas con reemplazo SX en notas de scoring', replacements],
-    ['Anuladas sin reemplazo SX identificado', canceled == null || replacements == null ? null : canceled - replacements],
+    ['Anuladas según Scoring', null],
+    ['Anuladas con reemplazo SX', null],
+    ['Anuladas sin reemplazo SX identificado', null],
   ] as const;
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">
     <h3 className="text-lg font-semibold">Indicadores del nivel seleccionado</h3>
     <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
         <dt className="text-sm text-slate-300">{label}</dt>
-        <dd className="mt-2 text-xl font-semibold tabular-nums">{value ?? 'No disponible'}</dd>
+        <dd className="mt-2 text-xl font-semibold tabular-nums" style={label.startsWith('Vendedores con') && typeof value === 'number' ? riskColor(value) : undefined}>{value ?? 'No disponible'}</dd>
       </div>)}
     </dl>
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
@@ -67,6 +75,6 @@ export function LevelMetrics({ report, manager, team, seller }: {
         </li>)}
       </ul> : <p className="mt-2 text-sm text-slate-400">Sin registros para este alcance.</p>}
     </div>
-    <p className="text-xs text-slate-400">Cero planes requiere cobertura certificada. Cobro total, seña y descuento requieren los campos de Parte Diario. Los datos ingresados y sin gestión figuran en el corte de Fox.</p>
+    <p className="text-xs text-slate-400">Cero planes requiere cobertura certificada. Cobro total, seña y descuento requieren los campos de Parte Diario. Las anuladas requieren una fuente de Scoring validada para el período y alcance. Los datos ingresados y sin gestión figuran en el corte de Fox.</p>
   </section>;
 }

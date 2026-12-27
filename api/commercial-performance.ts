@@ -121,7 +121,7 @@ export const commercialPerformanceQuery = `
                  then seller.team_id
                  else o.team_id
                end as team_id,
-               o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status, o.scoring_notes,
+               o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
         left join public.sellers seller on seller.id = o.seller_id and seller.active
@@ -130,7 +130,7 @@ export const commercialPerformanceQuery = `
         where o.operation_date between $5::date and $6::date
           and (not $7::boolean or (staff.id is not null and visible.id is not null))
       ), scoped_operations as (
-        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status, a.scoring_notes
+        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status
         from attributed_sales a
         left join scoped_teams t on t.id = a.team_id
           and not exists (
@@ -183,10 +183,7 @@ export const commercialPerformanceQuery = `
              coalesce((select jsonb_agg(row_to_json(m)) from (
                select o.team_id, s.id as seller_id, o.brand,
                  count(*) filter (where o.status <> 'caido' and o.scoring_status = 'approved') as approved,
-                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected,
-                 count(*) filter (where o.status = 'caido') as canceled,
-                 count(*) filter (where o.status = 'caido'
-                   and coalesce(o.scoring_notes,'') ~* 'reemplaza[[:space:]]+por.*sx') as replacements
+                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected
                from scoped_operations o left join report_sellers s on s.id=o.seller_id and s.team_id=o.team_id
                group by o.team_id,s.id,o.brand
              ) m), '[]') as operations_metrics,

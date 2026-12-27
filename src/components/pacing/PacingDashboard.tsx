@@ -14,7 +14,7 @@ type Seller = { id: string; team_id: string; name: string; individual_target: nu
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
   sales_coverage_certified?: boolean;
-  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; canceled:number; replacements:number}[];
+  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number}[];
   overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
@@ -179,7 +179,6 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
               </select>
             </label>
           )}
-          {['admin','direccion'].includes(user?.role ?? '') && <button type="button" className={field} onClick={onOpenCalendar}>Configurar fechas del período</button>}
           <button type="button" className={field} onClick={() => setRefresh(value => value + 1)}>Actualizar</button>
         </div>
       </div>
@@ -191,8 +190,8 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
       </>}
-      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
       {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
+      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
       </>}
     </div>
   );
@@ -211,7 +210,9 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const elapsed = today < period.start ? 0 : days.elapsedWorkingDays;
   const count = (entries: Sale[]) => entries.reduce((total, sale) => total + sale.count, 0);
   const configuredTarget = (value: number | null | undefined) => configuredCommercialTarget(period.open, value);
-  const teamRows = teams.map(team => {
+  const orderedTeams = [...teams].sort((a, b) =>
+    (a.manager ?? '').localeCompare(b.manager ?? '', 'es') || a.name.localeCompare(b.name, 'es'));
+  const teamRows = orderedTeams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
     const target = sellerId ? null : configuredTarget(team.target_override);
     const suggested = !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
@@ -238,19 +239,17 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const brands = new Map<string, number>();
   for (const sale of sales) brands.set(sale.brand, (brands.get(sale.brand) ?? 0) + sale.count);
   const unassigned = count(sales.filter(sale => sale.seller_id === null));
-  const stats = [
-    ['Ventas de Operaciones', totalSales],
-    ['Objetivo', target ?? 'Sin meta disponible'],
-    ['Cumplimiento', pace?.achievement != null ? `${pace.achievement}%` : '—'],
-    ['Proyección al cierre', pace?.projectedSales ?? '—'],
-  ];
 
   return (
     <>
       <p className="text-sm text-slate-300">
         {formatDate(period.start)} al {formatDate(period.end)}
-        {period.target === null ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
+        {!report.periods.some(item => item.start === period.start && item.end === period.end) ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
       </p>
+      {teams.length > 0 && <AdministrativeOverview
+        report={{ ...report, overview: undefined, teams, sellers, sales }}
+        scoped={{ target }}
+        officialId={report.periods.find(item => item.start === period.start && item.end === period.end)?.id} />}
       <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-3">
         <p className={`${section} p-3`}>Parte Diario · Cobertura de Cantadas sin confirmar</p>
         <p className={`${section} p-3`}>Presentadas · Sin fuente de envíos fechados</p>
@@ -261,14 +260,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
         sellerId={sellerId} onOpenFox={onOpenFox} />
       {teams.length === 0 ? <p role="status">No hay equipos comerciales en tu alcance.</p> : (
         <>
-          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {stats.map(([label, value]) => (
-              <div key={label} className={`${section} p-4`}>
-                <dt className="text-sm text-slate-400">{label}</dt>
-                <dd className="mt-1 text-lg font-semibold text-white">{value}</dd>
-              </div>
-            ))}
-          </dl>
+
           {totalSales === 0 && <p className="text-sm text-slate-300">No hay operaciones registradas para este filtro. Los leads marcados como vendidos en Fox se muestran por separado y no se suman a Operaciones.</p>}
           {pace && <p className="text-sm text-slate-300">
             Ritmo actual: {pace.dailyPace} ventas por día hábil
@@ -323,7 +315,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
             <h3 id="commercial-sellers" className="p-4 font-semibold">{period.open ? "Vendedores activos" : "Vendedores con ventas atribuidas"}</h3>
             {period.open && sellers.length > 0 && (
               <p className="px-4 pb-3 text-sm text-slate-300">
-                {productivity[0]} sin ventas · {productivity[1]} con 1 venta · {productivity[2]} con 2 o más
+                {report.sales_coverage_certified === true ? productivity[0] + ' sin ventas · ' : ''} {productivity[1]} con 1 venta · {productivity[2]} con 2 o más
               </p>
             )}
             {sellers.length === 0 ? <p className="px-4 pb-4 text-sm text-slate-300">Sin vendedores visibles para este período y equipo.</p> : (

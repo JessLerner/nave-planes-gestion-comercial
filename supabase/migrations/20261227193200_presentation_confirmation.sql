@@ -4,13 +4,14 @@ create table public.presentation_draft_documents (
     'dni_front', 'dni_back', 'debit_authorization', 'secured_delivery', 'payment_card',
     'email_confirmation', 'payment_receipt'
   )),
-  storage_path text not null unique,
+  content_type text not null check (content_type in ('application/pdf', 'image/jpeg', 'image/png')),
+  content bytea not null check (octet_length(content) between 1 and 4194304),
   primary key (operation_id, kind)
 );
 
 alter table public.presentation_draft_documents enable row level security;
 revoke all on public.presentation_draft_documents from public, anon, authenticated, service_role;
-grant select on public.presentation_draft_documents to service_role;
+grant select, insert, update (content_type, content) on public.presentation_draft_documents to service_role;
 
 create table public.presentation_confirmations (
   operation_id uuid primary key references public.presentation_drafts(operation_id) on delete restrict,

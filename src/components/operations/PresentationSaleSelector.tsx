@@ -5,7 +5,7 @@ type Sale = { client_name?: string; id: string; external_id: string; operation_d
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string };
 const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '' };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
-type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
+type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -38,7 +38,7 @@ const draftErrors: Record<number, string> = {
   409: 'El Legajo del vínculo existente requiere revisión.',
 };
 
-function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: string; initial: Minute }) {
+function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail; token: string; initial: Minute; onConfirmed: () => void }) {
   const [saved, setSaved] = useState(initial);
   const [method, setMethod] = useState(initial.sales_method ?? '');
   const [details, setDetails] = useState({ ...emptyDetails, ...initial.sales_details });
@@ -49,18 +49,59 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => () => inFlight.current?.abort(), []);
 
-  async function handleFront(file?: File) {
+  const documentsUrl = endpoint + '/documents?id=' + encodeURIComponent(sale.id);
+  const [documentVersion, setDocumentVersion] = useState(0);
+  const documents = useSaleRead<{ kinds: string[] }>(documentsUrl + '&v=' + documentVersion, token);
+  const debit = sale.debit?.trim().normalize('NFD').replace(/\p{Mark}/gu, '').toLowerCase();
+  const slots = [
+    ['dni_front', 'DNI frente'], ['dni_back', 'DNI dorso'],
+    ...(debit === 'si' ? [['debit_authorization', 'Medio de pago adherido al débito']] : []),
+    ['secured_delivery', 'Entrega asegurada'], ['payment_card', 'Tarjeta con la que pagó'],
+    ['email_confirmation', 'Confirmación del mail'],
+    ...(details.paymentMethod === 'otro' ? [['payment_receipt', 'Comprobante de pago o transferencia']] : []),
+  ];
+
+  async function confirm() {
+    if (inFlight.current || locked || changed) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setSaving(true);
+    setFeedback('');
+    try {
+      const response = await fetch(endpoint + '/confirm', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: sale.id, revision: saved.sales_minute_revision }),
+        signal: controller.signal,
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if ([401, 403, 409].includes(response.status)) setLocked(true);
+        throw new Error(result.message || 'No se pudo confirmar la presentación.');
+      }
+      setLocked(true);
+      setFeedback('Presentación confirmada.');
+      onConfirmed();
+    } catch (error) {
+      if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'No se pudo confirmar la presentación.');
+    } finally {
+      inFlight.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
+
+  async function handleFront(file?: File, kind?: string) {
     if (inFlight.current || locked) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
     setFeedback('');
     try {
-      const url = endpoint + '/contract-front?id=' + encodeURIComponent(sale.id);
+      const url = kind ? documentsUrl + '&kind=' + encodeURIComponent(kind) : endpoint + '/contract-front?id=' + encodeURIComponent(sale.id);
       const response = await fetch(url, {
         method: file ? 'PUT' : 'GET',
         headers: file ? {
-          Authorization: 'Bearer ' + token, 'Content-Type': 'application/pdf',
+          Authorization: 'Bearer ' + token, 'Content-Type': kind ? file.type : 'application/pdf',
           'If-Match': '"' + saved.sales_minute_revision + '"',
         } : { Authorization: 'Bearer ' + token },
         body: file,
@@ -74,12 +115,13 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       if (file) {
         const { revision } = await response.json();
         setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
-        setFeedback('Primera página guardada.');
+        if (kind) setDocumentVersion(value => value + 1);
+        setFeedback(kind ? 'Adjunto guardado.' : 'Primera página guardada.');
       } else {
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'frente-contrato.pdf';
+        link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'documento.pdf';
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
@@ -199,11 +241,29 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
       <button type="button" disabled={saving || locked} onClick={() => void handleFront()}
         className="rounded border border-slate-600 px-3 py-2">Descargar primera página</button>
     </div>
+    <fieldset disabled={saving || locked} className="space-y-2 border-t border-slate-700 pt-3">
+      <legend>Documentación</legend>
+      {documents.error && <p role="status">{documents.error}</p>}
+      {slots.map(([kind, label]) => <div key={kind}>
+        <label className="block">{label}
+          <input className="block" type="file" accept="application/pdf,image/png,image/jpeg" onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (file) void handleFront(file, kind);
+          }} />
+        </label>
+        {documents.data?.kinds.includes(kind) && <button type="button" onClick={() => void handleFront(undefined, kind)}>
+          Descargar {label.toLowerCase()}
+        </button>}
+      </div>)}
+    </fieldset>
+    <button type="button" disabled={saving || locked || changed} onClick={() => void confirm()}
+      className="rounded bg-emerald-700 px-4 py-2 text-white disabled:opacity-60">Confirmar presentación</button>
     <p role="status">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
   </form>;
 }
 
-function DraftLink({ sale, token }: { sale: Detail; token: string }) {
+function DraftLink({ sale, token, onConfirmed }: { sale: Detail; token: string; onConfirmed: () => void }) {
   const [status, setStatus] = useState(sale.draft_status);
   const [cashSeller, setCashSeller] = useState(sale.cash_seller_name ?? null);
   const [minute, setMinute] = useState<Minute>({
@@ -261,11 +321,11 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
       {error}
     </div>
     {status === 'linked' && cashSeller && <p className="text-slate-300">Vendedor del Legajo vinculado: {cashSeller}</p>}
-    {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} />}
+    {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} onConfirmed={onConfirmed} />}
   </div>;
 }
 
-function SaleDetail({ id, token }: { id: string; token: string }) {
+function SaleDetail({ id, token, onConfirmed }: { id: string; token: string; onConfirmed: () => void }) {
   const { data, error } = useSaleRead<Detail>(endpoint + '?id=' + encodeURIComponent(id), token);
   if (!data) return <p role="status">{error || 'Cargando detalle…'}</p>;
   return <section aria-label="Detalle de la cantada" className="rounded border border-slate-700 p-4">
@@ -273,7 +333,7 @@ function SaleDetail({ id, token }: { id: string; token: string }) {
     <p>{data.operation_date.slice(0, 10)} · {data.brand}</p>
     {data.model && <p>Modelo: {data.model}</p>}
     {data.subscription_number && <p>Suscripción: {data.subscription_number}</p>}
-    <DraftLink sale={data} token={token} />
+    <DraftLink sale={data} token={token} onConfirmed={onConfirmed} />
   </section>;
 }
 
@@ -289,8 +349,9 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
 }
 
 function Selector({ token, initialId }: { token: string; initialId?: string }) {
-  const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts', token);
-  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string }>>(endpoint + '?view=confirmed', token);
+  const [refresh, setRefresh] = useState(0);
+  const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts&v=' + refresh, token);
+  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string }>>(endpoint + '?view=confirmed&v=' + refresh, token);
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
   return <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-5 text-sm">
@@ -312,7 +373,7 @@ function Selector({ token, initialId }: { token: string; initialId?: string }) {
         </li>)}
       </ul>}
     </details>
-    {id && <SaleDetail key={id} id={id} token={token} />}
+    {id && <SaleDetail key={id} id={id} token={token} onConfirmed={() => setRefresh(value => value + 1)} />}
   </section>;
 }
 

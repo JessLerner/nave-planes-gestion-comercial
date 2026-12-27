@@ -27,6 +27,7 @@ export const listSales = `select sale.id, sale.external_id, sale.operation_date,
   ${eligibleSales} order by sale.operation_date desc, sale.id`;
 export const detailSale = `select sale.id, sale.external_id, sale.operation_date, sale.brand,
   sale.client_name, sale.model, sale.subscription_number,
+  sale.cantada_source->'fields'->>'debit' as debit,
   case
     when not exists (
       select 1 from public.staff_members staff where staff.id = seller.staff_member_id and staff.active
@@ -239,6 +240,85 @@ export async function contractFront(request: Request): Promise<Response> {
 
 
 const requiredDocuments = ['dni_front', 'dni_back', 'secured_delivery', 'payment_card', 'email_confirmation'];
+const documentKinds = new Set([...requiredDocuments, 'debit_authorization', 'payment_receipt']);
+const documentExtensions: Record<string, string> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
+
+export async function presentationDocument(request: Request): Promise<Response> {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  const reply = (status: number, body: object) => Response.json(body, { status, headers });
+  if (!['GET', 'PUT'].includes(request.method)) return reply(405, { message: 'Método inválido.' });
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reply(401, { message: 'Tu sesión venció.' });
+  if (await getOperationalRole(actor.id) !== 'supervisor') return reply(403, { message: 'Sin permiso.' });
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  const kind = url.searchParams.get('kind');
+  if (!id || !operationIdPattern.test(id) || (kind !== null && !documentKinds.has(kind))) {
+    return reply(400, { message: 'Venta o tipo de documento inválido.' });
+  }
+  const { rows: [sale] } = await pool.query(detailSale, [actor.id, id]);
+  if (sale?.draft_status !== 'linked') return reply(404, { message: 'Borrador fuera de alcance.' });
+  if (request.method === 'GET') {
+    const result = await pool.query(`${draftCandidate}
+      select doc.kind, doc.content_type, case when $3::text is not null then doc.content end content
+      from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
+        and draft.seller_staff_member_id=candidate.staff_member_id
+      join public.presentation_draft_documents doc on doc.operation_id=draft.operation_id
+      where ($3::text is null or doc.kind=$3)`, [actor.id, id, kind]);
+    if (kind === null) return reply(200, { kinds: result.rows.map(row => row.kind) });
+    const file = result.rows[0];
+    if (!file) return reply(404, { message: 'No hay un adjunto guardado.' });
+    return new Response(new Uint8Array(file.content), { headers: {
+      ...headers, 'Content-Type': file.content_type, 'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'attachment; filename="' + kind + '.' + documentExtensions[file.content_type] + '"',
+    } });
+  }
+  const expected = request.headers.get('If-Match') ?? '';
+  if (!kind || !/^"\d{1,10}"$/.test(expected) || Number(expected.slice(1, -1)) > 2147483646) {
+    return reply(400, { message: 'Tipo de adjunto o revisión inválidos.' });
+  }
+  const revision = Number(expected.slice(1, -1));
+  if (revision !== sale.sales_minute_revision) return reply(409, { message: 'El borrador cambió. Volvé a abrirlo.' });
+  const mime = request.headers.get('Content-Type') ?? '';
+  if (!Object.hasOwn(documentExtensions, mime) || !request.body) return reply(415, { message: 'Usá PDF, JPG o PNG.' });
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > 4 * 1024 * 1024) {
+        await reader.cancel();
+        return reply(413, { message: 'El adjunto supera 4 MB.' });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const content = Buffer.concat(chunks);
+  const signatures: Record<string, string> = { 'application/pdf': '255044462d', 'image/jpeg': 'ffd8ff', 'image/png': '89504e470d0a1a0a' };
+  if (!content.subarray(0, 8).toString('hex').startsWith(signatures[mime])) {
+    return reply(415, { message: 'El contenido no coincide con el tipo de archivo.' });
+  }
+  const result = await pool.query(`${draftCandidate}, revised as (
+    update public.presentation_drafts draft set sales_minute_revision=draft.sales_minute_revision+1
+    from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
+      and draft.sales_minute_revision=$3
+      and not exists(select 1 from public.presentation_confirmations c where c.operation_id=draft.operation_id)
+    returning draft.operation_id, draft.sales_minute_revision
+  ), saved as (
+    insert into public.presentation_draft_documents(operation_id,kind,content_type,content)
+    select operation_id,$4,$5,$6 from revised
+    on conflict(operation_id,kind) do update set content_type=excluded.content_type,content=excluded.content
+    returning operation_id
+  ) select sales_minute_revision from revised join saved using(operation_id)`, [actor.id, id, revision, kind, mime, content]);
+  return result.rowCount ? reply(200, { revision: result.rows[0].sales_minute_revision })
+    : reply(409, { message: 'El borrador cambió o ya fue confirmado.' });
+}
+
 
 export async function confirmPresentation(request: Request): Promise<Response> {
   const headers = { 'Cache-Control': 'private, no-store' };

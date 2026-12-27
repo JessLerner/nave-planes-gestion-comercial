@@ -10,9 +10,12 @@ import {join,resolve,dirname} from 'node:path';
 import {build} from 'esbuild';
 import {Miniflare,Log,LogLevel,convertV4MiniflareOptions} from 'miniflare';
 import pg from 'pg';
+import { PDFDocument } from 'pdf-lib';
 
 const tag='rev17_'+randomUUID().replaceAll('-','');
 const isolated=process.argv.includes('--isolated-gateway');
+const documentFlow=process.argv.includes('--document-flow');
+if(documentFlow && !isolated) throw Error('Document flow requires disposable database');
 const postgres=isolated ? tag+'-pg' : 'supabase_db_naveplan_local_bootstrap';
 const network=isolated ? tag : 'supabase_network_naveplan_local_bootstrap';
 const secret=randomBytes(36).toString('hex');
@@ -81,7 +84,7 @@ try {
     ddl('20261031_033_price_lists_circulars.sql','commercial_documents')+
     'alter table public.teams add active boolean default true,add is_sales_team boolean default true;alter table public.profiles add staff_member_id uuid;');
   await db.query("create function public.current_app_role() returns public.app_role language sql stable as 'select role from public.profiles where id=auth.uid()'");
-  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql','20261227193000_presentation_draft_details.sql'])await db.query(read('supabase/migrations/'+file));
+  for(const file of ['20261025_005_staff_directory.sql','20261030_020_sales_operations_persistence.sql','20261114_045_app_control_sales_ingestion.sql','20261130170000_atomic_app_control_sales.sql','20261130170100_seller_source_alias_approvals.sql','20261210174500_presentation_drafts.sql','20261211100000_presentation_sales_minute.sql','20261212220000_sales_subscription_client.sql','20261227193000_presentation_draft_details.sql','20261227193100_presentation_contract_front.sql','20261227193200_presentation_confirmation.sql'])await db.query(read('supabase/migrations/'+file));
   await db.query('grant select, insert, update on public.source_sync_runs, public.sales_operations, public.source_sync_errors to service_role; grant select, update on public.sellers to service_role;');
   const roster = [];
   const aliases = ['Vendedor parte A','Vendedor parte B'];
@@ -220,7 +223,7 @@ globalThis.fetch=(input,init)=>{
   const requires=deps.map((mod,i)=>"import * as lib"+i+" from "+JSON.stringify(mod.includes(':')?mod:'node:'+mod)+";").join('\n')+
     'const libs={'+deps.map((mod,i)=>JSON.stringify(mod)+':lib'+i).join(',')+'};const require=name=>{if(!libs[name])throw Error("Optional module unavailable");return libs[name].default??libs[name];};';
   const view=await build({
-    stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import {PresentationSaleSelector} from './src/components/operations/PresentationSaleSelector';import {PresentationIngestionDiagnostic} from './src/components/operations/PresentationIngestionDiagnostic';createRoot(document.getElementById('root')).render(React.createElement(location.pathname==='/diagnostic' ? PresentationIngestionDiagnostic : PresentationSaleSelector));",resolveDir:process.cwd()},
+    stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import {PresentationSaleSelector} from './src/components/operations/PresentationSaleSelector';import {PresentationIngestionDiagnostic} from './src/components/operations/PresentationIngestionDiagnostic';createRoot(document.getElementById('root')).render(React.createElement(location.pathname==='/diagnostic' ? PresentationIngestionDiagnostic : PresentationSaleSelector,{initialId:new URLSearchParams(location.search).get('operation') ?? undefined}));",resolveDir:process.cwd()},
     bundle:true,write:false,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},
     plugins:[{name:'session-fixture',setup(b){
       b.onResolve({filter:/auth\/AuthProvider$/},()=>({path:'session',namespace:'fixture'}));
@@ -231,7 +234,7 @@ globalThis.fetch=(input,init)=>{
   });
   let diagnosticCalls=0;
   worker=new Miniflare(convertV4MiniflareOptions({modules:true,script:requires+workerBundle.outputFiles[0].text,host:'127.0.0.1',port:0,
-    compatibilityDate:'2026-10-31',compatibilityFlags:['nodejs_compat','nodejs_compat_populate_process_env'],
+    compatibilityDate:'2026-10-30',compatibilityFlags:['nodejs_compat','nodejs_compat_populate_process_env'],
     log:new Log(LogLevel.ERROR),hyperdrives:{HYPERDRIVE:uri(dbAddress)},
     serviceBindings:{ASSETS:req=>new URL(req.url).pathname==='/selector.js'
       ? new Response(view.outputFiles[0].text,{headers:{'Content-Type':'application/javascript'}})
@@ -252,7 +255,7 @@ globalThis.fetch=(input,init)=>{
       return fetch(auth+'/user',{headers:{Authorization:req.headers.get('authorization')}});
     }}));
   const api=new URL('/api/presentation-sales',await worker.ready);
-  if(gateway){
+  if(gateway && !documentFlow){
     const path=new URL('/api/presentation-ingestion-diagnostic',api);
     const check=(session,body)=>fetch(path,{method:'POST',headers:{
       ...(session ? {Authorization:'Bearer '+session.access_token} : {}),
@@ -293,6 +296,47 @@ globalThis.fetch=(input,init)=>{
   const list=async(session)=>{const r=await get(session);assert.equal(r.status,200);return (await r.json()).data;};
   const ownRows=await list(owner);
   const own=ownRows.find(r=>r.external_id.endsWith(ids.own));assert.ok(own);assert.equal(ownRows.length,2);
+  if(documentFlow){
+    await db.query(read('supabase/migrations/20261223204734_op_cantadas_source_projection.sql').split(';')[0]);
+    const document=new URL(api.pathname+'/documents',api);
+    const front=new URL(api.pathname+'/contract-front',api);
+    const confirm=new URL(api.pathname+'/confirm',api);
+    const authorization={Authorization:'Bearer '+owner.access_token};
+    const json={...authorization,'Content-Type':'application/json'};
+    const target=(url,kind)=>{const u=new URL(url);u.searchParams.set('id',own.id);if(kind)u.searchParams.set('kind',kind);return u;};
+    const details=async()=> (await (await fetch(target(api),{headers:authorization})).json()).data;
+    await db.query("update public.sales_operations set cantada_source=jsonb_build_object('fields',jsonb_build_object('debit','Sí')) where id=$1",[own.id]);
+    const link=await fetch(api,{method:'POST',headers:json,body:JSON.stringify({operationId:own.id})});
+    assert.equal(link.status,200);
+    const fields={alternatePhone:'',contractPlan:'no_aplica',groupOrder:'',bonus:'sin_bonificaciones',paymentMethod:'efectivo'};
+    const save=await fetch(api,{method:'PATCH',headers:json,body:JSON.stringify({operationId:own.id,salesMethod:'hogar',revision:0,salesDetails:fields})});
+    assert.equal(save.status,200);
+    assert.equal((await details()).sales_method,'hogar');
+    let revision=1;
+    const pdf=await PDFDocument.create();pdf.addPage([310,500]);pdf.addPage([600,800]);
+    const bytes=await pdf.save();
+    const upload=async(url,body)=>fetch(url,{method:'PUT',headers:{...authorization,'Content-Type':'application/pdf','If-Match':'"'+revision+'"'},body});
+    const first=await upload(target(front),bytes);assert.equal(first.status,200);revision=(await first.json()).revision;
+    const downloaded=await fetch(target(front),{headers:authorization});assert.equal(downloaded.status,200);
+    const stored=await PDFDocument.load(await downloaded.arrayBuffer());
+    assert.equal(stored.getPageCount(),1);assert.equal(stored.getPage(0).getWidth(),310);
+    const confirmedList=new URL(api);confirmedList.searchParams.set('view','confirmed');
+    const list=async()=> (await (await fetch(confirmedList,{headers:authorization})).json()).data;
+    assert.deepEqual(await list(),[]);
+    const submit=rev=>fetch(confirm,{method:'POST',headers:json,body:JSON.stringify({operationId:own.id,revision:rev})});
+    assert.equal((await submit(revision)).status,422);
+    for(const kind of ['dni_front','dni_back','secured_delivery','payment_card','email_confirmation','debit_authorization']){
+      const result=await upload(target(document,kind),bytes);
+      assert.equal(result.status,200,`adjunto ${kind}: ${await result.clone().text()}`);revision=(await result.json()).revision;
+    }
+    assert.equal((await fetch(target(document,'dni_front'),{headers:{Authorization:'Bearer '+other.access_token}})).status,404);
+    assert.equal((await submit(revision-1)).status,409);
+    await openSelector(api.origin,owner,own.id,true);
+    const replay=await submit(revision);assert.equal(replay.status,200);
+    const items=await list();assert.equal(items.length,1);assert.equal(items[0].id,own.id);assert.ok(items[0].client_name);
+    assert.equal((await db.query('select count(*) from public.presentation_confirmations')).rows[0].count,'1');
+    console.log('Document flow: SQL real, Worker, primera página, revisión, confirmación en Chrome y reintento OK.');
+  } else {
   const detail=async()=>{const r=await get(owner,own.id);assert.equal(r.status,200);return (await r.json()).data;};
   assert.equal((await detail()).subscription_number,null);
   assert.equal((await get(other,own.id)).status,404);
@@ -430,6 +474,7 @@ globalThis.fetch=(input,init)=>{
   ]);
   assert.equal((await list(owner))[0].id,own.id);
   console.log('OK: Edge HTTP → PostgREST → PostgreSQL → Worker HTTP, dos sesiones GoTrue, reintentos y detalle.');
+  }
 } finally {
   producer?.close();
   await worker?.dispose().catch(() => undefined);
@@ -442,7 +487,7 @@ globalThis.fetch=(input,init)=>{
 }
 
 
-async function openSelector(origin,session,id) {
+async function openSelector(origin,session,id,documentFlow=false) {
   const profile=join(temp,id?'browser':'browser-diagnostic');
   const chrome=spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     ['--headless','--disable-gpu','--no-first-run','--disable-background-networking','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],
@@ -495,6 +540,16 @@ async function openSelector(origin,session,id) {
       await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent.includes("+JSON.stringify(id)+")&&(b.click(),true))");
       await waitFor("document.querySelector('section[aria-label]')?.textContent.includes('SX-123')");
     };
+    if(documentFlow){
+      await command('Page.navigate',{url:origin+'/selector?operation='+encodeURIComponent(id)});
+      await waitFor("location.search.startsWith('?operation=') && !!document.querySelector('#root')");
+      await evaluate('window.name='+JSON.stringify(credentials)+";const script=document.createElement('script');script.src='/selector.js';document.body.appendChild(script);true");
+      await waitFor("document.getElementById('sales-minute-method')?.value==='hogar'");
+      await waitFor("Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Confirmar presentación'&&!b.disabled)");
+      await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Confirmar presentación').click()");
+      await waitFor("document.body.textContent.includes('Presentación confirmada.') && document.querySelector('details:last-of-type li') !== null");
+      return;
+    }
     const draftButton = "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Crear borrador')";
     await mount();
     await waitFor(draftButton + ' !== undefined');

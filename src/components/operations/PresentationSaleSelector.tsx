@@ -118,42 +118,58 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       const mime = file?.type && file.type !== 'application/octet-stream' ? file.type
         : extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png'
         : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : '';
-      const response = await fetch(url, {
-        method: file ? 'PUT' : 'GET',
-        headers: file ? {
+      const readTarget = () => fetch(url, {
+        headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
+      });
+      const fingerprint = async (response: Response) => {
+        if (response.status === 404) return 'missing';
+        if (!response.ok) return null;
+        const bytes = await response.arrayBuffer();
+        const hash = await crypto.subtle.digest('SHA-256', bytes);
+        return (response.headers.get('Content-Type') ?? '') + ':' + Array.from(new Uint8Array(hash)).join(',');
+      };
+      const upload = (revision: number) => fetch(url, {
+        method: 'PUT',
+        headers: {
           Authorization: 'Bearer ' + token, 'Content-Type': kind ? mime : 'application/pdf',
-          'If-Match': '"' + saved.sales_minute_revision + '"',
-        } : { Authorization: 'Bearer ' + token },
+          'If-Match': '"' + revision + '"',
+        },
         body: file,
         signal: controller.signal,
       });
-      if (!response.ok) {
-        if ([401, 403].includes(response.status)) setLocked(true);
-        const { message } = await response.json().catch(() => ({}));
-        if (file && response.status === 409) {
-          const current = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
-            headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
+      const original = file ? await fingerprint(await readTarget()) : null;
+      let response = file ? await upload(saved.sales_minute_revision) : await readTarget();
+      if (file && response.status === 409) {
+        const current = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
+        });
+        const { data }: { data?: Detail } = await current.json().catch(() => ({}));
+        if (current.ok && data?.id === sale.id && data.draft_status === 'linked' && typeof data.sales_minute_revision === 'number') {
+          setFrontSaved(Boolean(data.has_contract_front));
+          setDocumentVersion(value => value + 1);
+          if (data.confirmed_at) {
+            setConfirmed(true);
+            throw new Error('La presentación ya fue confirmada.');
+          }
+          const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
+            const field = key as keyof SalesDetails;
+            return (data.sales_details?.[field] ?? '') === (saved.sales_details?.[field] ?? '');
           });
-          const { data }: { data?: Detail } = await current.json().catch(() => ({}));
-          if (current.ok && data?.draft_status === 'linked' && typeof data.sales_minute_revision === 'number') {
-            setFrontSaved(Boolean(data.has_contract_front));
-            setDocumentVersion(value => value + 1);
-            if (data.confirmed_at) {
-              setConfirmed(true);
-              throw new Error('La presentación ya fue confirmada.');
-            }
-            const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
-              const field = key as keyof SalesDetails;
-              return (data.sales_details?.[field] ?? '') === (saved.sales_details?.[field] ?? '');
-            });
-            if (sameFields) {
-              setSaved(previous => ({ ...previous, sales_minute_revision: data.sales_minute_revision! }));
-              throw new Error('Actualicé la revisión del borrador. Volvé a seleccionar el archivo.');
-            }
+          if (!sameFields) {
             setLocked(true);
             throw new Error('La minuta cambió. Volvé a abrir el borrador antes de adjuntar.');
           }
+          const revision = data.sales_minute_revision;
+          setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
+          if (original === null || original !== await fingerprint(await readTarget())) {
+            throw new Error('Este adjunto cambió. Revisá el archivo guardado antes de decidir si lo reemplazás.');
+          }
+          response = await upload(revision);
         }
+      }
+      if (!response.ok) {
+        if ([401, 403].includes(response.status)) setLocked(true);
+        const { message } = await response.json().catch(() => ({}));
         throw new Error(message || 'No se pudo procesar el archivo.');
       }
       if (file) {

@@ -67,8 +67,9 @@ const linkDraft = `
       where existing.seller_staff_member_id = excluded.seller_staff_member_id
     returning operation_id, seller_staff_member_id, created_at, sales_method, sales_minute_revision
   )
-  select linked.*
+  select linked.*, nullif(trim(staff.full_name), '') as cash_seller_name
   from candidate left join linked on linked.operation_id = candidate.id
+  left join public.staff_members staff on staff.id = linked.seller_staff_member_id
 `;
 
 const updateMinute = `

@@ -3,7 +3,7 @@ import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { id: string; external_id: string; operation_date: string; brand: string };
 type Minute = { sales_method: string | null; sales_minute_revision: number };
-type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
+type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -107,6 +107,7 @@ function SalesMinuteDraft({ sale, token, initial }: { sale: Detail; token: strin
 
 function DraftLink({ sale, token }: { sale: Detail; token: string }) {
   const [status, setStatus] = useState(sale.draft_status);
+  const [cashSeller, setCashSeller] = useState(sale.cash_seller_name ?? null);
   const [minute, setMinute] = useState<Minute>({
     sales_method: sale.sales_method ?? null,
     sales_minute_revision: sale.sales_minute_revision ?? 0,
@@ -160,6 +161,7 @@ function DraftLink({ sale, token }: { sale: Detail; token: string }) {
       {status === 'unavailable' && !error && 'La cantada requiere un Legajo activo para crear el borrador.'}
       {error}
     </div>
+    {status === 'linked' && cashSeller && <p className="text-slate-300">Vendedor del Legajo vinculado: {cashSeller}</p>}
     {status === 'linked' && <SalesMinuteDraft sale={sale} token={token} initial={minute} />}
   </div>;
 }

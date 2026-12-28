@@ -265,13 +265,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             `insert into public.sales_operations
                 (external_id, operation_date, client_name, subscription_number, brand, model, plan_type, cuota_1_value,
                  total_collected, factory_account, used_car_flag, used_car_details, seller_id, team_id, lead_source,
-                 source_sync_run_id, source_updated_at, source_team_name)
-              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,now(),$17)
+                 source_sync_run_id, source_updated_at, source_team_name, cantada_source)
+              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,now(),$17,$18::jsonb)
               returning id`,
             [sale.sourceKey, sale.operationDate, sale.clientName, sale.subscriptionNumber, sale.brand, sale.model,
              sale.planType, sale.cuota1Value, sale.totalCollected, sale.factoryAccount, sale.usedCarFlag,
              sale.usedCarDetails ? JSON.stringify(sale.usedCarDetails) : null, option.seller_id, option.team_id,
-             sale.leadSource, run.rows[0].id, sale.teamName]);
+             sale.leadSource, run.rows[0].id, sale.teamName, sale.cantada ? JSON.stringify(sale.cantada) : null]);
           operationId = saved.rows[0].id;
           await db.query('insert into public.app_control_sale_receipts values ($1,$2,$3)', [run.rows[0].id, sale.sourceKey, operationId]);
         }

@@ -1,14 +1,16 @@
 import { ArrowLeft, Check, ClipboardList, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
+import { presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields };
 type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; mercadoPagoFunding?: 'card' | 'without_card' };
-const cashMethods = ['LAPOS presencial', 'Efectivo', 'Transferencia', 'Mercado Pago'];
+const cashMethods = presentationPaymentLabels;
+const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
-const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null };
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null, documentFields: {} };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -81,7 +83,7 @@ function DocumentFields({ fields, values, disabled, onChange }: {
   onChange: (key: keyof PresentationManualFields, value: string) => void;
 }) {
   return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
-    {Object.entries(fields).map(([key, label]) => {
+    {Object.entries(fields).filter(([key]) => key !== 'paidAmount' && (!key.startsWith('trade') || values?.usedCar === 'Sí') && !presentationPaymentCompanyFields.some(field => field === key)).map(([key, label]) => {
       const field = key as keyof PresentationManualFields;
       const choices = presentationFieldChoices[key];
       return <label key={key}>{label}
@@ -112,8 +114,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     const value = initial.sales_details?.cashPayments?.amounts[index];
     return value == null ? '' : (value / 100).toFixed(2);
   }));
-  const [reviewedTotal, setReviewedTotal] = useState(() =>
-    initial.sales_details?.cashPayments ? (initial.sales_details.cashPayments.reviewedTotal / 100).toFixed(2) : '');
+  const initialPaymentIndex = presentationPaymentMethods.findIndex(method => method === details.paymentMethod);
+  const inferredPayment = cashAmounts.filter(Boolean).length === 1 ? cashAmounts.findIndex(Boolean) : -1;
+  const selectedPayment = initialPaymentIndex >= 0 ? initialPaymentIndex : inferredPayment;
   const [cashProblem, setCashProblem] = useState('');
   const [cashDirty, setCashDirty] = useState(false);
   const [mercadoPagoFunding, setMercadoPagoFunding] = useState<NonNullable<CashPayments['mercadoPagoFunding']> | ''>(
@@ -122,25 +125,31 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
 
   function reviewCashPayments() {
     const amounts = cashAmounts.map(centsFromInput);
-    const total = centsFromInput(reviewedTotal);
-    const sum = amounts.reduce<number>((accumulator, value) => accumulator + (value ?? 0), 0);
-    if (!total || cashAmounts.some((value, index) => value.trim() && !amounts[index]) || sum !== total) {
-      setCashProblem('Los importes por medio deben coincidir con el total acreditado en los comprobantes.');
+    const total = amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
+    if (selectedPayment < 0 || !total || cashAmounts.some((value, index) => value.trim() && !amounts[index])) {
+      setCashProblem('Elegí el medio y completá el importe según el comprobante revisado.');
       return;
     }
-    setCashDirty(false);
-    setCashProblem('Desglose conciliado. Guardá el borrador para conservarlo.');
     if (amounts[3] && !mercadoPagoFunding) {
       setCashProblem('Indicá, según el comprobante revisado, si Mercado Pago se abonó con tarjeta.');
       return;
     }
-    setDetails(previous => ({ ...previous, cashPayments: {
+    setCashDirty(false);
+    setCashProblem('Importe acreditado. Guardá el borrador para conservarlo.');
+    setDetails(previous => ({ ...previous, paymentMethod: presentationPaymentMethods[selectedPayment], cashPayments: {
       amounts, reviewedTotal: total,
       ...(amounts[3] && mercadoPagoFunding ? { mercadoPagoFunding } : {}),
     } }));
   }
+  const revisionRef = useRef(initial.sales_minute_revision);
   const inFlight = useRef<AbortController | null>(null);
-  useEffect(() => () => inFlight.current?.abort(), []);
+  const contractRead = useRef<AbortController | null>(null);
+  const pendingUploads = useRef(Promise.resolve());
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; inFlight.current?.abort(); contractRead.current?.abort(); };
+  }, []);
 
   const documentsUrl = endpoint + '/documents?id=' + encodeURIComponent(sale.id);
   const [documentVersion, setDocumentVersion] = useState(0);
@@ -161,7 +170,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'cash_holder_front', label: 'DNI frente del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
     { kind: 'cash_holder_back', label: 'DNI dorso del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
     { kind: 'email_confirmation', label: 'Confirmación del mail', applicable: true },
-    { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'otro' ? true : details.paymentMethod === 'efectivo' ? false : null },
+    { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null },
   ];
   const stored = (kind: string) => kind === 'contract' ? frontSaved : Boolean(documents.data?.kinds?.includes(kind));
   const required = slots.filter(slot => slot.applicable === true);
@@ -182,7 +191,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       const response = await fetch(endpoint + '/confirm', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: sale.id, revision: saved.sales_minute_revision }),
+        body: JSON.stringify({ operationId: sale.id, revision: revisionRef.current }),
         signal: controller.signal,
       });
       const result = await response.json();
@@ -234,7 +243,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         signal: controller.signal,
       });
       const original = file ? await fingerprint(await readTarget()) : null;
-      let response = file ? await upload(saved.sales_minute_revision) : await readTarget();
+      let response = file ? await upload(revisionRef.current) : await readTarget();
       if (file && response.status === 409) {
         const current = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
@@ -249,13 +258,14 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           }
           const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
             const field = key as keyof SalesDetails;
-            return JSON.stringify(data.sales_details?.[field] ?? emptyDetails[field]) === JSON.stringify(saved.sales_details?.[field] ?? emptyDetails[field]);
+            return canonicalJson(data.sales_details?.[field] ?? emptyDetails[field]) === canonicalJson(saved.sales_details?.[field] ?? emptyDetails[field]);
           });
           if (!sameFields) {
             setLocked(true);
             throw new Error('La minuta cambió. Volvé a abrir el borrador antes de adjuntar.');
           }
           const revision = data.sales_minute_revision;
+          revisionRef.current = revision;
           setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
           if (original === null || original !== await fingerprint(await readTarget())) {
             throw new Error('Este adjunto cambió. Revisá el archivo guardado antes de decidir si lo reemplazás.');
@@ -270,9 +280,13 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       }
       if (file) {
         const { revision } = await response.json();
+        revisionRef.current = revision;
         setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
         if (kind) setDocumentVersion(value => value + 1);
-        else setFrontSaved(true);
+        else {
+          setFrontSaved(true);
+          void readContractIdentity(true);
+        }
         setFeedback(kind ? 'Adjunto guardado.' : 'Primera página guardada.');
       } else {
         const url = URL.createObjectURL(await response.blob());
@@ -293,11 +307,11 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
   }
 
-  async function readContractIdentity() {
-    if (inFlight.current || locked || confirmed || !frontSaved) return;
+  async function readContractIdentity(justSaved = false) {
+    if (locked || confirmed || (!justSaved && !frontSaved)) return;
+    contractRead.current?.abort();
     const controller = new AbortController();
-    inFlight.current = controller;
-    setSaving(true);
+    contractRead.current = controller;
     try {
       const response = await fetch(endpoint + '/contract-front?id=' + encodeURIComponent(sale.id), {
         headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
@@ -317,6 +331,13 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         const holder = unique(/(?:^|\n)\s*(?:APELLIDO Y NOMBRE DEL TITULAR|TITULAR DEL PLAN)\s*:\s*([^\n]{2,120})/gi);
         const number = unique(/(?:^|\n)\s*(?:N[°º.]?\s*DE SOLICITUD|N[°º.]?\s*DE CONTRATO)\s*:\s*([\w/-]{2,48})(?=\s*(?:\n|$))/gi);
         const suggestions = {
+          city: unique(/(?:^|\n)[ \t]*(?:CIUDAD|LOCALIDAD)[ \t]*:?[ \t]*([^\n]{2,80})/gi),
+          province: unique(/(?:^|\n)[ \t]*PROVINCIA[ \t]*:?[ \t]*([^\n]{2,70})/gi),
+          postalCode: unique(/(?:^|\n)[ \t]*(?:C[ÓO]DIGO POSTAL|C\.?P\.?)[ \t]*:?[ \t]*([A-Z]?\d{4}[A-Z]{0,3})(?=[ \t]*(?:\n|$))/gi),
+          savingsModel: unique(/(?:^|\n)[ \t]*(?:MODELO DE AHORRO|MODELO DEL VEH[IÍ]CULO)[ \t]*:[ \t]*([^\n]{2,90})/gi),
+          financing: unique(/(?:^|\n)[ \t]*FINANCIACI[ÓO]N[ \t]*:[ \t]*([^\n]{2,60})/gi),
+          branch: unique(/(?:^|\n)[ \t]*SUCURSAL(?: DE VENTA)?[ \t]*:[ \t]*([^\n]{2,75})/gi),
+          consumer: unique(/(?:^|\n)[ \t]*(?:TIPO DE CONSUMIDOR|CONDICI[ÓO]N IVA)[ \t]*:[ \t]*(Consumidor final|Responsable inscripto)(?=[ \t]*(?:\n|$))/gi).replace(/^consumidor final$/i, 'Consumidor final').replace(/^responsable inscripto$/i, 'Responsable inscripto'),
           birthDate: unique(/(?:^|\n)\s*FECHA DE NACIMIENTO\s*:\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})(?=\s*(?:\n|$))/gi),
           taxId: unique(/(?:^|\n)\s*(?:CUIL|CUIT)\s*:\s*(\d{2}-?\d{8}-?\d)(?=\s*(?:\n|$))/gi),
           address: unique(/(?:^|\n)\s*DOMICILIO(?: DEL TITULAR)?\s*:\s*([^\n]{3,140})/gi),
@@ -326,15 +347,14 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         if (!controller.signal.aborted) {
           const found = Object.fromEntries(Object.entries(suggestions).filter(([, value]) => value));
           setDetails(previous => ({ ...previous, contractHolder: previous.contractHolder || holder, contractNumber: previous.contractNumber || number,
-            documentFields: { ...found, ...previous.documentFields } }));
+            documentFields: { ...found, ...Object.fromEntries(Object.entries(previous.documentFields ?? {}).filter(([, value]) => value.trim())) } }));
           setFeedback(holder && number ? 'Revisá los datos sugeridos y guardá la minuta para confirmarlos.' : 'El frente no permite identificar ambos datos con certeza. Completalos manualmente.');
         }
       } finally { await task.destroy(); }
     } catch {
       if (!controller.signal.aborted) setFeedback('No se pudo extraer la identidad del frente. Completala manualmente.');
     } finally {
-      inFlight.current = null;
-      if (!controller.signal.aborted) setSaving(false);
+      if (contractRead.current === controller) contractRead.current = null;
     }
   }
 
@@ -350,7 +370,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       const response = await fetch(endpoint, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: saved.sales_minute_revision, salesDetails: details }),
+        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: revisionRef.current, salesDetails: details }),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -363,6 +383,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       }
       const { data }: { data: Minute } = await response.json();
       if (controller.signal.aborted) return;
+      revisionRef.current = data.sales_minute_revision;
       setSaved(data);
       setDetails({ ...emptyDetails, ...data.sales_details });
       setFeedback('Minuta guardada.');
@@ -407,7 +428,22 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           </dl>
           <fieldset disabled={saving || locked || confirmed} className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 font-semibold">Importes de comprobantes revisados</legend>
-            {cashMethods.map((name, index) => <label key={name}>{name}
+            <label>Medio de pago
+              <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+                value={selectedPayment < 0 ? '' : presentationPaymentMethods[selectedPayment]} onChange={event => {
+                  const index = presentationPaymentMethods.findIndex(value => value === event.target.value);
+                  setDetails(previous => ({ ...previous, paymentMethod: event.target.value }));
+                  setCashAmounts(previous => previous.map((value, row) => row === index ? value : ''));
+                  setMercadoPagoFunding('');
+                  setCashDirty(true);
+                  setCashProblem('');
+                }}>
+                <option value="">Seleccionar</option>
+                {cashMethods.map((name, index) => <option key={name} value={presentationPaymentMethods[index]}>{name}</option>)}
+              </select>
+            </label>
+            {selectedPayment >= 0 && <p>Empresa de pago: {presentationPaymentCompany(sale.brand, presentationPaymentMethods[selectedPayment]) ?? 'Pendiente'}</p>}
+            {cashMethods.map((name, index) => index === selectedPayment && <label key={name}>Importe acreditado · {name}
               <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={cashAmounts[index]} onChange={event => {
                   const value = event.target.value;
@@ -417,14 +453,6 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                   setCashProblem('');
                 }} />
             </label>)}
-            <label>Total acreditado en comprobantes
-              <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
-                value={reviewedTotal} onChange={event => {
-                  setReviewedTotal(event.target.value);
-                  setCashDirty(true);
-                  setCashProblem('');
-                }} />
-            </label>
             {Boolean(centsFromInput(cashAmounts[3])) && <label>Mercado Pago según el comprobante revisado
               <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={mercadoPagoFunding} onChange={event => {
@@ -443,7 +471,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           <DocumentFields fields={presentationCashFields} values={details.documentFields} disabled={saving || locked || confirmed}
             onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
           {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}
-          <p className="text-slate-300">La generación del PDF desde la plantilla original todavía no está disponible.</p>
+          <p className="text-slate-300">El importe acreditado se usa en Caja y en la Minuta.</p>
         </section>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
 
@@ -499,14 +527,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           <option value="sin_bonificaciones">Sin bonificaciones</option>
         </select>
       </label>
-      <label>Medio de pago
-        <select className="block rounded bg-slate-900 p-2" value={details.paymentMethod}
-          onChange={event => setDetails({ ...details, paymentMethod: event.target.value })}>
-          <option value="">Seleccionar</option>
-          <option value="efectivo">Efectivo</option>
-          <option value="otro">Otro medio de pago</option>
-        </select>
-      </label>
+      <p>Monto abonado: {details.cashPayments ? new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(details.cashPayments.reviewedTotal / 100) : 'Pendiente en Planilla de Caja'}</p>
       <label>Titular del contrato
         <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" maxLength={120} value={details.contractHolder}
           onChange={event => setDetails({ ...details, contractHolder: event.target.value })} />
@@ -550,7 +571,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                   onChange={event => {
                     const file = event.currentTarget.files?.[0];
                     event.currentTarget.value = '';
-                    if (file) void handleFront(file, isContract ? undefined : kind);
+                    if (file) pendingUploads.current = pendingUploads.current.then(async () => {
+                      if (mounted.current) await handleFront(file, isContract ? undefined : kind);
+                    });
                   }} />
               </label>}
             </li>;

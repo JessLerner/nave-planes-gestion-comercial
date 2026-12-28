@@ -1,4 +1,5 @@
 import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../src/types/presentation-document-fields';
+import { presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
@@ -15,20 +16,33 @@ export const eligibleSales = `
     and supervisor.team_id = team.id and supervisor.staff_member_id = team.supervisor_staff_id
   where sale.source_updated_at is not null
     and run.source_key = 'app_control_operaciones:id_ventas' and run.source_sheet = 'ID Ventas'
-    and run.imported_by = 'sync-app-control-sales' and run.run_status in ('completed', 'completed_with_errors')
+    and (run.imported_by = 'sync-app-control-sales' or (
+      run.imported_by = 'nave-parte-diario' and exists (
+        select 1 from public.parte_diario_submissions receipt
+        where receipt.operation_id = sale.id and receipt.confirmed_at is not null
+          and receipt.seller_id = seller.id and receipt.seller_staff_id = seller.staff_member_id
+          and sale.external_id = 'app_control_operaciones:id_ventas:' || receipt.sale_id::text
+      )
+    )) and run.run_status in ('completed', 'completed_with_errors')
     and substr(sale.external_id, 1, 34) = 'app_control_operaciones:id_ventas:'
     and length(trim(substr(sale.external_id, 35))) > 0
     and not exists (select 1 from public.source_sync_errors err
       join public.source_sync_runs failed_run on failed_run.id = err.run_id
       where err.source_key = sale.external_id and failed_run.source_key = run.source_key
-        and err.created_at >= sale.source_updated_at)
+        and err.created_at >= sale.source_updated_at
+        and (run.imported_by <> 'nave-parte-diario' or err.error_code <> 'unresolved_roster_reference'))
 `;
+
+const saleDebit = `coalesce(sale.cantada_source->'fields'->>'debit', (
+  select receipt.payload->>'debitoAutomatico' from public.parte_diario_submissions receipt
+  where receipt.operation_id=sale.id and receipt.confirmed_at is not null
+))`;
 
 export const listSales = `select sale.id, sale.external_id, sale.operation_date, sale.brand
   ${eligibleSales} order by sale.operation_date desc, sale.id`;
 export const detailSale = `select sale.id, sale.external_id, sale.operation_date, sale.brand,
   sale.client_name, sale.model, sale.subscription_number,
-  sale.cantada_source->'fields'->>'debit' as debit,
+  ${saleDebit} as debit,
   case
     when not exists (
       select 1 from public.staff_members staff where staff.id = seller.staff_member_id and staff.active
@@ -96,7 +110,7 @@ const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const draftCandidate = `
   with candidate as (
-    select sale.id, seller.staff_member_id, supervisor.id as actor_id, sale.cantada_source->'fields'->>'debit' as debit
+    select sale.id, seller.staff_member_id, supervisor.id as actor_id, ${saleDebit} as debit
     ${eligibleSales} and sale.id = $2 and exists (
       select 1 from public.staff_members staff
       where staff.id = seller.staff_member_id and staff.active for share
@@ -150,7 +164,7 @@ function parseSalesDetails(value: unknown) {
   const paymentMethod = String(input.paymentMethod);
   if (alternatePhone.length > 40 || groupOrder.length > 40 ||
       !['', 'subite', 'reencauce', 'volver_ahorro', 'no_aplica'].includes(contractPlan) ||
-      !['', 'efectivo', 'otro'].includes(paymentMethod) ||
+      !['', 'efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago'].includes(paymentMethod) ||
       !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
   const cashPayments = input.cashPayments === undefined ? undefined : parseCashPayments(input.cashPayments);
@@ -431,7 +445,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     const uploaded = new Set(documents.map(document => document.kind));
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     const payment = draft.sales_details?.paymentMethod;
-    if (!['si', 'no'].includes(debit) || !['efectivo', 'otro'].includes(payment)) {
+    if (!['si', 'no'].includes(debit) || !['efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago'].includes(payment)) {
       return reply(422, { message: 'Falta confirmar el medio de pago o la adhesión al débito.' });
     }
     const details = draft.sales_details;
@@ -441,6 +455,10 @@ export async function confirmPresentation(request: Request): Promise<Response> {
         !['Sí', 'No'].includes(fields?.usedCar) || !['Sí', 'No'].includes(fields?.paymentHolderDiffers) ||
         (cash.amounts[3] && !cash.mercadoPagoFunding)) {
       return reply(422, { message: 'Revisá titular y contrato, importes de Caja, titular del medio de pago y entrega de usado antes de confirmar.' });
+    }
+    const paymentIndex = ['lapos', 'efectivo', 'transferencia', 'mercado_pago'].indexOf(payment);
+    if (paymentIndex >= 0 && cash.amounts.some((amount, index) => Boolean(amount) !== (index === paymentIndex))) {
+      return reply(422, { message: 'El importe debe corresponder al medio de pago seleccionado.' });
     }
     const { cashRequiredDocuments } = await import('./presentation-pdf-download');
     const required = [...requiredDocuments,
@@ -547,7 +565,7 @@ export async function downloadPresentationPdf(
       with authorized as (${selection})
       select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
         staff.full_name as seller_name, nullif(trim(presenter.full_name),'') as presenter_name,
-        sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, confirmation.operation_id as confirmed_operation, sale.cantada_source->'fields'->>'debit' as debit
+        sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, confirmation.operation_id as confirmed_operation, ${saleDebit} as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
       join public.presentation_drafts draft on draft.operation_id=sale.id
       join public.staff_members staff on staff.id=draft.seller_staff_member_id
@@ -613,11 +631,13 @@ export async function downloadPresentationPdf(
         const template = await withPrivateRole(() => renderer.readCashTemplate(storage));
         if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
         const [year, month, day] = draft.sale_date.split('-');
+        const companies = Object.fromEntries(presentationPaymentCompanyFields.map((key, index) =>
+          [key, payments.amounts[index] ? presentationPaymentCompany(draft.brand, presentationPaymentMethods[index]) : null]));
         const result = await renderer.renderCash({
           amounts: payments.amounts, mercadoPagoFunding: payments.mercadoPagoFunding,
           differentPaymentHolder: manual.paymentHolderDiffers === 'Sí', contractFront: new Uint8Array(draft.contract_front_pdf), documents,
           values: {
-            ...manual, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name ? 'Vendedor: ' + draft.seller_name : null,
+            ...manual, ...companies, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name ? 'Vendedor: ' + draft.seller_name : null,
             subscription: draft.subscription_number, client: draft.client_name, brand: draft.brand,
           },
         }, template);
@@ -642,9 +662,11 @@ export async function downloadPresentationPdf(
     if (!config) return reject(503, 'La plantilla privada de Minuta de Ventas aún no está disponible.');
     const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
     const [year, month, day] = draft.sale_date.split('-');
-    const manual = draft.sales_details?.documentFields ?? {};
+    const manual = { ...draft.sales_details?.documentFields };
+    if (manual.usedCar === 'No') for (const field of Object.keys(manual)) if (field.startsWith('trade')) delete manual[field];
+    const paid = parseCashPayments(draft.sales_details?.cashPayments);
     const values = {
-      ...manual, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'),
+      ...manual, paidAmount: paid ? new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2 }).format(paid.reviewedTotal / 100) : null, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'),
       seller: draft.seller_name, brand: draft.brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
       contractHolder, contractNumber,
       alternatePhone: draft.sales_details?.alternatePhone ?? null,

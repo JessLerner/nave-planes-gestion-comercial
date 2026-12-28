@@ -7,7 +7,7 @@ type ReviewRow = {
   key: string; period: string; alias: string; teams: string[]; count: number;
   firstDate: string; lastDate: string; staffId: string | null; status: Status; reason: string | null;
 };
-type ReviewData = { roster: Staff[]; rows: ReviewRow[]; skipped: number };
+type ReviewData = { roster: Staff[]; historicalRoster?: Staff[]; rows: ReviewRow[]; skipped: number };
 type Choice = { key: string; staffId: string };
 type Filter = 'all' | Status;
 
@@ -82,7 +82,7 @@ export function SellerSourceReview() {
   }, [revision]);
 
   const roster = data?.roster ?? [];
-  const staffById = new Map(roster.map(staff => [staff.id, staff]));
+  const staffById = new Map([...roster, ...(data?.historicalRoster ?? [])].map(staff => [staff.id, staff]));
   const periods = [...new Set(data?.rows.map(row => row.period) ?? [])].sort().reverse();
   const monthRows = data?.rows.filter(row => row.period === period) ?? [];
   const assignment = (row: ReviewRow) => Object.hasOwn(staffChoices, row.key) ? staffChoices[row.key] : row.staffId ?? '';

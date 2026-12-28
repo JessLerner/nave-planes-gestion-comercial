@@ -143,10 +143,32 @@ export async function reviewTransaction(db: PoolClient, actor: string, records: 
       union all
       select source_name,valid_from::text,valid_until::text,null,classification
       from public.seller_source_review_decisions where source_key=$1 and classification='convencional'`,[source]);
-    const rows = buildReview(records,roster,hints.rows,links.rows);
+    const { rows: native } = await db.query<{ id: string; alias: string; team: string }>(`
+      select receipt.sale_id::text as id, receipt.payload->>'vendedor' as alias, receipt.payload->>'equipoVenta' as team
+      from public.parte_diario_submissions receipt
+      join public.sales_operations sale on sale.id=receipt.operation_id and sale.seller_id=receipt.seller_id
+        and sale.external_id='app_control_operaciones:id_ventas:' || receipt.sale_id::text
+      where receipt.confirmed_at is not null and receipt.sale_id=any($1::uuid[])
+    `, [records.map(record => record.id)]);
+    const nativeById = new Map(native.map(row => [row.id, row]));
+    const external = records.filter(record => {
+      const row = nativeById.get(record.id);
+      return !row || row.alias !== record.alias || row.team !== record.team;
+    });
+    const rows = buildReview(external,roster,hints.rows,links.rows);
     if (!input) {
+      const historicalIds = rows.filter(row => row.status === 'confirmed' && row.staffId && !roster.some(person => person.id === row.staffId)).map(row => row.staffId);
+      const { rows: historicalRoster } = await db.query<Person>(`
+        select staff.id, staff.full_name as name, coalesce(nullif(trim(staff.legajo::text),''),'Sin número') as legajo,
+          coalesce(team.name,'') as team
+        from public.staff_members staff
+        left join public.sellers seller on seller.staff_member_id=staff.id
+        left join public.teams team on team.id=seller.team_id
+        where staff.id=any($1::uuid[])
+          and not exists(select 1 from public.sellers other where other.staff_member_id=staff.id and other.id<>seller.id)
+      `, [historicalIds]);
       await db.query('commit');
-      return { roster,rows };
+      return { roster,historicalRoster,rows };
     }
     const decisions=decisionsFor(input,rows,roster);
     const batch=randomUUID();

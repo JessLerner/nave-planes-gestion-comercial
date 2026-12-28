@@ -29,7 +29,28 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const deviceId = authorizeDevice(req);
   if (!deviceId) return res.status(401).json({ success: false, message: 'La autorización de este conector no es válida.' });
   if (req.method === 'GET') {
-    const { attemptId, autoDay } = req.query ?? {};
+    const { attemptId, autoDay, legacyExtractedAt, periodStart, periodEnd } = req.query ?? {};
+    // A pending 0.2.7 import used the cut's exact metadata instead of an attempt ID.
+    // Resolve only a committed, matching full report and return its receipt.
+    if (legacyExtractedAt !== undefined) {
+      if (typeof legacyExtractedAt !== 'string' || legacyExtractedAt.length > 40 ||
+          !Number.isFinite(Date.parse(legacyExtractedAt)) ||
+          typeof periodStart !== 'string' || !dayPattern.test(periodStart) ||
+          typeof periodEnd !== 'string' || !dayPattern.test(periodEnd) ||
+          (autoDay !== undefined && (typeof autoDay !== 'string' || !dayPattern.test(autoDay)))) {
+        return res.status(400).json({ success: false, message: 'Datos del comprobante anterior inválidos.' });
+      }
+      const found = await pool.query(`
+        select id as "runId", stored_rows as stored, created_at as "importedAt"
+        from public.fox_import_runs
+        where status='completed' and stored_rows>0 and summary->>'via'='full_report'
+          and summary->>'extractedAt'=$1 and period_start::text=$2 and period_end::text=$3
+          and summary->>'autoDay' is not distinct from $4::text
+        limit 2
+      `, [new Date(legacyExtractedAt).toISOString(), periodStart, periodEnd, autoDay ?? null]);
+      const verified = found.rows.length === 1;
+      return res.status(200).json({ success: true, found: verified, ...(verified ? found.rows[0] : {}) });
+    }
     if (attemptId === undefined && autoDay === undefined) return res.status(200).json({ success: true });
     if (typeof attemptId !== 'string' || !attemptIdPattern.test(attemptId) ||
         typeof autoDay !== 'string' || !dayPattern.test(autoDay)) {

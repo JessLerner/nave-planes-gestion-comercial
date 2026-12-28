@@ -1,7 +1,7 @@
 const connectorEndpoint = 'https://gestioncomercial.naveplan.workers.dev/api/fox-connector';
 const connectorCredentialPattern = /^[a-z0-9_-]{3,48}\\.[A-Za-z0-9_-]{43}$/;
 
-async function foxConnectorRequest(credential, { receipt, report } = {}) {
+async function foxConnectorRequest(credential, { receipt, legacyReceipt, report } = {}) {
   if (!connectorCredentialPattern.test(credential ?? '')) {
     return {success:false,rejected:true,message:'Configurá la autorización del conector para la agenda.'};
   }
@@ -9,6 +9,12 @@ async function foxConnectorRequest(credential, { receipt, report } = {}) {
   if (receipt) {
     url.searchParams.set('attemptId', receipt.attemptId);
     url.searchParams.set('autoDay', receipt.scheduledDay);
+  }
+  if (legacyReceipt) {
+    url.searchParams.set('legacyExtractedAt', legacyReceipt.extractedAt);
+    url.searchParams.set('periodStart', legacyReceipt.periodStart);
+    url.searchParams.set('periodEnd', legacyReceipt.periodEnd);
+    if (legacyReceipt.mode === 'scheduled') url.searchParams.set('autoDay', legacyReceipt.scheduledDay);
   }
   const response = await fetch(url, {
     method: report ? 'POST' : 'GET',

@@ -178,11 +178,19 @@ async function resolvePendingImport() {
       return {success:true, message:'Se verificó la corrida automática.'};
     }
     if (pendingImport.confirmationProtocol !== 2) return legacyReview(state);
-    if (!hasNaveConnection() || !(await checkNaveSession())?.ready) return {success:false, message:'Iniciá sesión en NAVE.Plan para comprobar la importación pendiente.'};
-    const {confirmationProtocol, ...metadata} = pendingImport;
-    const result = await checkPersistedReport(metadata);
+    const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
+    let result = connectorCredential
+      ? await foxConnectorRequest(connectorCredential,{legacyReceipt:pendingImport}).catch(()=>null)
+      : null;
+    if (!result?.found) {
+      if (!hasNaveConnection() || !(await checkNaveSession())?.ready) {
+        return {success:false,message:'No hay un comprobante exacto del corte anterior. Se conserva el pendiente.'};
+      }
+      const {confirmationProtocol, ...metadata} = pendingImport;
+      result = await checkPersistedReport(metadata);
+    }
     if (!result?.found || !Number.isInteger(result.stored) || result.stored <= 0 || !Number.isFinite(Date.parse(result.importedAt))) return {success:false, message:'No se pudo verificar la importación. Consultá la corrida persistida antes de cualquier reintento.'};
-    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(automaticHistory, pendingImport, result.importedAt),lastSuccess:{at:result.importedAt,stored:result.stored,mode:pendingImport.mode,verifiedBy:'cut-metadata'},...(pendingImport.scheduledDay ? {lastScheduledSuccess:pendingImport.scheduledDay,pendingScheduledDay:pendingImport.scheduledDay === argentinaDay() ? null : argentinaDay()} : {})});
+    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(automaticHistory, pendingImport, result.importedAt),lastSuccess:{at:result.importedAt,stored:result.stored,mode:pendingImport.mode,verifiedBy:'cut-metadata',...(result.runId ? {runId:result.runId} : {})},...(pendingImport.scheduledDay ? {lastScheduledSuccess:pendingImport.scheduledDay,pendingScheduledDay:pendingImport.scheduledDay === argentinaDay() ? null : argentinaDay()} : {})});
     await chrome.storage.local.remove('pendingImport');
     return {success:true, message:'El último corte coincide con la extracción pendiente; no se enviará de nuevo.'};
   } finally { foxSyncRunning = false; }

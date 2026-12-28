@@ -183,9 +183,8 @@ async function showCredentialStatus() {
 }
 void showCredentialStatus();
 
-document.getElementById('save-connector-credential').addEventListener('click', async () => {
-  const credential = credentialInput.value.trim();
-  credentialInput.value = '';
+async function saveConnectorCredential(value) {
+  const credential = value.trim();
   if (!connectorCredentialPattern.test(credential)) {
     credentialStatus.textContent = 'La autorización no tiene el formato esperado.';
     return;
@@ -201,6 +200,26 @@ document.getElementById('save-connector-credential').addEventListener('click', a
     await showCredentialStatus();
   } catch {
     credentialStatus.textContent = 'No se pudo verificar la autorización con NAVE.Plan.';
+  }
+}
+document.getElementById('save-connector-credential').addEventListener('click', async () => {
+  const credential = credentialInput.value;
+  credentialInput.value = '';
+  await saveConnectorCredential(credential);
+});
+const credentialFile = document.getElementById('connector-credential-file');
+credentialFile.addEventListener('change', async () => {
+  const file = credentialFile.files?.[0];
+  credentialFile.value = '';
+  if (!file) return;
+  if (file.size > 128) {
+    credentialStatus.textContent = 'El archivo de autorización no es válido.';
+    return;
+  }
+  try {
+    await saveConnectorCredential(await file.text());
+  } catch {
+    credentialStatus.textContent = 'No se pudo leer el archivo de autorización.';
   }
 });
 removeCredential.addEventListener('click', async () => {

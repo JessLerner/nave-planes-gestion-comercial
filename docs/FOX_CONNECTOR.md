@@ -17,7 +17,8 @@ para abrir el reporte. Si Fox está pidiendo iniciar sesión, espera el ingreso.
    por instalación. El token debe corresponder a 32 bytes aleatorios
    codificados como Base64 URL sin relleno. No guardar el token en Git.
 2. Copiar de forma segura `id.token` en Autorización del conector, desde el
-   popup de cada Chrome autorizado. La credencial queda restringida a los
+   popup de cada Chrome autorizado, o seleccionar un archivo de texto local
+   con ese único valor y eliminarlo después de autorizar. La credencial queda restringida a los
    contextos de confianza de esa instalación y no viaja por Chrome Sync.
    El endpoint no otorga acceso a métricas, Legajos, Supabase ni otras APIs.
 3. Mantener el ID y carpeta de instalación. Recargar la extensión después

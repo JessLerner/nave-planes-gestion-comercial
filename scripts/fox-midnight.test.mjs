@@ -36,7 +36,9 @@ for (const found of [true,false]) test('reinicio ART tras confirmación, corte a
   const boot=()=>runInNewContext(code+';({recover,runScheduled})',{
     importScripts(){},chrome,Date:Clock,URL,setTimeout,clearTimeout,
     hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true,autoDaySupported:true}),
-    sendNaveReport:async report=>{
+    crypto:{randomUUID:()=> '0baf2307-2318-4e94-8a86-b921e3ebd5c1'},
+    foxConnectorRequest:async (_credential,{report}={})=>{
+      if (!report) return {success:true};
       sends.push(report.periodStart);
       return {success:true,stored:1,runId:'run-'+sends.length};
     },

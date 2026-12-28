@@ -23,6 +23,7 @@ type Environment = {
   PRICE_SHEETS_SPREADSHEET_ID?: string;
   PRICE_SHEETS_BRIDGE_MODE?: string;
   SUPABASE_URL?: string;
+  FOX_CONNECTOR_DEVICES?: string;
   SUPABASE_ANON_KEY?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
@@ -44,6 +45,7 @@ type Environment = {
 };
 
 const handlers: Record<string, () => Promise<{ default: unknown }>> = {
+  '/api/fox-connector': () => import('../api/fox-connector'),
   '/api/fox-leads-import': () => import('../api/fox-leads-import'),
   '/api/fox-leads-metrics': () => import('../api/fox-leads-metrics'),
   '/api/fox-monthly-history': () => import('../api/fox-monthly-history'),
@@ -107,6 +109,7 @@ function configureLegacyEnvironment(environment: Environment) {
   }
   if (environment.SUPABASE_SERVICE_ROLE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = environment.SUPABASE_SERVICE_ROLE_KEY;
   if (environment.PUBLIC_APP_URL) process.env.PUBLIC_APP_URL = environment.PUBLIC_APP_URL;
+  process.env.FOX_CONNECTOR_DEVICES = environment.FOX_CONNECTOR_DEVICES ?? '';
   process.env.SCORING_SHEETS_CONFIG = environment.SCORING_SHEETS_CONFIG ?? '';
   process.env.SCORING_GOOGLE_EMAIL = environment.SCORING_GOOGLE_EMAIL ?? '';
   process.env.SCORING_GOOGLE_KEY = environment.SCORING_GOOGLE_KEY ?? '';
@@ -218,7 +221,9 @@ export default {
       return Response.json({ success: false, message: 'La conexión operativa no está configurada.' }, { status: 503 });
     }
     try {
-      if (path !== '/api/session' && path !== '/api/public-config') {
+      // The Fox device route owns its scoped authentication. All other operational
+      // handlers still require their existing Supabase session and role.
+      if (path !== '/api/session' && path !== '/api/public-config' && path !== '/api/fox-connector') {
         const { verifySupabaseAccessToken, getOperationalRole } = await import('../api/session');
         const authRequest = { headers: { authorization: request.headers.get('authorization') || '' } };
         const scoringView = path === '/api/operational-data' &&

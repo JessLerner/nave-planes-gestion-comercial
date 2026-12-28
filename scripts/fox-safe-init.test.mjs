@@ -82,7 +82,7 @@ test('popup no presupone consentimiento y habilita la configuración sólo al gu
   const chrome={storage:{sync:{set:async value=>{shared=structuredClone(value);}},local:{get:async()=>({...p.state}),set:async values=>Object.assign(p.state,values)},
     onChanged:{addListener(){}}},alarms:{get:async()=>null},
     runtime:{sendMessage:msg=>p.message(msg.type.split(':')[1])}};
-  runInNewContext(read('period.js')+'\n'+read('popup.js'),{chrome,Date:Clock,
+  runInNewContext(read('period.js')+'\n'+read('direct-import.js')+'\n'+read('popup.js'),{chrome,Date:Clock,
     document:{getElementById:id=>elements[id]}});
   await settle();
   assert.equal(elements.auto.checked,false);

@@ -11,7 +11,7 @@ test('historial local en confirmación directa, recuperación y popup', async ()
   const day = '2026-12-05';
   const chrome = {
     storage:{local:{
-      get:async keys=>Object.fromEntries(keys.map(k=>[k,state[k]])),
+      get:async keys=>Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(k=>[k,state[k]])),
       set:async patch=>{ Object.assign(state,structuredClone(patch)); },
       remove:async key=>{delete state[key];},
     },onChanged:{addListener:fn=>{changed=fn;}}},
@@ -24,7 +24,8 @@ test('historial local en confirmación directa, recuperación y popup', async ()
   };
   const context={chrome,URL,setTimeout,clearTimeout,foxPeriod:()=>period,argentinaDay:()=>day,
     hasNaveConnection:()=>true,checkNaveSession:async()=>({ready:true,autoDaySupported:true}),
-    sendNaveReport:async()=>({success:true,stored:1,runId:'synthetic'}),
+    crypto:{randomUUID:()=> '0baf2307-2318-4e94-8a86-b921e3ebd5c1'},
+    foxConnectorRequest:async()=>({success:true,stored:1,runId:'synthetic'}),
     checkPersistedReport:async()=>({found:true,stored:1,importedAt:'2026-12-06T11:00:30Z'})};
   const api=runInNewContext(source('sync-core.js')+';({syncFoxNow,resolvePendingImport})',context);
   assert.equal((await api.syncFoxNow('scheduled',day)).success,true);
@@ -48,7 +49,7 @@ test('historial local en confirmación directa, recuperación y popup', async ()
   assert.deepEqual(state.automaticHistory,saved);
   const elements=Object.fromEntries([...source('popup.html').matchAll(/id="([^"]+)"/g)]
     .map(([,id])=>[id,{addEventListener(){}}]));
-  runInNewContext(source('popup.js'),{chrome,document:{getElementById:id=>elements[id]},
+  runInNewContext(source('direct-import.js') + '\n' + source('popup.js'),{chrome,document:{getElementById:id=>elements[id]},
     FOX_TIME_ZONE:'America/Argentina/Buenos_Aires',foxPeriod:()=>period});
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(elements['first-auto'].textContent,/v0\.2\.0/);

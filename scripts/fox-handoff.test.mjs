@@ -5,9 +5,9 @@ import {runInNewContext} from 'node:vm';
 
 const code=['period','sync-core','background'].map(n=>readFileSync('extension/fox-connector/'+n+'.js','utf8')).join('\n');
 test('ART: arranque tardío, pestañas faltantes y confirmación por otro dispositivo',async()=>{
-  const state={auto:true,time:'08:00',periodMode:'current-month',pendingScheduledDay:'2026-12-18'};
+  const state={auto:true,time:'00:39',periodMode:'current-month',pendingScheduledDay:'2026-12-18'};
   const opened=[],sent=[];
-  let now=Date.parse('2026-12-19T10:59:59Z'),loaded;
+  let now=Date.parse('2026-12-19T03:38:59Z'),loaded;
   class Clock extends Date {
     constructor(...args){super(...(args.length?args:[now]));}
     static now(){return now;}
@@ -21,13 +21,18 @@ test('ART: arranque tardío, pestañas faltantes y confirmación por otro dispos
       sendMessage:async()=>({ready:true,report:{base64:'Zm94'},extractedAt:new Clock().toISOString()})}};
   const api=runInNewContext(code+';({recover})',{chrome,URL,Date:Clock,importScripts(){},
     setTimeout:(fn,delay)=>delay===500?queueMicrotask(fn):setTimeout(fn,delay),clearTimeout,
-    hasNaveConnection:()=>opened.length>0,checkNaveSession:async()=>({ready:true,autoDaySupported:true}),
-    sendNaveReport:async body=>{sent.push(body);return {success:true,alreadyCovered:true,stored:2,runId:'original'};}});
+    crypto:{randomUUID:()=> '0baf2307-2318-4e94-8a86-b921e3ebd5c1'},
+    checkNaveSession:async()=>{throw Error('No debe depender de NAVE.Plan');},
+    foxConnectorRequest:async (_credential,{report}={})=>{
+      if (!report) return {success:true};
+      sent.push(report);
+      return {success:true,alreadyCovered:true,stored:2,runId:'original'};
+    }});
   await api.recover();
   assert.equal(opened.length,0);
   now+=600000;
   await api.recover();await api.recover();
-  assert.equal(opened.length,2);
+  assert.equal(opened.length,1);
   assert.ok(opened.every(t=>!t.active));
   assert.equal(sent.length,1);
   assert.equal(sent[0].autoDay,'2026-12-19');
@@ -47,7 +52,27 @@ test('agenda recibida: sólo preferencias, sin datos ni activación de un perío
   assert.equal(await apply(prefs),false);
   assert.equal(state.auto,false);
   delete state.periodMode;
-  assert.equal(await apply({...prefs,time:'07:59'}),false);
-  assert.equal(await apply(prefs),true);
-  assert.deepEqual(state,{time:'08:00',auto:true,periodMode:'current-month'});
+  assert.equal(await apply({...prefs,time:'24:00'}),false);
+  assert.equal(await apply({...prefs,time:'00:39'}),true);
+  assert.deepEqual(state,{time:'00:39',auto:true,periodMode:'current-month'});
+});
+
+test('se reutiliza Fox y se recarga el reporte existente sin crear pestañas', async () => {
+  const seen = [];
+  const event = {addListener(){}};
+  const chrome = {
+    runtime:{onStartup:event,onMessage:event,onInstalled:event}, alarms:{onAlarm:event},
+    storage:{local:{get:async()=>({reportTabId:2}),set:async()=>{}}},
+    tabs:{update:async (id,options)=>seen.push(['navigate',id,options.url]),create:async()=>assert.fail('Pestaña duplicada')},
+  };
+  const prepare = runInNewContext(code+
+    ';reloadFoxTab=async id=>seen.push(["reload",id]);prepareScheduledFoxTab',
+    {chrome,URL,seen,importScripts(){}});
+  const login = {id:4,url:'https://foxcrm.net/app/login.php'};
+  const dashboard = {id:2,url:'https://foxcrm.net/app/inicio.php'};
+  const report = {id:3,url:'https://foxcrm.net/app/reporte_cartera_leads.php',active:true};
+  assert.equal(await prepare([dashboard,report,login],'2026-12-19'),3);
+  assert.equal(await prepare([dashboard,login],'2026-12-19'),2);
+  assert.equal(await prepare([login],'2026-12-19'),null);
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)),[['reload',3],['navigate',2,report.url]]);
 });

@@ -35,7 +35,7 @@ async function findFoxReportTab() {
   return { tab: null, found: candidates.length > 0, missing };
 }
 
-chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuccess','pendingImport','pendingScheduledDay','automaticHistory']).then(settings => {
+chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuccess','pendingImport','pendingScheduledDay','automaticHistory','dailyFailure']).then(settings => {
   showAutomaticHistory(settings.automaticHistory);
   if (typeof settings.auto !== 'boolean' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(settings.time) || settings.periodMode !== 'current-month') {
     document.getElementById('preferences-note').hidden = false;
@@ -48,12 +48,15 @@ chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuc
   if (settings.lastSuccess?.at) status.textContent = `Última importación confirmada: ${localTime(settings.lastSuccess.at)} · ${settings.lastSuccess.stored} registros.`;
   if (settings.lastSuccess?.mode) status.textContent += settings.lastSuccess.mode === 'covered' ? ' Confirmada por otro intento.' : settings.lastSuccess.mode === 'scheduled' ? ' Automática.' : ' Manual.';
   if (settings.lastSuccess?.runId) status.textContent += ' Corrida ' + settings.lastSuccess.runId;
+  if (settings.pendingScheduledDay && settings.dailyFailure) {
+    status.textContent += ' Último fallo automático · ' + localTime(settings.dailyFailure.at) + ' ART · ' + settings.dailyFailure.message;
+  }
   if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
   else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {
   const period=selectedPeriod();
-  if (!['current-month','custom'].includes(periodMode.value) || !time.value || (auto.checked && time.value < '08:00') || !period.start || !period.end || period.start > period.end) {
+  if (!['current-month','custom'].includes(periodMode.value) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time.value) || !period.start || !period.end || period.start > period.end) {
     status.textContent = 'Indicá una hora y un período válido.';
     return;
   }
@@ -157,10 +160,50 @@ function showAutomaticHistory(history) {
     if (!record || !Number.isFinite(Date.parse(record.confirmedAt)) ||
         ![record.start,record.end].every(value => /^\d{4}-\d\d-\d\d$/.test(value))) continue;
     const version = /^\d+(\.\d+){1,3}$/.test(record.version) ? 'v' + record.version : 'versión desconocida';
-    target.textContent = label + ' · ' + localTime(record.confirmedAt) + ' ART · ' + version +
+    const extraction = Number.isFinite(Date.parse(record.extractedAt))
+      ? 'Extracción ' + localTime(record.extractedAt) + ' ART'
+      : 'Hora de extracción no registrada';
+    target.textContent = label + ' · ' + extraction +
+      ' · Confirmación ' + localTime(record.confirmedAt) + ' ART · ' + version +
       ' · Período ' + record.start + ' al ' + record.end;
   }
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.automaticHistory) showAutomaticHistory(changes.automaticHistory.newValue);
+});
+const credentialInput = document.getElementById('connector-credential');
+const credentialStatus = document.getElementById('connector-status');
+const removeCredential = document.getElementById('remove-connector-credential');
+
+async function showCredentialStatus() {
+  const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
+  const configured = connectorCredentialPattern.test(connectorCredential ?? '');
+  credentialStatus.textContent = configured ? 'Autorización guardada en este Chrome.' : 'Falta autorizar este Chrome para la agenda.';
+  removeCredential.hidden = !configured;
+}
+void showCredentialStatus();
+
+document.getElementById('save-connector-credential').addEventListener('click', async () => {
+  const credential = credentialInput.value.trim();
+  credentialInput.value = '';
+  if (!connectorCredentialPattern.test(credential)) {
+    credentialStatus.textContent = 'La autorización no tiene el formato esperado.';
+    return;
+  }
+  try {
+    await chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
+    const checked = await foxConnectorRequest(credential);
+    if (!checked?.success) {
+      credentialStatus.textContent = checked?.message || 'No se pudo autorizar este conector.';
+      return;
+    }
+    await chrome.storage.local.set({connectorCredential:credential});
+    await showCredentialStatus();
+  } catch {
+    credentialStatus.textContent = 'No se pudo verificar la autorización con NAVE.Plan.';
+  }
+});
+removeCredential.addEventListener('click', async () => {
+  await chrome.storage.local.remove('connectorCredential');
+  await showCredentialStatus();
 });

@@ -1,3 +1,38 @@
+# Fox Connector 0.2.8 · agenda con autorización propia
+
+El horario se interpreta en Argentina y admite 00:00–23:59. La agenda
+trabaja con el mes vigente y el servidor mantiene una sola confirmación
+automática por día argentino. Para ejecutarla, Chrome debe seguir abierto
+con una sesión vigente de Fox. La importación manual conserva su sesión
+de Administración de NAVE.Plan.
+
+La agenda reutiliza y recarga la pestaña del reporte Fox si ya existe.
+Si Fox está en su panel u otra pantalla de la aplicación, usa esa pestaña
+para abrir el reporte. Si Fox está pidiendo iniciar sesión, espera el ingreso.
+
+## Habilitación en un corte autorizado
+
+1. Configurar como secreto del Worker `FOX_CONNECTOR_DEVICES` un objeto JSON
+   con un ID por instalación y el SHA-256 hexadecimal de un token distinto
+   por instalación. El token debe corresponder a 32 bytes aleatorios
+   codificados como Base64 URL sin relleno. No guardar el token en Git.
+2. Copiar de forma segura `id.token` en Autorización del conector, desde el
+   popup de cada Chrome autorizado. La credencial queda restringida a los
+   contextos de confianza de esa instalación y no viaja por Chrome Sync.
+   El endpoint no otorga acceso a métricas, Legajos, Supabase ni otras APIs.
+3. Mantener el ID y carpeta de instalación. Recargar la extensión después
+   de actualizar los archivos autorizados y guardar la agenda. Validar una
+   corrida natural con NAVE.Plan cerrado. Verificar el recibo en NAVE.Plan
+   al volver a ingresar.
+
+Para revocar un dispositivo, quitar sólo su ID del secreto del Worker.
+Una respuesta incierta conserva el ID local del intento y consulta un
+recibo antes de permitir otro envío. Los pendientes 0.2.7 mantienen su
+procedimiento de conciliación. Antes de revertir a 0.2.7, resolver
+pendientes y pausar la agenda si el horario es anterior a las 08:00.
+La reversión de código se hace con el Worker previo y el ZIP 0.2.7 de
+la misma instalación. Esta actualización no tiene migraciones.
+
 # Relevo diario 0.2.4 · 19/12/2026
 
 Instalar el mismo paquete en cada Chrome de escritorio autorizado, con el ID

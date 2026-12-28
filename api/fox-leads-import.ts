@@ -87,12 +87,12 @@ function cleanLead(row: ImportedLead) {
 // Use the server clock after acquiring the shared lock, including after a wait at midnight.
 const art = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit',
-  day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  day: '2-digit',
 });
 function automaticWindow(day: string, extractedAt: string) {
   const inWindow = (instant: number) => {
     const parts = Object.fromEntries(art.formatToParts(instant).map(({type, value}) => [type, value]));
-    return [parts.year, parts.month, parts.day].join('-') === day && Number(parts.hour) >= 8;
+    return [parts.year, parts.month, parts.day].join('-') === day;
   };
   return inWindow(Date.now()) && inWindow(Date.parse(extractedAt));
 }
@@ -104,6 +104,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const userId = await verifySupabaseAccessToken(req);
   if (!userId) return res.status(401).json({ success: false, message: 'Sesión no válida o vencida.' });
 
+  return importFoxReport(req, res, { userId });
+}
+
+type FoxImporter = { userId: string } | { deviceId: string; attemptId: string };
+
+export async function importFoxReport(req: ApiRequest, res: ApiResponse, importer: FoxImporter) {
+  if (!rawConnectionString) return res.status(503).json({ success: false, message: 'La base operativa no está configurada.' });
+  const userId = 'userId' in importer ? importer.userId : null;
   const body = req.body as Record<string, unknown> | undefined;
   const snapshotDate = date(body?.snapshotDate);
   const periodStart = date(body?.periodStart);
@@ -124,6 +132,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   // No marker means manual or legacy. Never infer automatic coverage from a file or its time.
   const autoDay = body?.autoDay;
+  if (!userId && autoDay === undefined) return res.status(400).json({ success: false, message: 'El conector sólo admite importaciones programadas.' });
   if (autoDay !== undefined && (typeof autoDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(autoDay) ||
       officialMonth !== autoDay.slice(0, 7) + '-01' || snapshotDate !== periodEnd)) {
     return res.status(400).json({success:false,message:'La carga automática requiere el mes oficial vigente.'});
@@ -141,8 +150,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const db = await pool.connect();
   try {
-    const profile = await db.query(`select role from public.profiles where id = $1 limit 1`, [userId]);
-    if ((profile.rows[0]?.role !== 'admin' && profile.rows[0]?.role !== 'direccion')) return res.status(403).json({ success: false, message: 'Sólo Administración puede importar reportes de Fox.' });
+    if (userId) {
+      const profile = await db.query(`select role from public.profiles where id = $1 limit 1`, [userId]);
+      if (profile.rows[0]?.role !== 'admin' && profile.rows[0]?.role !== 'direccion') {
+        return res.status(403).json({ success: false, message: 'Sólo Administración puede importar reportes de Fox.' });
+      }
+    }
 
     await db.query('begin');
     // All full-report publications serialize, including replacements of the
@@ -151,7 +164,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (typeof autoDay === 'string') {
       if (!automaticWindow(autoDay, extractedAt)) {
         await db.query('rollback');
-        return res.status(409).json({success:false,message:'La carga automática exige el día actual desde las 08:00 ART.'});
+        return res.status(409).json({success:false,message:'La carga automática exige el día actual en Argentina.'});
       }
       // A later manual import can replace the monthly pointer, but not this confirmation.
       const covered = await db.query(`
@@ -261,7 +274,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
-    const summary = { via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
+    const summary = {
+      ...('deviceId' in importer ? { connectorDevice: importer.deviceId, connectorAttempt: importer.attemptId } : {}),
+      via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     if (officialMonth) {
       await db.query(`
@@ -289,7 +304,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return res.status(409).json({success:false,message:'Cambió el día operativo durante la carga automática.'});
     }
     await db.query('commit');
-    return res.status(200).json({ success: true, runId, ...summary });
+    return res.status(200).json(userId ? { success: true, runId, ...summary } : { success: true, runId, stored: summary.stored });
   } catch (error) {
     await db.query('rollback');
     console.error('Fox lead import failed');

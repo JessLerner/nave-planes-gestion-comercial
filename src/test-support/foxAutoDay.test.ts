@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { Pool } from 'pg';
 
 test('Fox: dos máquinas comparten cobertura ART, sin convertir cargas manuales', t => runScenario(t, 'coverage'));
-test('Fox: extracción 07:59 vs 08:00 ART con recepción posterior', t => runScenario(t, 'opening'));
+test('Fox: automática a las 00:39 ART', t => runScenario(t, 'opening'));
 
 async function runScenario(t: TestContext, scenario: 'coverage' | 'opening') {
   const original = process.env;
@@ -75,16 +75,15 @@ async function runScenario(t: TestContext, scenario: 'coverage' | 'opening') {
   };
   const auto = {autoDay:'2026-12-19'};
   if (scenario === 'opening') {
-    now = Date.parse('2026-12-19T08:15:00-03:00');
-    const early = {extractedAt:'2026-12-19T07:59:59-03:00'};
-    assert.equal((await call({...auto,...early})).code,409);
-    assert.equal(deletes,0);
-    assert.equal((await call(early)).code,200);
-    assert.equal((await call({...auto,extractedAt:'2026-12-19T11:00:00Z'})).code,200);
-    assert.deepEqual(runs.map(r => r.autoDay),[undefined,auto.autoDay]);
+    now = Date.parse('2026-12-19T00:40:00-03:00');
+    const early = {extractedAt:'2026-12-19T00:39:00-03:00'};
+    assert.equal((await call({...auto,...early})).code,200);
+    assert.equal(deletes,1);
+    assert.equal((await call({...auto,...early})).payload.alreadyCovered,true);
+    assert.deepEqual(runs.map(r => r.autoDay),[auto.autoDay]);
     return;
   }
-  assert.equal((await call(auto)).code,409);
+  assert.equal((await call({...auto,autoDay:'2026-12-18'})).code,409);
   now += 1000;
   assert.equal((await call({...auto,extractedAt:'2026-12-19T02:59:59Z'})).code,409);
   assert.equal((await call({...auto,reportMode:'custom'})).code,400);

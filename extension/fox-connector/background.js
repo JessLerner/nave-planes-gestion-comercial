@@ -1,4 +1,4 @@
-importScripts('period.js', 'secure-channel.js', 'sync-core.js');
+importScripts('period.js', 'secure-channel.js', 'direct-import.js', 'sync-core.js');
 
 const alarmName = 'navefox-daily';
 const dayKey = date => argentinaDay(date);
@@ -13,7 +13,7 @@ function automaticEnabled(settings) {
 function dueToday(now,time) {
   const p=argentinaParts(now);
   const [h,m]=time.split(':').map(Number);
-  return p.hour>=8 && p.hour*60+p.minute>=h*60+m;
+  return p.hour*60+p.minute>=h*60+m;
 }
 async function schedule() {
   const settings = await chrome.storage.local.get([...preferenceKeys,'pendingScheduledDay','lastScheduledSuccess']);
@@ -23,8 +23,8 @@ async function schedule() {
   }
   const {time,pendingScheduledDay,lastScheduledSuccess} = settings;
   const now = new Date();
-  const retry = pendingScheduledDay && lastScheduledSuccess !== dayKey(now) && dueToday(now,time);
-  const next = retry ? Date.now() + 15 * 60 * 1000 : nextArgentinaTime(now,time < '08:00' ? '08:00' : time);
+  const overdue = lastScheduledSuccess !== dayKey(now) && dueToday(now,time);
+  const next = overdue ? now.getTime() + (pendingScheduledDay === dayKey(now) ? 15 : 1) * 60 * 1000 : nextArgentinaTime(now,time);
   await chrome.storage.local.set({nextScheduledAt:next});
   await chrome.alarms.create(alarmName,{when:next,periodInMinutes:15});
 }
@@ -35,7 +35,13 @@ async function runScheduled() {
   if (!automaticEnabled(settings) || lastScheduledSuccess === today) return;
 
   await chrome.storage.local.set({pendingScheduledDay:today});
-  const result = pendingImport ? await resolvePendingImport() : await syncFoxNow('scheduled',today);
+  let result;
+  try {
+    result = pendingImport ? await resolvePendingImport() : await syncFoxNow('scheduled',today);
+  } catch {
+    result = {success:false,message:'Se interrumpió la sincronización. Revisá Fox y la autorización del conector.'};
+  }
+  await chrome.storage.local.set({dailyFailure:result.success ? null : {at:Date.now(),message:result.message || 'Sin confirmación'}});
   if (!result.success) {
     const notice = `${today}:${result.message}`;
     if (lastNotice !== notice) {
@@ -66,7 +72,7 @@ async function recoverOnce() {
 }
 // Only schedule settings travel through Chrome Sync. Never send sessions, reports or receipts.
 async function useSharedAgenda(value) {
-  if (!confirmedPreferences(value ?? {}) || value.time < '08:00') return false;
+  if (!confirmedPreferences(value ?? {})) return false;
   const local = await chrome.storage.local.get(preferenceKeys);
   if (local.periodMode === 'custom') return false;
   await chrome.storage.local.set({time:value.time,auto:value.auto,periodMode:'current-month'});
@@ -78,6 +84,7 @@ chrome.storage.onChanged?.addListener((changes,area) => {
   }
 });
 async function initializeSchedule() {
+  await chrome.storage.local.setAccessLevel?.({accessLevel:'TRUSTED_CONTEXTS'});
   if (chrome.storage.sync) {
     const shared = await chrome.storage.sync.get('foxDailyV1').catch(()=>({}));
     await useSharedAgenda(shared.foxDailyV1);

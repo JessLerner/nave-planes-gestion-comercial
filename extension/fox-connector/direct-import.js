@@ -1,5 +1,5 @@
 const connectorEndpoint = 'https://gestioncomercial.naveplan.workers.dev/api/fox-connector';
-const connectorCredentialPattern = /^[a-z0-9_-]{3,48}\\.[A-Za-z0-9_-]{43}$/;
+const connectorCredentialPattern = /^[a-z0-9_-]{3,48}\.[A-Za-z0-9_-]{43}$/;
 
 async function foxConnectorRequest(credential, { receipt, legacyReceipt, report } = {}) {
   if (!connectorCredentialPattern.test(credential ?? '')) {

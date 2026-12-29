@@ -9,7 +9,7 @@ import type { Report } from './PacingDashboard';
 export function LevelMetrics({ report, manager, team, seller, compact = false, fox, goalOverride }: {
   report: Report; manager: string; team: string; seller: string; compact?: boolean; fox?: React.ReactNode; goalOverride?: number | null;
 }) {
-  const { readScoring } = useApp();
+  const { readScoring, currentUser } = useApp();
   const [scoring, setScoring] = useState<{ reader: typeof readScoring; rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string }>();
   useEffect(() => {
     if (!compact || seller) return;
@@ -96,15 +96,15 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
     ['Anuladas sin reemplazo SX identificado', null],
   ] as const;
   const cut = !seller && scoring?.reader === readScoring ? scoring : undefined;
-  const scoringTotals = cut ? pacingScoring(cut.rows, report.month, ids) : undefined;
+  const scoringTotals = cut ? pacingScoring(cut.rows, report.month, team, currentUser.role, manager ? ids : undefined) : undefined;
   const results = [
     ['Ventas', total || (report.sales_coverage_certified ? 0 : null)],
     ['Meta y cumplimiento', goal == null ? null : goal > 0 && (total > 0 || report.sales_coverage_certified)
       ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
     cards[2],
     ['Presentadas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
-    ['Scoring OK', scoringTotals?.hasRows ? scoringTotals.approved : null],
-    ['Rechazos', scoringTotals?.hasRows ? scoringTotals.rejected : null],
+    ['Scoring OK · fichas', scoringTotals?.hasRows ? scoringTotals.approved : null],
+    ['Rechazos · fichas', scoringTotals?.hasRows ? scoringTotals.rejected : null],
   ] as const;
   const alerts = [
     ['Vendedores con 0 o 1 plan', compact && zeroPlans != null && onePlan != null
@@ -133,11 +133,11 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
           : scoringTotals?.hasRows ? 'Registros asociados visibles del corte' : 'Sin registros del corte para este alcance'}
         {cut?.refreshedAt && <> · <time dateTime={cut.refreshedAt}>{new Date(cut.refreshedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</time></>}
       </p>
-      {!!scoringTotals?.duplicates && <p className="text-xs text-slate-400">{scoringTotals.duplicates} fichas repetidas consolidadas.</p>}
+      {!!scoringTotals?.duplicates && <p className="text-xs text-slate-400">{scoringTotals.duplicates} fichas adicionales con marca y SX repetidos, incluidas en el total del visor.</p>}
       {!!scoringTotals?.issues.length && <details>
         <summary>Cobertura parcial · {scoringTotals.issues.length} fichas pendientes</summary>
         <ul>{scoringTotals.issues.map(({ row, reason }) =>
-          <li key={row.id}>{row.brand} · {row.subscription_number || 'Sin SX'} · {row.id} · {reason}</li>)}</ul>
+          <li key={row.id + reason}>{row.brand} · {row.subscription_number || 'Sin SX'} · {row.id} · {reason}</li>)}</ul>
       </details>}
     </section>
     <section aria-label="Alertas" className="space-y-2">

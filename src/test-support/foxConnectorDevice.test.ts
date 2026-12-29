@@ -59,7 +59,7 @@ test('Fox: el dispositivo registra un XLS a las 00:39 y recupera su comprobante 
     },
   }));
   t.mock.method(Pool.prototype, 'query', async (_sql: string, params: unknown[]) => {
-    assert.deepEqual(params,[device,attempt,day]);
+    assert.deepEqual(params,[device,attempt,day,null]);
     return {rows: committed ? [{runId,stored:1,importedAt:at,owned:true}] : []};
   });
   const environment = {

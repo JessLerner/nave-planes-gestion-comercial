@@ -89,12 +89,12 @@ const art = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: '2-digit',
   day: '2-digit',
 });
+function argentinaDate(instant: number) {
+  const parts = Object.fromEntries(art.formatToParts(instant).map(({type,value}) => [type,value]));
+  return [parts.year, parts.month, parts.day].join('-');
+}
 function automaticWindow(day: string, extractedAt: string) {
-  const inWindow = (instant: number) => {
-    const parts = Object.fromEntries(art.formatToParts(instant).map(({type, value}) => [type, value]));
-    return [parts.year, parts.month, parts.day].join('-') === day;
-  };
-  return inWindow(Date.now()) && inWindow(Date.parse(extractedAt));
+  return argentinaDate(Date.now()) === day && argentinaDate(Date.parse(extractedAt)) === day;
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -107,7 +107,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   return importFoxReport(req, res, { userId });
 }
 
-type FoxImporter = { userId: string } | { deviceId: string; attemptId: string };
+type FoxImporter = { userId: string } | { deviceId: string; attemptId: string; slot?: string; manual?: boolean };
 
 export async function importFoxReport(req: ApiRequest, res: ApiResponse, importer: FoxImporter) {
   if (!rawConnectionString) return res.status(503).json({ success: false, message: 'La base operativa no está configurada.' });
@@ -132,7 +132,11 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
 
   // No marker means manual or legacy. Never infer automatic coverage from a file or its time.
   const autoDay = body?.autoDay;
-  if (!userId && autoDay === undefined) return res.status(400).json({ success: false, message: 'El conector sólo admite importaciones programadas.' });
+  const device = 'deviceId' in importer ? importer : null;
+  if (device && officialMonth !== argentinaDate(Date.now()).slice(0,7) + '-01') {
+    return res.status(400).json({success:false,message:'El conector requiere el mes vigente en Argentina.'});
+  }
+  if (!userId && !device?.manual && autoDay === undefined) return res.status(400).json({ success: false, message: 'El conector sólo admite importaciones programadas.' });
   if (autoDay !== undefined && (typeof autoDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(autoDay) ||
       officialMonth !== autoDay.slice(0, 7) + '-01' || snapshotDate !== periodEnd)) {
     return res.status(400).json({success:false,message:'La carga automática requiere el mes oficial vigente.'});
@@ -171,8 +175,9 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
         select id, stored_rows from public.fox_import_runs
         where status='completed' and stored_rows > 0 and summary->>'via'='full_report'
           and summary->>'autoDay'=$1 and period_start=$2 and period_end=$3 and snapshot_date=$3
+          and ($4::text is null or summary->>'autoSlot'=$4)
         order by created_at, id limit 1
-      `, [autoDay, periodStart, periodEnd]);
+      `, [autoDay, periodStart, periodEnd, device?.slot ?? null]);
       if (covered.rows[0]) {
         await db.query('rollback');
         const {id, stored_rows} = covered.rows[0];
@@ -275,7 +280,7 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
     `, [snapshotDate, runId]);
 
     const summary = {
-      ...('deviceId' in importer ? { connectorDevice: importer.deviceId, connectorAttempt: importer.attemptId } : {}),
+      ...('deviceId' in importer ? { connectorDevice: importer.deviceId, connectorAttempt: importer.attemptId, ...(importer.slot ? {autoSlot:importer.slot} : {}) } : {}),
       via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
     await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
     if (officialMonth) {

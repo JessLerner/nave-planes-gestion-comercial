@@ -50,7 +50,7 @@ for (const auto of [false,true]) test('actualización repetida sin marca, auto='
   const snapshot=structuredClone(p.state);
   await p.fire('install',{reason:'update'});
   assert.deepEqual(p.state,snapshot);
-  const next=Date.parse('2026-12-17T13:15:00Z');
+  const next=Date.parse('2026-12-17T12:00:00Z');
   assert.deepEqual(p.state,{...original,dailyActivationV2:true,nextScheduledAt:auto?next:original.nextScheduledAt});
   assert.deepEqual(p.calls.scheduled,auto?[next,next]:[]);
   assert.equal(p.calls.transfers,0);

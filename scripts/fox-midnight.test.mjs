@@ -7,7 +7,7 @@ const code = ['period','sync-core','background'].map(name =>
   readFileSync('extension/fox-connector/'+name+'.js','utf8')).join('\n');
 
 for (const found of [true,false]) test('reinicio ART tras confirmación, corte anterior visible='+found,async()=>{
-  let now=Date.parse('2026-12-01T02:59:55Z'); // 30/11 23:59:55 ART
+  let now=Date.parse('2026-11-30T23:00:00Z'); // 30/11 23:59:55 ART
   const state={auto:true,time:'08:00',periodMode:'current-month',nextScheduledAt:now};
   const sends=[], checks=[];
   let snapshot, listener;
@@ -52,7 +52,7 @@ for (const found of [true,false]) test('reinicio ART tras confirmación, corte a
   const original=snapshot.automaticHistory.first;
   for(const key of Object.keys(state)) delete state[key];
   Object.assign(state,structuredClone(snapshot));
-  now=Date.parse('2026-12-01T11:00:00Z');
+  now=Date.parse('2026-12-01T12:00:00Z');
   const restarted=boot();
   await restarted.recover();
   const firstRecovery={run:state.lastSuccess.runId, pending:state.pendingScheduledDay};

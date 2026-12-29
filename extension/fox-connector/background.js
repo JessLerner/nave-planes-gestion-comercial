@@ -10,34 +10,38 @@ function confirmedPreferences(settings) {
 function automaticEnabled(settings) {
   return settings.auto === true && confirmedPreferences(settings);
 }
-function dueToday(now,time) {
-  const p=argentinaParts(now);
-  const [h,m]=time.split(':').map(Number);
-  return p.hour*60+p.minute>=h*60+m;
+function workSlot(now) {
+  const {hour,minute} = argentinaParts(now);
+  if (hour < 9 || hour > 20 || (hour === 20 && minute >= 30)) return null;
+  return String(hour).padStart(2,'0') + (minute < 30 ? ':00' : ':30');
 }
 async function schedule() {
-  const settings = await chrome.storage.local.get([...preferenceKeys,'pendingScheduledDay','lastScheduledSuccess']);
+  const settings = await chrome.storage.local.get(preferenceKeys);
   if (!automaticEnabled(settings)) {
     await chrome.alarms.clear(alarmName);
     return;
   }
-  const {time,pendingScheduledDay,lastScheduledSuccess} = settings;
   const now = new Date();
-  const overdue = lastScheduledSuccess !== dayKey(now) && dueToday(now,time);
-  const next = overdue ? now.getTime() + (pendingScheduledDay === dayKey(now) ? 15 : 1) * 60 * 1000 : nextArgentinaTime(now,time);
+  const {year,month,day,hour,minute} = argentinaParts(now);
+  const next = hour < 9 || hour >= 20 ? nextArgentinaTime(now,'09:00')
+    : argentinaTimeOnDay(year,month,day,hour+(minute >= 30 ? 1 : 0),minute < 30 ? 30 : 0);
+  await chrome.alarms.create(alarmName,{when:next});
   await chrome.storage.local.set({nextScheduledAt:next});
-  await chrome.alarms.create(alarmName,{when:next,periodInMinutes:15});
 }
 async function runScheduled() {
-  const today = dayKey(new Date());
-  const settings = await chrome.storage.local.get([...preferenceKeys,'lastScheduledSuccess','pendingScheduledDay','pendingImport','lastNotice']);
-  const {lastScheduledSuccess,pendingImport,lastNotice} = settings;
-  if (!automaticEnabled(settings) || lastScheduledSuccess === today) return;
+  const now = new Date();
+  const today = dayKey(now);
+  const slot = workSlot(now);
+  if (!slot) return;
+  const key = today+'T'+slot;
+  const settings = await chrome.storage.local.get([...preferenceKeys,'lastAttemptedSlot','lastNotice']);
+  const {lastNotice} = settings;
+  if (!automaticEnabled(settings) || settings.lastAttemptedSlot === key) return;
 
-  await chrome.storage.local.set({pendingScheduledDay:today});
+  await chrome.storage.local.set({pendingScheduledDay:today,lastAttemptedSlot:key});
   let result;
   try {
-    result = pendingImport ? await resolvePendingImport() : await syncFoxNow('scheduled',today);
+    result = await syncFoxNow('scheduled',today,slot);
   } catch {
     result = {success:false,message:'Se interrumpió la sincronización. Revisá Fox y la autorización del conector.'};
   }
@@ -57,17 +61,7 @@ function recover() {
 }
 async function recoverOnce() {
   try {
-    const settings = await chrome.storage.local.get([...preferenceKeys,'lastScheduledSuccess','pendingScheduledDay','nextScheduledAt']);
-    if (automaticEnabled(settings)) {
-      const {lastScheduledSuccess,pendingScheduledDay,nextScheduledAt} = settings;
-      const now = new Date();
-      if (dueToday(now, settings.time) && lastScheduledSuccess !== dayKey(now)) {
-        if (Number.isFinite(nextScheduledAt) && nextScheduledAt < now.getTime() - 60000 && !pendingScheduledDay) {
-          await chrome.notifications.create({type:'basic',iconUrl:'icon.png',title:'NAVE.Plan Fox',message:'Comprobando una sincronización pendiente.'}).catch(() => {});
-        }
-        await runScheduled();
-      }
-    }
+    await runScheduled();
   } finally { await schedule(); }
 }
 // Only schedule settings travel through Chrome Sync. Never send sessions, reports or receipts.
@@ -100,18 +94,29 @@ chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === alarmName) void 
 chrome.runtime.onMessage.addListener((message,_sender,respond) => {
   if (message?.type === 'navefox:manual-availability') {
     chrome.storage.local.get([...preferenceKeys,'pendingImport', 'lastScheduledSuccess']).then(state => {
-      respond({allowed: confirmedPreferences(state) && !state.pendingImport && state.lastScheduledSuccess !== dayKey(new Date())});
+      respond({allowed: confirmedPreferences(state)});
     }, () => respond({allowed: false}));
     return true;
   }
   if (message?.type === 'navefox:check-nave') { checkNaveSession().then(result => respond({ready:result?.ready === true})); return true; }
   if (message?.type === 'navefox:sync-now') {
-    chrome.storage.local.get(preferenceKeys).then(settings => confirmedPreferences(settings)
-      ? syncFoxNow('manual',dayKey(new Date()))
+    chrome.storage.local.get([...preferenceKeys,'connectorCredential']).then(settings => confirmedPreferences(settings)
+      ? syncFoxNow(settings.connectorCredential ? 'device-manual' : 'manual')
       : {success:false,message:'Confirmá la configuración del mes vigente antes de sincronizar.'}
     ).then(respond, () => respond({success:false,message:'No se pudo comprobar la configuración.'}));
     return true;
   }
   if (message?.type === 'navefox:reschedule') { schedule().then(() => respond({ok:true})); return true; }
   if (message?.type === 'navefox:verify-pending') { resolvePendingImport().then(respond); return true; }
+});
+
+chrome.runtime.onMessageExternal?.addListener((message,sender,respond) => {
+  if (sender.origin !== 'https://gestioncomercial.naveplan.workers.dev' ||
+      !['navefox:device-ready','navefox:device-sync'].includes(message?.type)) return;
+  (async () => {
+    if (message.type === 'navefox:device-sync') return syncFoxNow('device-manual');
+    const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
+    return {ready:(await foxConnectorRequest(connectorCredential)).success === true};
+  })().then(respond, () => respond({success:false,ready:false,message:'No se pudo contactar al conector Fox.'}));
+  return true;
 });

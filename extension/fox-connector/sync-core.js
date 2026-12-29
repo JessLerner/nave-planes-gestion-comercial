@@ -39,7 +39,7 @@ function foxTabPath(tab) {
 async function prepareScheduledFoxTab(tabs, day) {
   const reportPath = new URL(foxReportUrl).pathname;
   const foxTabs = tabs.filter(foxTabPath);
-  const {reportTabId,openedFoxDay} = await chrome.storage.local.get(['reportTabId','openedFoxDay']);
+  const {reportTabId,openedFoxSlot} = await chrome.storage.local.get(['reportTabId','openedFoxSlot']);
   const reusable = foxTabs.filter(tab => foxTabPath(tab) !== foxLoginPath)
     .sort((left,right) => {
       const priority = tab => (foxTabPath(tab) === reportPath ? 4 : 0)
@@ -56,8 +56,8 @@ async function prepareScheduledFoxTab(tabs, day) {
     return reusable.id;
   }
   // A login tab means the operator needs to sign in. Never open more Fox tabs.
-  if (foxTabs.length || openedFoxDay === day) return null;
-  await chrome.storage.local.set({openedFoxDay:day});
+  if (foxTabs.length || openedFoxSlot === day) return null;
+  await chrome.storage.local.set({openedFoxSlot:day});
   const opened = await chrome.tabs.create({url:foxReportUrl,active:false});
   await chrome.storage.local.set({reportTabId:opened.id});
   return opened.id;
@@ -73,25 +73,27 @@ async function waitForFoxReport(tabId) {
   }
   return false;
 }
-async function syncFoxNow(mode = 'manual', scheduledDay = null) {
+async function syncFoxNow(mode = 'manual', scheduledDay = null, slot = null) {
   if (foxSyncRunning) return {success:false, message:'Ya hay una sincronización en curso.'};
   foxSyncRunning = true;
   try {
-    const settings = await chrome.storage.local.get(['start','end','periodMode','pendingImport','lastScheduledSuccess','automaticHistory','connectorCredential']);
-    if (settings.pendingImport) return {success:false, message:'Hay una importación sin confirmar. Revisá el último corte antes de habilitar otro intento.'};
-    if (scheduledDay && settings.lastScheduledSuccess === scheduledDay) return {success:false,message:'Ya se confirmó el corte de hoy.'};
-    if (mode === 'manual' && settings.periodMode === 'custom') return {success:false,message:'Seleccioná Mes vigente para sincronizar.'};
+    const settings = await chrome.storage.local.get(['start','end','periodMode','pendingImport','automaticHistory','connectorCredential','unconfirmedImports']);
+    const direct = mode !== 'manual';
+    if (settings.pendingImport) {
+      const unconfirmedImports = [...(settings.unconfirmedImports ?? []), settings.pendingImport].slice(-50);
+      await chrome.storage.local.set({unconfirmedImports,pendingImport:null});
+    }
     const period = foxPeriod({...settings,periodMode:'current-month'});
     const reportMode = 'official_month';
     if (!period.start || !period.end || period.start > period.end) return {success:false, message:'Configurá un período válido.'};
-    if (mode === 'scheduled') {
+    if (direct) {
       const ready = await foxConnectorRequest(settings.connectorCredential);
       if (!ready?.success) return ready;
     }
     const tabs = await chrome.tabs.query({});
     let tabId;
-    if (mode === 'scheduled') {
-      tabId = await prepareScheduledFoxTab(tabs,scheduledDay);
+    if (direct) {
+      tabId = await prepareScheduledFoxTab(tabs,slot ? scheduledDay+'T'+slot : 'manual:'+Date.now());
     } else {
       if (!hasNaveConnection() || !(await checkNaveSession())?.ready) {
         return {success:false,message:'Sesión de NAVE.Plan vencida o no disponible. Iniciá sesión como Administración.'};
@@ -112,34 +114,33 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null) {
     }
     const capture = await chrome.tabs.sendMessage(tabId,{type:'capture-current-report',start:period.start,end:period.end});
     if (!capture?.report?.base64) return {success:false, message:capture?.message || 'No se pudo capturar el reporte.'};
-    // Persist only the attempt metadata. If the popup or browser disappears,
-    // an unknown outcome must be checked before any subsequent submission.
+    // Persist only attempt metadata. The next run archives an unresolved attempt and extracts a fresh report.
     if (mode === 'manual' && !(await checkNaveSession())?.ready) return {success:false, message:'Sesión de NAVE.Plan vencida. Iniciá sesión como Administración.'};
     if (scheduledDay && argentinaDay() !== scheduledDay) return {success:false,message:'Cambió el día durante la captura. Se descartó el reporte.'};
     if (mode === 'scheduled' && !(await chrome.storage.local.get(['auto'])).auto) return {success:false,message:'Agenda desactivada.'};
-    const attempt = {periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,reportMode,mode,
+    const attempt = {periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,scheduledDay,slot,reportMode,mode:mode === "device-manual" ? "manual" : mode,
       connectorVersion: chrome.runtime?.getManifest?.().version ?? null};
     const report = {base64:capture.report.base64,periodStart:period.start,periodEnd:period.end,extractedAt:capture.extractedAt,reportMode};
     let result;
-    if (mode === 'scheduled') {
+    if (direct) {
       const attemptId = crypto.randomUUID();
       await chrome.storage.local.set({pendingImport:{...attempt,attemptId,confirmationProtocol:3}});
-      result = await foxConnectorRequest(settings.connectorCredential,{report:{...report,attemptId,autoDay:scheduledDay}});
+      result = await foxConnectorRequest(settings.connectorCredential,{report:{...report,attemptId,...(mode === 'scheduled' ? {autoDay:scheduledDay,...(slot ? {slot} : {})} : {manual:true})}});
       // Only an explicit rejection proves this request did not write a cut.
       if (result.rejected) await chrome.storage.local.remove('pendingImport');
     } else {
       await chrome.storage.local.set({pendingImport:{...attempt,confirmationProtocol:2}});
       result = await sendNaveReport(report);
     }
-    if (!result?.success || !result.runId || !Number.isInteger(result.stored) || result.stored <= 0) return {success:false, message:result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
+    if (!result?.success || !result.runId || !Number.isInteger(result.stored) || result.stored <= 0) return {success:false, message:result?.message || 'No se confirmó la importación. La próxima corrida usará un reporte nuevo.'};
     // Ambas confirmaciones invalidan el pendiente en la misma escritura.
     // Si el worker termina antes de remove, null ya impide volver a conciliarlo.
     const at = new Date().toISOString();
-    await chrome.storage.local.set({pendingImport:null,...(result.alreadyCovered ? {} : automaticEvidence(settings.automaticHistory, attempt, at)),lastSuccess:{at,stored:result.stored,runId:result.runId,mode:result.alreadyCovered?'covered':mode,period},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
+    await chrome.storage.local.set({pendingImport:null,...(result.alreadyCovered ? {} : automaticEvidence(settings.automaticHistory, attempt, at)),lastSuccess:{at,stored:result.stored,runId:result.runId,mode:result.alreadyCovered?'covered':attempt.mode,period},...(scheduledDay ? {lastScheduledSuccess:scheduledDay, pendingScheduledDay:null} : {})});
     await chrome.storage.local.remove('pendingImport');
     return {success:true,stored:result.stored,runId:result.runId};
   } catch {
-    return {success:false, message:'No se confirmó la importación. Verificá el último corte antes de reintentar.'};
+    return {success:false, message:'No se confirmó la importación. La próxima corrida usará un reporte nuevo.'};
   } finally { foxSyncRunning = false; }
 }
 // Los pendientes heredados no comparten un identificador de intento con el recibo.
@@ -172,7 +173,7 @@ async function resolvePendingImport() {
       await chrome.storage.local.set({
         pendingImport:null, pendingScheduledDay:null, lastScheduledSuccess:pendingImport.scheduledDay,
         ...(receipt.alreadyCovered ? {} : automaticEvidence(automaticHistory,pendingImport,receipt.importedAt)),
-        lastSuccess:{at:receipt.importedAt,stored:receipt.stored,runId:receipt.runId,mode:receipt.alreadyCovered?'covered':'scheduled'},
+        lastSuccess:{at:receipt.importedAt,stored:receipt.stored,runId:receipt.runId,mode:receipt.alreadyCovered?'covered':pendingImport.mode},
       });
       await chrome.storage.local.remove('pendingImport');
       return {success:true, message:'Se verificó la corrida automática.'};

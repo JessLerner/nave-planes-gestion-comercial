@@ -240,6 +240,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const missing = required.filter(slot => !stored(slot.kind));
   const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
   const readinessKnown = Boolean(documents.data) && !documents.error && slots.every(slot => slot.applicable !== null);
+  const documentationComplete = readinessKnown && progress === 100;
+  const showDocumentationComplete = documentationComplete && queuedFiles + activeFiles === 0;
   const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && Boolean(saved.sales_details?.contractHolder && saved.sales_details?.contractNumber &&
     saved.sales_details.cashPayments && saved.sales_details.documentFields?.usedCar && saved.sales_details.documentFields?.paymentHolderDiffers) && !changed;
   const status = confirmed ? 'Confirmada en NAVE.Plan' : ready ? 'Lista para confirmar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
@@ -521,11 +523,11 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <h4 className="font-semibold">Documentación</h4>
       {documents.data ? <>
         <span className="text-slate-300">{required.length - missing.length} de {required.length} requisitos aplicables cargados</span>
-        <progress aria-label="Progreso documental" className={'h-3 min-w-24 flex-1 ' + (progress === 100 ? 'accent-emerald-500' : 'accent-blue-500')} max={100} value={progress} />
+        <progress aria-label="Progreso documental" className={'h-3 min-w-24 flex-1 ' + (documentationComplete ? 'accent-emerald-500' : 'accent-blue-500')} max={100} value={progress} />
         <strong>{progress}%</strong>
         <span>{queuedFiles} archivos en cola · {activeFiles} en procesamiento</span>
-        <span className={progress === 100 && readinessKnown ? 'text-emerald-300' : 'text-slate-300'}>
-          {progress === 100 && readinessKnown ? 'Documentación completa' : 'Podés continuar completando el expediente'}
+        <span className={showDocumentationComplete ? 'text-emerald-300' : 'text-slate-300'}>
+          {showDocumentationComplete ? 'Documentación completa' : 'Podés continuar completando el expediente'}
         </span>
         {pending > 0 && <span role="status">{pending} {pending === 1 ? 'escritura pendiente' : 'escrituras pendientes'}</span>}
       </> : <span role="status">{documents.error || 'Consultando archivos guardados…'}</span>}

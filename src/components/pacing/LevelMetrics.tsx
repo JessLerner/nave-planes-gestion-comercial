@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import type { ScoringSourceRow } from '../../types';
 import { pacingScoring } from '../../services/scoring/pacingScoring';
 import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
+import { commercialIndicators } from '../../utils/commercialIndicators';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
 
@@ -76,13 +77,26 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   ] as const;
   const cut = !seller && scoring?.reader === readScoring ? scoring : undefined;
   const scoringTotals = cut ? pacingScoring(cut.rows, report.month, team, currentUser.role, manager ? ids : undefined) : undefined;
+  const production = report.period.open || total > 0 || report.sales_coverage_certified ? total : null;
+  const pace = report.period.open && production != null
+    ? commercialIndicators(production, goal ?? null, days.elapsedWorkingDays, days.totalWorkingDays) : null;
   const results = [
-    ['Ventas', total || (report.sales_coverage_certified ? 0 : null)],
-    ['Meta y cumplimiento', goal == null ? null : goal > 0 && (total > 0 || report.sales_coverage_certified)
-      ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
-    cards[2],
-    ['Presentadas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
-    ['Cantadas del período con ficha Scoring · fecha de presentación desconocida', !seller && report.externalPresentations ? report.externalPresentations.externalUndated.filter(row => ids.has(row.team_id)).reduce((n, row) => n + row.count, 0) : null],
+    ['Cantadas registradas', production],
+    ['Presentadas efectivas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
+ 
+    ['Meta del período', goal],
+    ['Cumplimiento', goal != null && goal > 0 && production != null ? format.format(100 * production / goal) + '%' : null],
+    ['Faltante', goal != null && production != null ? Math.max(0, goal - production) : null],
+    ['Proyección', pace?.projectedSales],
+  ] as const;
+  const effective = [
+    ['Aprobadas efectivas', null],
+    ['Meta del período', goal],
+    ['Cumplimiento', null],
+    ['Faltante', null],
+    ['Proyección', null],
+  ] as const;
+  const nominal = [
     ['Scoring OK · fichas', scoringTotals?.hasRows ? scoringTotals.approved : null],
     ['Rechazos · fichas', scoringTotals?.hasRows ? scoringTotals.rejected : null],
   ] as const;
@@ -105,8 +119,17 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
     </dl>;
   if (compact) return <>
     <section aria-label="Resultados" className="space-y-2">
-      <h3 className="font-semibold">Resultados</h3>
+      <h3 className="font-semibold">Producción comercial</h3>
       {compactCards(results)}
+      <p className="text-xs text-slate-400">Cantadas por fecha de operación. Presentadas por fecha de confirmación vigente.</p>
+    </section>
+    <section aria-label="Ventas efectivas" className="space-y-2">
+      <h3 className="font-semibold">Ventas efectivas</h3>
+      {compactCards(effective)}
+      <p className="text-xs text-slate-400">Falta una fecha efectiva de aprobación con cobertura acreditada para este alcance.</p>
+    </section>
+    <section aria-label="Scoring nominal" className="space-y-2">
+      {compactCards(nominal)}
       <p className="text-xs text-slate-400">
         Scoring · mes nominal de la ficha {report.month} · {seller ? 'Sin desglose individual acreditado'
           : cut?.stale ? 'Último corte disponible, desactualizado'

@@ -298,6 +298,9 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const brands = new Map<string, number>();
   for (const sale of sales) brands.set(sale.brand, (brands.get(sale.brand) ?? 0) + sale.count);
   const presented = report.confirmations?.filter(row => teamIds.has(row.team_id) && (!sellerId || row.seller_id === sellerId));
+  const sellerPresentations = (seller: Seller) => presented && !report.confirmations?.some(row => row.team_id === seller.team_id && row.seller_id === null)
+    ? count(presented.filter(row => row.team_id === seller.team_id && row.seller_id === seller.id))
+    : null;
   if (goalControls) for (const row of presented ?? []) if (!brands.has(row.brand)) brands.set(row.brand, 0);
   const unassigned = count(sales.filter(sale => sale.seller_id === null));
 
@@ -360,6 +363,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                                 <li key={seller.id}>{seller.name} · {salesBySeller.get(sellerKey(seller))
                                   ?? (report.sales_coverage_certified ? 0 : 'Sin dato')}
                                   {revisions.has(team.id + '/' + seller.id) && ' · Meta ' + revisions.get(team.id + '/' + seller.id)?.value}
+                                  {' · Presentadas '}{sellerPresentations(seller) ?? '—'}{' · Aprobadas efectivas —'}
                                 </li>)}
                             </ul>
                           </div>
@@ -404,7 +408,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-slate-300">
-                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>{goalControls ? "Meta del período" : "Meta individual"}</th>{goalControls && <th scope="col" className={cell}>Cumplimiento</th>}</tr>
+                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>{goalControls ? "Cantadas" : "Ventas de Operaciones"}</th><th scope="col" className={cell}>{goalControls ? "Meta del período" : "Meta individual"}</th>{goalControls && <><th scope="col" className={cell}>Presentadas</th><th scope="col" className={cell}>Aprobadas efectivas</th><th scope="col" className={cell}>Cumplimiento cantadas</th><th scope="col" className={cell}>Cumplimiento efectivo</th></>}</tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {sellers.map(seller => {
@@ -433,13 +437,16 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                             : <>{target ?? '—'} {goalControls && canEdit && <button type="button"
                                 aria-label="Editar meta" onClick={() => setEditingSeller(sellerKey(seller))}>✎</button>}</>}
                         </td>
-                        {goalControls && <td className={cell}>
+                        {goalControls && <>
+                          <td className={cell}>{sellerPresentations(seller) ?? '—'}</td>
+                          <td className={cell} title="Sin fecha efectiva de aprobación acreditada">—</td>
+                          <td className={cell}>
                           {target != null && target > 0 && measured != null
                             ? <><span>{Math.round(measured / target * 100)}% · {measured} de {target}</span>
                               <progress aria-label="Avance hacia la meta" className="ml-2 w-16 accent-cyan-400"
                                 max={target} value={Math.min(measured, target)} /></>
                             : '—'}
-                        </td>}
+                          </td><td className={cell}>—</td></>}
                       </tr>
                     ); })}
                   </tbody>

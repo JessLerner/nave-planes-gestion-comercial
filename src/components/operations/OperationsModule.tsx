@@ -1,3 +1,4 @@
+import { scoringStateGroup } from '../../services/scoring/pacingScoring';
 import { scoringList } from './scoringList';
 import { isPendingScoringLink, scoringTeamSelection } from '../../services/scoring/teamSelection';
 import { PresentationIngestionDiagnostic } from './PresentationIngestionDiagnostic';
@@ -33,12 +34,6 @@ import {
 import { formatARS, canPresentToFactory } from '../../utils/businessLogic';
 
 type OperationsView = 'cantadas' | 'presentations' | 'scoring';
-
-function scoringStateGroup(value?: string) {
-  const state = (value ?? '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
-    .trim().replace(/\s+/g, ' ').toUpperCase();
-  return state.replace(/^(ANULAD|APROBAD|RECHAZAD|VENCID)A$/, '$1O');
-}
 
 interface OperationsModuleProps {
   view?: OperationsView;

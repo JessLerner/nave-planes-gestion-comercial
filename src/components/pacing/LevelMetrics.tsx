@@ -1,3 +1,7 @@
+import { useEffect, useState } from 'react';
+import { useApp } from '../../context/AppContext';
+import type { ScoringSourceRow } from '../../types';
+import { pacingScoring } from '../../services/scoring/pacingScoring';
 import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
@@ -5,6 +9,16 @@ import type { Report } from './PacingDashboard';
 export function LevelMetrics({ report, manager, team, seller, compact = false, fox, goalOverride }: {
   report: Report; manager: string; team: string; seller: string; compact?: boolean; fox?: React.ReactNode; goalOverride?: number | null;
 }) {
+  const { readScoring } = useApp();
+  const [scoring, setScoring] = useState<{ reader: typeof readScoring; rows: ScoringSourceRow[]; stale: boolean; refreshedAt?: string }>();
+  useEffect(() => {
+    if (!compact || seller) return;
+    const controller = new AbortController();
+    readScoring(controller.signal).then(cut => {
+      if (!controller.signal.aborted) setScoring(cut.unconfigured ? undefined : { ...cut, reader: readScoring });
+    }).catch(() => { if (!controller.signal.aborted) setScoring(undefined); });
+    return () => controller.abort();
+  }, [compact, seller, readScoring, report]);
   const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
   const ids = new Set(teams.map(t => t.id));
   const visible = (row: { team_id: string; seller_id: string | null }) =>
@@ -60,14 +74,16 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
     ['Anuladas con reemplazo SX', null],
     ['Anuladas sin reemplazo SX identificado', null],
   ] as const;
+  const cut = !seller && scoring?.reader === readScoring ? scoring : undefined;
+  const scoringTotals = cut ? pacingScoring(cut.rows, report.month, ids) : undefined;
   const results = [
     ['Ventas', total || (report.sales_coverage_certified ? 0 : null)],
     ['Meta y cumplimiento', goal == null ? null : goal > 0 && (total > 0 || report.sales_coverage_certified)
       ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
     cards[2],
     ['Presentadas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
-    ['Scoring OK', null],
-    ['Rechazos', null],
+    ['Scoring OK', scoringTotals?.hasRows ? scoringTotals.approved : null],
+    ['Rechazos', scoringTotals?.hasRows ? scoringTotals.rejected : null],
   ] as const;
   const alerts = [
     ['Vendedores con 0 o 1 plan', compact && zeroPlans != null && onePlan != null
@@ -90,6 +106,18 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
     <section aria-label="Resultados" className="space-y-2">
       <h3 className="font-semibold">Resultados</h3>
       {compactCards(results)}
+      <p className="text-xs text-slate-400">
+        Scoring · período nominal {report.month} · {seller ? 'Sin desglose individual acreditado'
+          : cut?.stale ? 'Último corte disponible, desactualizado'
+          : scoringTotals?.hasRows ? 'Registros asociados visibles del corte' : 'Sin registros del corte para este alcance'}
+        {cut?.refreshedAt && <> · <time dateTime={cut.refreshedAt}>{new Date(cut.refreshedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</time></>}
+      </p>
+      {!!scoringTotals?.duplicates && <p className="text-xs text-slate-400">{scoringTotals.duplicates} fichas repetidas consolidadas.</p>}
+      {!!scoringTotals?.issues.length && <details>
+        <summary>Cobertura parcial · {scoringTotals.issues.length} fichas pendientes</summary>
+        <ul>{scoringTotals.issues.map(({ row, reason }) =>
+          <li key={row.id}>{row.brand} · {row.subscription_number || 'Sin SX'} · {row.id} · {reason}</li>)}</ul>
+      </details>}
     </section>
     <section aria-label="Alertas" className="space-y-2">
       <h3 className="font-semibold">Alertas</h3>
@@ -99,7 +127,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
         Planes registrados en NAVE.Plan del {report.period.start} al {report.today < report.period.end ? report.today : report.period.end}
         {' · Padrón elegible del filtro seleccionado.'}
       </p>}
-      <p className="text-xs text-slate-400">Señas registradas en OP Cantadas. Sin total cuando falta cobertura. Scoring requiere cobertura y vínculos SX verificables.</p>
+      <p className="text-xs text-slate-400">Señas registradas en OP Cantadas. Sin total cuando falta cobertura. Anuladas y vencidas requieren reemplazos SX verificables.</p>
     </section>
   </>;
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">

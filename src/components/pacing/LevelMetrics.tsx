@@ -2,8 +2,8 @@ import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
 
-export function LevelMetrics({ report, manager, team, seller }: {
-  report: Report; manager: string; team: string; seller: string;
+export function LevelMetrics({ report, manager, team, seller, compact = false }: {
+  report: Report; manager: string; team: string; seller: string; compact?: boolean;
 }) {
   const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
   const ids = new Set(teams.map(t => t.id));
@@ -59,12 +59,29 @@ export function LevelMetrics({ report, manager, team, seller }: {
     ['Anuladas con reemplazo SX', null],
     ['Anuladas sin reemplazo SX identificado', null],
   ] as const;
+  const results = [
+    ['Ventas', total || (report.sales_coverage_certified ? 0 : null)],
+    ['Meta y cumplimiento', goal == null ? null : goal > 0 && (total > 0 || report.sales_coverage_certified)
+      ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
+    cards[2],
+    ['Presentadas', null],
+    ['Scoring OK', sum('approved')],
+    ['Rechazos', sum('rejected')],
+  ] as const;
+  const alerts = [
+    ['Vendedores con 0 o 1 plan', compact && zeroPlans != null && onePlan != null
+      ? `${zeroPlans} sin planes · ${onePlan} con un plan` : null],
+    ['Con seña', null],
+    ['Anuladas', null],
+    ['Vencidas reemplazables', null],
+  ] as const;
+  const visibleCards = compact ? [...results, ...alerts] : cards;
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">
     <h3 className="text-lg font-semibold">Indicadores del nivel seleccionado</h3>
-    <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
+    <dl className={compact ? "grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6" : "grid gap-3 sm:grid-cols-2 xl:grid-cols-4"}>
+      {visibleCards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
         <dt className="text-sm text-slate-300">{label}</dt>
-        <dd className="mt-2 text-xl font-semibold tabular-nums" style={label.startsWith('Vendedores con') && typeof value === 'number' ? riskColor(value) : undefined}>{value ?? 'No disponible'}</dd>
+        <dd className="mt-2 text-xl font-semibold tabular-nums" style={label === 'Vendedores con 0 o 1 plan' && zeroPlans != null && onePlan != null ? riskColor(zeroPlans + onePlan) : label.startsWith('Vendedores con') && typeof value === 'number' ? riskColor(value) : undefined}>{value ?? 'No disponible'}</dd>
       </div>)}
     </dl>
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">

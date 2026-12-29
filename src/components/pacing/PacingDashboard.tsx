@@ -190,14 +190,14 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
       </>}
-      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
-      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} />}
+      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} compact={user?.role === 'supervisor' || user?.role === 'gerente'} />}
+      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox} expandTeams={user?.role === 'gerente'} />}
       </>}
     </div>
   );
 }
 
-function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox }: { foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
+function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox, expandTeams }: { expandTeams: boolean; foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
   const { period, today } = report;
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
@@ -281,7 +281,22 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                   {teamRows.map(team => (
                     <tr key={team.id}>
                       <th scope="row" className="px-4 py-3 text-left font-medium">
-                        {team.name}
+                        {expandTeams ? <details className="space-y-2">
+                          <summary className="cursor-pointer text-sky-200">{team.name}</summary>
+                          <div className="space-y-2 text-xs text-slate-300">
+                            <p>Ventas por marca</p>
+                            <ul>
+                              {[...new Set(sales.filter(row => row.team_id === team.id).map(row => row.brand))].sort().map(brand =>
+                                <li key={brand}>{brand} · {count(sales.filter(row => row.team_id === team.id && row.brand === brand))}</li>)}
+                            </ul>
+                            <p>Vendedores</p>
+                            <ul>
+                              {sellers.filter(seller => seller.team_id === team.id).map(seller =>
+                                <li key={seller.id}>{seller.name} · {salesBySeller.get(sellerKey(seller))
+                                  ?? (report.sales_coverage_certified ? 0 : 'Sin dato')}</li>)}
+                            </ul>
+                          </div>
+                        </details> : team.name}
                         {period.open && team.supervisor && <span className="block text-xs text-slate-400">
                           {team.supervisor}{team.manager && ` · ${team.manager}`}
                         </span>}

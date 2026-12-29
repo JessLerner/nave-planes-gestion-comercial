@@ -1,4 +1,3 @@
-import { PDFDocument } from 'pdf-lib';
 import { composeAdministrativeDossier, composeCashDossier, dossierPdfError, loadDossierPdf, UnreadableDossierPdf, type RenderedAttachment } from './lib/presentation-dossiers';
 import { presentationReceiptKinds, type PresentationPaymentLine } from '../src/types/presentation-payments';
 import { cashTotalInCents, fillTemplate, MissingPresentationFields, type PresentationTemplate } from './lib/presentation-template-pdf';
@@ -113,7 +112,8 @@ export async function renderCash(snapshot: {
   const missing = kinds.filter(kind => !snapshot.documents.has(kind));
   if (!snapshot.contractFront.length) missing.unshift('contractFront');
   if (missing.length) throw new MissingPresentationFields(missing);
-  const protectedReceipts = new Map<string, Uint8Array>();
+  const preparedReceipts = new Map<string, RenderedAttachment>();
+  let consumedRasterPixels = 0;
   for (const kind of kinds) {
     const file = snapshot.documents.get(kind);
     if (file?.type !== 'application/pdf') continue;
@@ -121,7 +121,15 @@ export async function renderCash(snapshot: {
     catch (error) {
       if (!(error instanceof UnreadableDossierPdf)) throw error;
       if (error.reason === 'protected' && presentationReceiptKinds.includes(kind)) {
-        protectedReceipts.set(kind, file.bytes);
+        const { rasterizeAuthorizedReceipt, ReceiptRasterError, maxReceiptRasterPixels } = await import('./lib/presentation-receipt-raster');
+        try {
+          const raster = await rasterizeAuthorizedReceipt(file.bytes, maxReceiptRasterPixels - consumedRasterPixels);
+          consumedRasterPixels += raster.usedPixels;
+          preparedReceipts.set(kind, { ...file, bytes: raster.bytes });
+        } catch (error) {
+          if (!(error instanceof ReceiptRasterError)) throw error;
+          throw new MissingPresentationFields(['Comprobante de pago: ' + error.message + ' El original sigue disponible en Documentación.']);
+        }
         continue;
       }
       const label = kind.startsWith('payment_receipt') ? 'Comprobante de pago'
@@ -145,22 +153,8 @@ export async function renderCash(snapshot: {
     cashTotal: number.format(cashTotalInCents(paymentRows) / 100),
   });
   const attachments = kinds.flatMap(kind => {
-    const attachment = snapshot.documents.get(kind);
-    return attachment && !protectedReceipts.has(kind) ? [attachment] : [];
+    const attachment = preparedReceipts.get(kind) ?? snapshot.documents.get(kind);
+    return attachment ? [attachment] : [];
   });
-  const standard = await composeCashDossier(form, attachments, snapshot.contractFront);
-  if (!protectedReceipts.size) return standard;
-
-  const complete = await PDFDocument.load(standard, { updateMetadata: false });
-  const { default: JSZip } = await import('jszip');
-  const archive = new JSZip();
-  archive.file('expediente-caja.pdf', standard);
-  for (const [kind, bytes] of protectedReceipts) {
-    const name = kind.replace('payment_receipt', 'comprobante-pago').replace(/_/g, '-') + '-original.pdf';
-    archive.file(name, bytes);
-    // Embedded files are stored byte-for-byte. Their internal PDF protection is preserved.
-    await complete.attach(bytes, name, { mimeType: 'application/pdf', description: 'Comprobante original' });
-  }
-  archive.file('expediente-caja-con-adjuntos.pdf', await complete.save());
-  return archive.generateAsync({ type: 'uint8array', compression: 'STORE' });
+  return composeCashDossier(form, attachments, snapshot.contractFront);
 }

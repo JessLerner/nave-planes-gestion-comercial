@@ -44,7 +44,7 @@ class Rejected extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-type ActionBody = { id?: string; intent?: string; action?: string; revision?: string; fields?: unknown };
+type ActionBody = { id?: string; intent?: string; action?: string; revision?: string; fields?: unknown; confirmDelete?: boolean };
 
 async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'|'intent'>> & ActionBody) {
   const database = await pool.connect();
@@ -57,7 +57,7 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
     if (existing?.completed_at) { await database.query('commit'); return; }
     const selected = await database.query(
       `select o.external_id,o.cantada_source->>'revision' as revision ${scope}
-       and actor.role::text in ('admin','direccion','gerente') and o.id=$2 for update of o for share of actor`, [actor,body.id]);
+       and actor.role='admin' and o.id=$2 for update of o for share of actor`, [actor,body.id]);
     const sale = selected.rows[0];
     if (!sale) throw new Rejected(404,'Operación fuera de tu alcance.');
     const sourceId = String(sale.external_id).slice(sourcePrefix.length);
@@ -66,6 +66,10 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
     if (!revision || (!existing && revision !== sale.revision) || (existing && existing.operation_id !== body.id)) {
       throw new Rejected(409,'La revisión cambió. Volvé a abrir la operación.');
     }
+    const { rows: [dependent] } = await database.query(
+      'select 1 from public.presentation_drafts where operation_id=$1 union all select 1 from public.scoring_records where operation_id=$1 limit 1', [body.id],
+    );
+    if (dependent) throw new Rejected(409,'La operación tiene un expediente o Scoring vinculado y no puede eliminarse.');
     const editing = await database.query(
       'select 1 from public.cantada_changes where operation_id=$1 and applied_at is null',[body.id]);
     if (editing.rowCount) throw new Rejected(409,'La operación tiene una edición pendiente.');
@@ -89,11 +93,9 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
     if (!retained.rows[0].completed_at) {
       await database.query('delete from public.cantada_changes where operation_id=$1',[body.id]);
       await database.query('delete from public.parte_diario_submissions where operation_id=$1 or sale_id=$2',[body.id,sourceId]);
-      await database.query('delete from public.presentation_drafts where operation_id=$1',[body.id]);
       await database.query('delete from public.app_control_sale_receipts where operation_id=$1',[body.id]);
       await database.query('delete from public.source_sync_errors where source_key=$1',[sale.external_id]);
       await database.query('delete from public.cantadas_unresolved where source_key=$1',[sale.external_id]);
-      // Scoring records linked by operation_id follow the existing FK cascade.
       await database.query('delete from public.sales_operations where id=$1 and external_id=$2',[body.id,sale.external_id]);
       await database.query(
         "insert into public.cantada_activity(event_id,actor_id,action) values($1,$2,'delete') on conflict do nothing",[body.intent,actor]);
@@ -156,7 +158,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const actor = await pool.query('select role from public.profiles where id=$1', [identity.id]);
     const role = actor.rows[0]?.role;
     if (!['admin', 'direccion', 'gerente', 'supervisor'].includes(role)) return res.status(403).json({ success: false });
-    const canEdit = role !== 'supervisor';
+    const canEdit = role === 'admin';
     const editEnabled = process.env.NAVE_CANTADAS_EDIT_ENABLED === 'true' && !!process.env.NAVE_CANTADAS_WRITE_TOKEN &&
       !!process.env.APP_CONTROL_VENTAS_URL && !!process.env.NAVE_VENTAS_EXPORT_TOKEN;
     const deleteEnabled = process.env.NAVE_CANTADAS_DELETE_ENABLED === 'true' && !!process.env.NAVE_CANTADAS_DELETE_TOKEN && !!process.env.APP_CONTROL_VENTAS_URL;
@@ -258,6 +260,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (action !== 'edit' && action !== 'delete') throw new Rejected(400, 'Acción inválida.');
     if (action === 'edit' ? !editEnabled : !deleteEnabled) throw new Rejected(503, 'Esta acción aún requiere habilitación.');
     if (action === 'delete') {
+      if (body.confirmDelete !== true) throw new Rejected(400,'Confirmá explícitamente la eliminación.');
       await eraseOperation(identity.id, { ...body,id:body.id,intent:body.intent });
       return res.status(200).json({success:true});
     }
@@ -268,7 +271,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       await database.query('begin');
       const operation = await database.query(
         `select o.external_id,o.cantada_source,o.status,o.team_id,o.operation_date::text as operation_date
-         ${scope} and actor.role::text in ('admin','direccion','gerente') and o.id=$2
+         ${scope} and actor.role='admin' and o.id=$2
          and not exists(select 1 from public.cantada_erasures e where e.operation_id=o.id)
          for update of o for share of actor`, [identity.id, body.id]);
       const row = operation.rows[0];

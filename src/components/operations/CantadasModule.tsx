@@ -67,7 +67,7 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
     setBusy(true);
     setFeedback('');
     try {
-      await request(token, '', { id: draft.row.id, action: draft.action, intent: draft.intent, revision: draft.row.revision, fields: values });
+      await request(token, '', { id: draft.row.id, action: draft.action, intent: draft.intent, revision: draft.row.revision, fields: values, ...(draft.action === 'delete' ? { confirmDelete: true } : {}) });
       onSaved();
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : 'No se confirmó el cambio.');
@@ -269,7 +269,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
                 {row.issue && <span className="block text-amber-300">Revisar en Conciliación de ventas</span>}
               </FieldGroup>
               <FieldGroup index={7}>
-                {result.canEdit && <div className="flex items-center gap-1">
+                {user?.role === 'admin' && result.canEdit && <div className="flex items-center gap-1">
                   <button type="button" title={result.editEnabled && row.revision ? 'Editar operación' : 'Edición pendiente de habilitación o sincronización'}
                     aria-label="Editar operación" disabled={!result.editEnabled || !row.revision} onClick={() => open(row, 'edit')}
                     className="rounded p-1.5 text-blue-300 hover:bg-slate-800 disabled:opacity-40"><Pencil className="h-4 w-4" /></button>

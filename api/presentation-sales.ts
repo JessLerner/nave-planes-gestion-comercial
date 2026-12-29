@@ -15,6 +15,7 @@ export const eligibleSales = `
   join public.profiles supervisor on supervisor.id = $1 and supervisor.role = 'supervisor'
     and supervisor.team_id = team.id and supervisor.staff_member_id = team.supervisor_staff_id
   where sale.source_updated_at is not null
+    and not exists (select 1 from public.cantada_erasures erasure where erasure.operation_id=sale.id)
     and run.source_key = 'app_control_operaciones:id_ventas' and run.source_sheet = 'ID Ventas'
     and (run.imported_by = 'sync-app-control-sales' or (
       run.imported_by = 'nave-parte-diario' and exists (

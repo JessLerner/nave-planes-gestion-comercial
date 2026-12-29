@@ -169,7 +169,7 @@ export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Repo
   );
 }
 
-function GoalForm({ target, latest, token, periodId, brand, onSaved, onRefresh }: {
+export function GoalForm({ target, latest, token, periodId, brand, onSaved, onRefresh }: {
   target: CommercialGoalTarget; latest?: CommercialGoalRevision; token: string;
   periodId: string; brand: string; onSaved: () => void; onRefresh: () => void;
 }) {

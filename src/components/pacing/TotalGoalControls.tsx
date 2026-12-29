@@ -7,12 +7,14 @@ export type TotalGoalRevision = { id: string; team_id: string | null; kind: 'pro
 
 export type TotalGoalSnapshot = {key:string;token:string;rows:TotalGoalRevision[]};
 
-export function TotalGoalControls({ report, snapshot, setSnapshot }: {
-  report?: Report; snapshot: TotalGoalSnapshot|null; setSnapshot: (snapshot: TotalGoalSnapshot|null) => void;
+export function TotalGoalControls({ report, snapshot, setSnapshot, sectionLabel, onSaved }: {
+  report?: Report; snapshot: TotalGoalSnapshot|null; setSnapshot: (snapshot: TotalGoalSnapshot|null) => void; sectionLabel?: string; onSaved?: () => void;
 }) {
   const { user, session } = useAuth();
   const calendar = useOperationalCalendar();
-  const period = calendar.selected;
+  const period = sectionLabel && report
+    ? calendar.periods.find(item => item.start === report.period.start && item.end === report.period.end)
+    : calendar.selected;
   const token = session?.access_token;
   const key = period?.id;
   const director = user?.role === 'admin' || user?.role === 'direccion';
@@ -51,7 +53,7 @@ export function TotalGoalControls({ report, snapshot, setSnapshot }: {
       const data=await response.json();
       if(!response.ok) throw new Error(data.message);
       if(path.endsWith('calendar')) calendar.acceptSave(data.period);
-      setMessage('Guardado.');setRefresh(n=>n+1);
+      setMessage('Guardado.');setRefresh(n=>n+1);onSaved?.();
     } catch(error) {
       setMessage(error instanceof Error?error.message:'No se pudo guardar.');
     } finally {setBusy(false);}
@@ -62,7 +64,7 @@ export function TotalGoalControls({ report, snapshot, setSnapshot }: {
   });
   return <>
     <details open={open} onToggle={e=>setOpen(e.currentTarget.open)} className="rounded-xl border border-slate-700 bg-slate-900 p-4">
-      <summary className="cursor-pointer font-semibold">Configurar objetivo total y período</summary>
+      <summary className="cursor-pointer font-semibold">{sectionLabel ?? 'Configurar objetivo total y período'}</summary>
       {director && <label className="mt-2 flex gap-2">Acción <select className={field} value={action} onChange={e=>setAction(e.target.value)}>
         <option value="company">Meta de empresa</option><option value="team">Meta de equipo</option><option value="calendar">Período y exclusiones</option>
       </select></label>}

@@ -111,7 +111,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [locked, setLocked] = useState(false);
   const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
-  const [attachmentError, setAttachmentError] = useState<{ kind: string; message: string }>();
+  const [uploads, setUploads] = useState<Record<string, { phase: 'queued' | 'uploading' | 'processing' | 'error'; message?: string }>>({});
+  const [storedUploads, setStoredUploads] = useState<string[]>([]);
+  const [pending, setPending] = useState(0);
   const [panel, setPanel] = useState('ventas');
   const [cashAmounts, setCashAmounts] = useState<string[]>(() => cashMethods.map((_, index) => {
     const value = initial.sales_details?.cashPayments?.amounts[index];
@@ -147,12 +149,67 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const revisionRef = useRef(initial.sales_minute_revision);
   const inFlight = useRef<AbortController | null>(null);
   const contractRead = useRef<AbortController | null>(null);
-  const pendingUploads = useRef(Promise.resolve());
+  const writes = useRef(Promise.resolve());
+  const pendingCount = useRef(0);
+  const activeSlots = useRef(new Set<string>());
+  const blocked = useRef(Boolean(sale.confirmed_at));
+  const savedRef = useRef(initial);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; inFlight.current?.abort(); contractRead.current?.abort(); };
   }, []);
+
+  function enqueue(run: () => Promise<void>) {
+    setPending(++pendingCount.current);
+    const execute = async () => {
+      try { if (mounted.current) await run(); }
+      finally {
+        pendingCount.current--;
+        if (mounted.current) setPending(pendingCount.current);
+      }
+    };
+    writes.current = writes.current.then(execute, execute);
+  }
+
+  function lock() {
+    blocked.current = true;
+    setLocked(true);
+  }
+
+  function acceptRevision(revision: number) {
+    revisionRef.current = revision;
+    savedRef.current = { ...savedRef.current, sales_minute_revision: revision };
+    setSaved(savedRef.current);
+  }
+
+  async function refreshRevision(signal: AbortSignal) {
+    const response = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
+      headers: { Authorization: 'Bearer ' + token }, signal,
+    });
+    const { data }: { data?: Detail } = await response.json().catch(() => ({}));
+    if (response.ok && data?.id === sale.id && data.confirmed_at) {
+      blocked.current = true;
+      setConfirmed(true);
+      throw new Error('La presentación ya fue confirmada.');
+    }
+    if (!response.ok || data?.id !== sale.id || data.draft_status !== 'linked' || typeof data.sales_minute_revision !== 'number') {
+      if (response.ok || [401, 403, 404].includes(response.status)) lock();
+      throw new Error('No se pudo verificar la revisión vigente del borrador.');
+    }
+    const before = savedRef.current;
+    const sameFields = data.sales_method === before.sales_method && Object.keys(emptyDetails).every(key => {
+      const field = key as keyof SalesDetails;
+      return canonicalJson(data.sales_details?.[field] ?? emptyDetails[field]) === canonicalJson(before.sales_details?.[field] ?? emptyDetails[field]);
+    });
+    if (!sameFields) {
+      lock();
+      throw new Error('La minuta cambió en otra sesión. Volvé a abrir el borrador antes de guardar o adjuntar.');
+    }
+    acceptRevision(data.sales_minute_revision);
+    setFrontSaved(Boolean(data.has_contract_front));
+    setDocumentVersion(value => value + 1);
+  }
 
   const documentsUrl = endpoint + '/documents?id=' + encodeURIComponent(sale.id);
   const [documentVersion, setDocumentVersion] = useState(0);
@@ -175,7 +232,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'email_confirmation', label: 'Confirmación del mail', applicable: true },
     { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null },
   ];
-  const stored = (kind: string) => kind === 'contract' ? frontSaved : Boolean(documents.data?.kinds?.includes(kind));
+  const stored = (kind: string) => kind === 'contract' ? frontSaved : (storedUploads.includes(kind) || Boolean(documents.data?.kinds?.includes(kind)));
   const required = slots.filter(slot => slot.applicable === true);
   const missing = required.filter(slot => !stored(slot.kind));
   const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
@@ -185,7 +242,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const status = confirmed ? 'Confirmada en NAVE.Plan' : ready ? 'Lista para confirmar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
 
   async function confirm() {
-    if (inFlight.current || locked || confirmed || !ready) return;
+    if (inFlight.current || pendingCount.current || blocked.current || !ready) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setSaving(true);
@@ -199,9 +256,10 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       });
       const result = await response.json();
       if (!response.ok) {
-        if ([401, 403, 409].includes(response.status)) setLocked(true);
+        if ([401, 403, 409].includes(response.status)) lock();
         throw new Error(result.message || 'No se pudo confirmar la presentación.');
       }
+      blocked.current = true;
       setConfirmed(true);
       setFeedback('Confirmación interna registrada. Los PDF y el envío se gestionan por separado.');
       onConfirmed();
@@ -213,100 +271,87 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
   }
 
-  async function handleFront(file?: File, kind?: string) {
-    if (inFlight.current || (file && (locked || confirmed))) return;
-    setAttachmentError(undefined);
+  function queueDocument(file: File, kind: string) {
+    if (activeSlots.current.has(kind) || blocked.current || inFlight.current && !pendingCount.current) return;
+    activeSlots.current.add(kind);
+    setUploads(previous => ({ ...previous, [kind]: { phase: 'queued' } }));
+    enqueue(async () => {
+      try { await handleFront(file, kind); }
+      finally { activeSlots.current.delete(kind); }
+    });
+  }
+
+  async function handleFront(file: File | undefined, kind: string) {
     const controller = new AbortController();
-    inFlight.current = controller;
-    setSaving(true);
-    setFeedback('');
+    const url = kind === 'contract' ? endpoint + '/contract-front?id=' + encodeURIComponent(sale.id)
+      : documentsUrl + '&kind=' + encodeURIComponent(kind);
+    const authorization = { Authorization: 'Bearer ' + token };
+    const readTarget = () => fetch(url, { headers: authorization, signal: controller.signal });
+    if (file) inFlight.current = controller;
     try {
-      const url = kind ? documentsUrl + '&kind=' + encodeURIComponent(kind) : endpoint + '/contract-front?id=' + encodeURIComponent(sale.id);
-      const extension = file?.name.split('.').at(-1)?.toLowerCase();
-      const mime = file?.type && file.type !== 'application/octet-stream' ? file.type
-        : extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png'
-        : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : '';
-      const readTarget = () => fetch(url, {
-        headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
-      });
-      const fingerprint = async (response: Response) => {
-        if (response.status === 404) return 'missing';
-        if (!response.ok) return null;
-        const bytes = await response.arrayBuffer();
-        const hash = await crypto.subtle.digest('SHA-256', bytes);
-        return (response.headers.get('Content-Type') ?? '') + ':' + Array.from(new Uint8Array(hash)).join(',');
-      };
-      const upload = (revision: number) => fetch(url, {
-        method: 'PUT',
-        headers: {
-          Authorization: 'Bearer ' + token, 'Content-Type': kind ? mime : 'application/pdf',
-          'If-Match': '"' + revision + '"',
-        },
-        body: file,
-        signal: controller.signal,
-      });
-      const original = file ? await fingerprint(await readTarget()) : null;
-      let response = file ? await upload(revisionRef.current) : await readTarget();
-      if (file && response.status === 409) {
-        const current = await fetch(endpoint + '?id=' + encodeURIComponent(sale.id), {
-          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
-        });
-        const { data }: { data?: Detail } = await current.json().catch(() => ({}));
-        if (current.ok && data?.id === sale.id && data.draft_status === 'linked' && typeof data.sales_minute_revision === 'number') {
-          setFrontSaved(Boolean(data.has_contract_front));
-          setDocumentVersion(value => value + 1);
-          if (data.confirmed_at) {
-            setConfirmed(true);
-            throw new Error('La presentación ya fue confirmada.');
-          }
-          const sameFields = data.sales_method === saved.sales_method && Object.keys(emptyDetails).every(key => {
-            const field = key as keyof SalesDetails;
-            return canonicalJson(data.sales_details?.[field] ?? emptyDetails[field]) === canonicalJson(saved.sales_details?.[field] ?? emptyDetails[field]);
-          });
-          if (!sameFields) {
-            setLocked(true);
-            throw new Error('La minuta cambió. Volvé a abrir el borrador antes de adjuntar.');
-          }
-          const revision = data.sales_minute_revision;
-          revisionRef.current = revision;
-          setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
-          if (original === null || original !== await fingerprint(await readTarget())) {
-            throw new Error('Este adjunto cambió. Revisá el archivo guardado antes de decidir si lo reemplazás.');
-          }
-          response = await upload(revision);
-        }
-      }
-      if (!response.ok) {
-        if ([401, 403].includes(response.status)) setLocked(true);
-        const { message } = await response.json().catch(() => ({}));
-        throw new Error(message || 'No se pudo procesar el archivo.');
-      }
-      if (file) {
-        const { revision } = await response.json();
-        revisionRef.current = revision;
-        setSaved(previous => ({ ...previous, sales_minute_revision: revision }));
-        if (kind) setDocumentVersion(value => value + 1);
-        else {
-          setFrontSaved(true);
-          void readContractIdentity(true);
-        }
-        setFeedback(kind ? 'Adjunto guardado.' : 'Primera página guardada.');
-      } else {
+      if (!file) {
+        const response = await readTarget();
+        if (!response.ok) throw new Error('No se pudo recuperar el documento.');
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;
         link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] ?? 'documento.pdf';
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
       }
+      if (blocked.current) throw new Error('El borrador ya no admite cambios en esta sesión.');
+      setUploads(previous => ({ ...previous, [kind]: { phase: 'uploading' } }));
+      const extension = file.name.split('.').at(-1)?.toLowerCase();
+      const mime = file.type && file.type !== 'application/octet-stream' ? file.type
+        : extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png'
+        : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : '';
+      const upload = () => fetch(url, {
+        method: 'PUT',
+        headers: { ...authorization, 'Content-Type': kind === 'contract' ? 'application/pdf' : mime,
+          'If-Match': '"' + revisionRef.current + '"' },
+        body: file,
+        signal: controller.signal,
+      });
+      let response = await upload();
+      if (response.status === 409) {
+        await refreshRevision(controller.signal);
+        // Only retry an empty slot. A concurrent replacement must be reviewed explicitly.
+        if ((await readTarget()).status !== 404) {
+          throw new Error('Hay un archivo guardado. Revisalo antes de volver a elegir un reemplazo.');
+        }
+        response = await upload();
+        if (response.status === 409) {
+          await refreshRevision(controller.signal);
+          throw new Error('El borrador volvió a cambiar. Seleccioná este archivo para reintentar.');
+        }
+      }
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) lock();
+        const { message } = await response.json().catch(() => ({}));
+        throw new Error(message || 'No se pudo procesar el archivo.');
+      }
+      setUploads(previous => ({ ...previous, [kind]: { phase: 'processing' } }));
+      const { revision } = await response.json();
+      if (controller.signal.aborted) return;
+      acceptRevision(revision);
+      if (kind === 'contract') {
+        setFrontSaved(true);
+        void readContractIdentity(true);
+      } else setStoredUploads(previous => [...new Set([...previous, kind])]);
+      setUploads(previous => {
+        const next = { ...previous };
+        delete next[kind];
+        return next;
+      });
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (mounted.current && !controller.signal.aborted) {
         const message = error instanceof Error ? error.message : 'Error al recuperar el documento.';
-        setAttachmentError({ kind: kind ?? 'contract', message });
+        if (file) setUploads(previous => ({ ...previous, [kind]: { phase: 'error', message } }));
+        else setFeedback(message);
       }
     } finally {
-      inFlight.current = null;
-      if (!controller.signal.aborted) setSaving(false);
+      if (file) inFlight.current = null;
     }
   }
 
@@ -381,41 +426,50 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const titularDifferent = extracted.identity.contractHolder && sale.client_name &&
     normalizeForComparison(extracted.identity.contractHolder) !== normalizeForComparison(sale.client_name);
 
-  async function save(event: React.FormEvent<HTMLFormElement>) {
+  function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || locked || confirmed || !method || !changed) return;
+    if (blocked.current || saving || !method || !changed) return;
     if (cashDirty) { setCashProblem('Conciliá los importes de Caja antes de guardar.'); return; }
-    const controller = new AbortController();
-    inFlight.current = controller;
     setSaving(true);
-    setFeedback('');
-    try {
-      const response = await fetch(endpoint, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: revisionRef.current, salesDetails: details }),
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (!response.ok) {
-        if ([401, 403, 404, 409].includes(response.status)) setLocked(true);
-        setFeedback(response.status === 409
-          ? 'La minuta cambió. Volvé a seleccionar la cantada para recuperar la revisión vigente.'
-          : draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
-        return;
+    setFeedback(pendingCount.current ? 'Guardado en cola.' : 'Guardando minuta…');
+    enqueue(async () => {
+      const controller = new AbortController();
+      inFlight.current = controller;
+      try {
+        if (blocked.current) throw new Error('El borrador ya no admite cambios en esta sesión.');
+        const write = () => fetch(endpoint, {
+          method: 'PATCH',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ operationId: sale.id, salesMethod: method, revision: revisionRef.current, salesDetails: details }),
+          signal: controller.signal,
+        });
+        let response = await write();
+        if (response.status === 409) {
+          await refreshRevision(controller.signal);
+          response = await write();
+          if (response.status === 409) {
+            await refreshRevision(controller.signal);
+            throw new Error('El borrador volvió a cambiar. Volvé a guardar para reintentar.');
+          }
+        }
+        if (!response.ok) {
+          if ([401, 403, 404].includes(response.status)) lock();
+          throw new Error(draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
+        }
+        const { data }: { data: Minute } = await response.json();
+        if (controller.signal.aborted) return;
+        revisionRef.current = data.sales_minute_revision;
+        savedRef.current = data;
+        setSaved(data);
+        setDetails(current => current === details ? { ...emptyDetails, ...data.sales_details } : current);
+        setFeedback('Minuta guardada.');
+      } catch (error) {
+        if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'No se pudo confirmar el guardado de la minuta.');
+      } finally {
+        inFlight.current = null;
+        if (!controller.signal.aborted) setSaving(false);
       }
-      const { data }: { data: Minute } = await response.json();
-      if (controller.signal.aborted) return;
-      revisionRef.current = data.sales_minute_revision;
-      setSaved(data);
-      setDetails({ ...emptyDetails, ...data.sales_details });
-      setFeedback('Minuta guardada.');
-    } catch {
-      if (!controller.signal.aborted) setFeedback('No se pudo confirmar el guardado de la minuta.');
-    } finally {
-      inFlight.current = null;
-      if (!controller.signal.aborted) setSaving(false);
-    }
+    });
   }
 
   return <form method="post" action={endpoint} aria-labelledby="sales-minute-title" className="space-y-5" onSubmit={save}>
@@ -423,8 +477,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <h4 className="font-semibold">Documentación</h4>
       {documents.data ? <>
         <span className="text-slate-300">{required.length - missing.length} de {required.length} requisitos aplicables cargados</span>
-        <progress aria-label="Progreso documental" className="h-3 min-w-24 flex-1 accent-blue-500" max={100} value={progress} />
+        <progress aria-label="Progreso documental" className={'h-3 min-w-24 flex-1 ' + (progress === 100 ? 'accent-emerald-500' : 'accent-blue-500')} max={100} value={progress} />
         <strong>{progress}%</strong>
+        {pending > 0 && <span role="status">{pending} {pending === 1 ? 'escritura pendiente' : 'escrituras pendientes'}</span>}
       </> : <span role="status">{documents.error || 'Consultando archivos guardados…'}</span>}
       <span className={confirmed || ready ? 'rounded-full bg-emerald-950 px-3 py-1 text-emerald-200' : 'rounded-full bg-blue-950 px-3 py-1 text-blue-200'}>{status}</span>
     </div>
@@ -449,7 +504,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
               <dd className="font-medium">{value?.trim() || 'Pendiente'}</dd>
             </div>)}
           </dl>
-          <fieldset disabled={saving || locked || confirmed} className="grid gap-2 sm:grid-cols-2">
+          <fieldset disabled={confirmed} className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 font-semibold">Importes de comprobantes revisados</legend>
             <label>Medio de pago
               <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
@@ -491,7 +546,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
             </label>}
             <button type="button" onClick={reviewCashPayments} className="self-end rounded border border-slate-600 p-2">Conciliar importes</button>
           </fieldset>
-          <DocumentFields fields={presentationCashFields} values={details.documentFields} disabled={saving || locked || confirmed}
+          <DocumentFields fields={presentationCashFields} values={details.documentFields} disabled={confirmed}
             onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
           {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}
           <p className="text-slate-300">El importe acreditado se usa en Caja y en la Minuta.</p>
@@ -501,7 +556,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
     <details className="rounded border border-slate-700 p-3">
       <summary className="cursor-pointer font-medium">Datos adicionales para el expediente</summary>
-      <DocumentFields fields={presentationMinuteFields} values={details.documentFields} disabled={saving || locked || confirmed}
+      <DocumentFields fields={presentationMinuteFields} values={details.documentFields} disabled={confirmed}
         onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
     </details>
     <dl className="grid gap-2 sm:grid-cols-2">
@@ -511,7 +566,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <div><dt>Modelo</dt><dd>{sale.model ?? 'Pendiente de confirmar'}</dd></div>
     </dl>
     <label htmlFor="sales-minute-method" className="block">Forma de venta</label>
-    <select id="sales-minute-method" name="salesMethod" required disabled={saving || locked || confirmed} value={method}
+    <select id="sales-minute-method" name="salesMethod" required disabled={confirmed} value={method}
       onChange={event => { setMethod(event.target.value); setFeedback(''); }}
       className="rounded border border-slate-600 bg-slate-900 p-2 text-white">
       <option value="" disabled>Seleccioná la forma confirmada</option>
@@ -519,7 +574,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <option value="presencial">Presencial</option>
       <option value="hogar">Hogar</option>
     </select>
-    <fieldset disabled={saving || locked || confirmed} className="grid gap-3 sm:grid-cols-2">
+    <fieldset disabled={confirmed} className="grid gap-3 sm:grid-cols-2">
       <label>Teléfono alternativo
         <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-white" type="tel" maxLength={40} value={details.alternatePhone}
           onChange={event => setDetails({ ...details, alternatePhone: event.target.value })} />
@@ -563,7 +618,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       {differences.length > 0 && <p role="status" className="text-amber-200">Se conservaron los datos del borrador. Revisá las diferencias del frente en {differences.join(', ')}.</p>}
       {frontSaved && <button type="button" disabled={saving || extracting} onClick={() => void readContractIdentity()} className="rounded border border-slate-600 px-3 py-2 disabled:opacity-50">{extracting ? 'Extrayendo datos…' : 'Extraer datos del contrato'}</button>}
     </fieldset>
-    <button type="submit" disabled={saving || locked || !method || !changed}
+    <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">
       {saving ? 'Guardando minuta…' : 'Guardar minuta'}
     </button>
@@ -574,31 +629,33 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         <ul className="divide-y divide-slate-800">
           {slots.map(({ kind, label, applicable }) => {
             const loaded = stored(kind);
-            const error = attachmentError?.kind === kind ? attachmentError.message : null;
+            const upload = uploads[kind];
+            const error = upload?.message;
+            const busy = Boolean(upload && upload.phase !== 'error');
             const isContract = kind === 'contract';
-            const status = error ? 'Error' : applicable === false ? 'No aplica' : loaded ? 'Cargado'
+            const status = error ? 'Error' : upload?.phase === 'queued' ? 'En cola'
+              : upload?.phase === 'uploading' ? 'Cargando' : upload?.phase === 'processing' ? 'Procesando' : applicable === false ? 'No aplica' : loaded ? 'Cargado'
               : !documents.data ? 'Sin verificar' : applicable === null ? 'Por determinar' : 'Pendiente';
             return <li key={kind} className="flex flex-wrap items-center gap-2 px-4 py-3">
               <FileText size={18} className="shrink-0 text-blue-300" />
               <div className="min-w-32 flex-1">
                 <p className="font-medium">{label}</p>
                 {loaded && isContract && <small className="text-slate-400">Primera página guardada</small>}
+                {busy && upload?.phase !== 'queued' && <progress aria-label={'Procesando ' + label} className="block h-2 w-full accent-blue-500" />}
                 {error && <p role="alert" className="mt-1 break-words text-xs text-rose-300">{error}</p>}
               </div>
               <span className={'rounded-full px-2 py-1 text-xs ' + (error ? 'bg-rose-950 text-rose-200' : status === 'Cargado' ? 'bg-emerald-950 text-emerald-200' : status === 'No aplica' ? 'bg-slate-800 text-slate-300' : 'bg-amber-950 text-amber-200')}>{status}</span>
-              {loaded && <button type="button" disabled={saving} aria-label={'Ver ' + label}
-                onClick={() => void handleFront(undefined, isContract ? undefined : kind)}
+              {loaded && <button type="button" aria-label={'Ver ' + label}
+                onClick={() => void handleFront(undefined, kind)}
                 className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1"><Download size={14} /> Ver</button>}
               {applicable === true && !confirmed && !locked && <label className={'relative flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 focus-within:ring-2 focus-within:ring-blue-300 ' + (loaded ? 'border border-slate-600' : 'bg-blue-600 text-white')}>
                 <Upload size={14} /> {loaded ? 'Reemplazar' : 'Cargar'}
-                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" type="file" disabled={saving}
+                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" type="file" disabled={busy}
                   accept={isContract ? 'application/pdf,.pdf' : 'application/pdf,image/png,image/jpeg'}
                   onChange={event => {
                     const file = event.currentTarget.files?.[0];
                     event.currentTarget.value = '';
-                    if (file) pendingUploads.current = pendingUploads.current.then(async () => {
-                      if (mounted.current) await handleFront(file, isContract ? undefined : kind);
-                    });
+                    if (file) queueDocument(file, kind);
                   }} />
               </label>}
             </li>;
@@ -627,7 +684,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <div className="flex flex-col gap-2">
         <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
           className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50">Guardar borrador</button>
-        <button type="button" disabled={saving || locked || confirmed || !ready} onClick={() => void confirm()}
+        <button type="button" disabled={pending > 0 || saving || locked || confirmed || !ready} onClick={() => void confirm()}
           className="flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-white disabled:opacity-50"><Check size={16} /> Confirmar en NAVE.Plan</button>
       </div>
       <p role="status" className="lg:col-span-3">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>

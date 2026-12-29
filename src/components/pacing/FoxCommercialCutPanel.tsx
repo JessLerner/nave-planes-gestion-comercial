@@ -6,9 +6,9 @@ import { formatOperationalDate } from '../../utils/operationalCalendar';
 
 const number = new Intl.NumberFormat('es-AR');
 
-export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, currentMonth, onOpenFox, allCrm }:  {
+export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, currentMonth, onOpenFox, allCrm, alertsOnly }:  {
   month: string; currentMonth: string; managerId: string;
-  allCrm?: boolean;
+  allCrm?: boolean; alertsOnly?: boolean;
   teamIds: readonly string[]; sellerId: string; onOpenFox: () => void;
 }) {
   const { session } = useAuth();
@@ -51,7 +51,7 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, cur
       {month === currentMonth && <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>}
     </div>
     {cut ? <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-      {rows.map(([label, count]) => <div key={label}>
+      {rows.filter(([label]) => !alertsOnly || label === 'Sin gestión').map(([label, count]) => <div key={label}>
         <dt className="text-xs text-slate-400">{label}</dt>
         <dd className="text-sm font-semibold tabular-nums">{number.format(count)}</dd>
       </div>)}

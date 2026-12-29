@@ -22,6 +22,7 @@ export type Report = {
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
   sales: Sale[];
+  confirmations?: Sale[] | null;
   today: string;
   month: string;
   periods: { id: string; start: string; end: string }[];
@@ -194,7 +195,7 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
       </>}
-      {report && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} compact={user?.role === 'supervisor' || user?.role === 'gerente'} />}
+      {report && user?.role !== 'supervisor' && user?.role !== 'gerente' && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
       {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox}
         expandTeams={user?.role === 'gerente'}
         goalControls={user?.role === 'supervisor' || user?.role === 'gerente'
@@ -250,6 +251,8 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   for (const seller of sellers) productivity[Math.min(2, salesBySeller.get(sellerKey(seller)) ?? 0)]++;
   const brands = new Map<string, number>();
   for (const sale of sales) brands.set(sale.brand, (brands.get(sale.brand) ?? 0) + sale.count);
+  const presented = report.confirmations?.filter(row => teamIds.has(row.team_id) && (!sellerId || row.seller_id === sellerId));
+  if (goalControls) for (const row of presented ?? []) if (!brands.has(row.brand)) brands.set(row.brand, 0);
   const unassigned = count(sales.filter(sale => sale.seller_id === null));
 
   return (
@@ -258,18 +261,20 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
         {formatDate(period.start)} al {formatDate(period.end)}
         {!report.periods.some(item => item.start === period.start && item.end === period.end) ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
       </p>
-      {teams.length > 0 && <AdministrativeOverview
+      {!goalControls && teams.length > 0 && <AdministrativeOverview
         report={{ ...report, overview: undefined, teams, sellers, sales }}
         scoped={{ target }}
         officialId={report.periods.find(item => item.start === period.start && item.end === period.end)?.id} />}
       <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-3">
         <p className={`${section} p-3`}>Parte Diario · Cobertura de Cantadas sin confirmar</p>
-        <p className={`${section} p-3`}>Presentadas · Sin fuente de envíos fechados</p>
+        <p className={`${section} p-3`}>Presentadas · {report.confirmations ? "Confirmaciones vigentes por fecha de confirmación" : "No disponible"}</p>
         <p className={`${section} p-3`}>Scoring · Observaciones fuera del conteo de ventas</p>
       </section>
-      <FoxCommercialCutPanel month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
-        teamIds={foxScopeAvailable ? [...new Set(foxTeams)] : []}
-        sellerId={sellerId} onOpenFox={onOpenFox} />
+      {goalControls ? <LevelMetrics compact report={report} manager={managerId} team={teamId} seller={sellerId}
+        fox={<FoxCommercialCutPanel alertsOnly month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
+          teamIds={foxScopeAvailable ? [...new Set(foxTeams)] : []} sellerId={sellerId} onOpenFox={onOpenFox} />} />
+        : <FoxCommercialCutPanel month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
+          teamIds={foxScopeAvailable ? [...new Set(foxTeams)] : []} sellerId={sellerId} onOpenFox={onOpenFox} />}
       {teams.length === 0 ? <p role="status">No hay equipos comerciales en tu alcance.</p> : (
         <>
 
@@ -306,7 +311,17 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                             <ul>
                               {sellers.filter(seller => seller.team_id === team.id).map(seller =>
                                 <li key={seller.id}>{seller.name} · {salesBySeller.get(sellerKey(seller))
-                                  ?? (report.sales_coverage_certified ? 0 : 'Sin dato')}</li>)}
+                                  ?? (report.sales_coverage_certified ? 0 : 'Sin dato')}
+                                  {officialPeriod && team.id !== 'exception' && <details onToggle={event => {
+                                    if (event.currentTarget.open) setEditingSeller(sellerKey(seller));
+                                    else setEditingSeller(value => value === sellerKey(seller) ? '' : value);
+                                  }}>
+                                    <summary className="cursor-pointer text-blue-300">Metas por marca</summary>
+                                    {editingSeller === sellerKey(seller) && <SellerGoals key={officialPeriod.id}
+                                      periodId={officialPeriod.id} sellerId={seller.id} teamId={team.id} coverageCertified={report.sales_coverage_certified === true}
+                                      sales={sales.filter(row => row.seller_id === seller.id && row.team_id === team.id)} />}
+                                  </details>}
+                                </li>)}
                             </ul>
                           </div>
                         </details> : team.name}
@@ -314,9 +329,9 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                           {team.supervisor}{team.manager && ` · ${team.manager}`}
                         </span>}
                       </th>
-                      <td className={cell}>{team.size}</td><td className={cell}>{team.sales}</td>
+                      <td className={cell}>{team.size}</td><td className={cell}>{team.sales || (goalControls && !report.sales_coverage_certified ? "—" : 0)}</td>
                       <td className={cell}>{team.target ?? (team.suggested !== null ? `Sugerido: ${team.suggested}` : '—')}</td>
-                      <td className={cell}>{period.open && elapsed > 0
+                      <td className={cell}>{period.open && elapsed > 0 && (!goalControls || team.sales > 0 || report.sales_coverage_certified)
                         ? (commercialIndicators(team.sales, team.target, elapsed, days.totalWorkingDays)?.projectedSales ?? '—') : '—'}</td>
                     </tr>
                   ))}
@@ -324,7 +339,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               </table>
             </div>
           </section>
-          {currentRoster.length > 0 && (
+          {!expandTeams && currentRoster.length > 0 && (
             <section className={`${section} p-4`} aria-labelledby="commercial-current-roster">
               <h3 id="commercial-current-roster" className="font-semibold">Vendedores activos hoy</h3>
               {teams.map(team => {
@@ -339,9 +354,9 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               })}
             </section>
           )}
-          <section className={section} aria-labelledby="commercial-sellers">
+          {!expandTeams && <section className={section} aria-labelledby="commercial-sellers">
             <h3 id="commercial-sellers" className="p-4 font-semibold">{period.open ? "Vendedores activos" : "Vendedores con ventas atribuidas"}</h3>
-            {period.open && sellers.length > 0 && (
+            {!goalControls && period.open && sellers.length > 0 && (
               <p className="px-4 pb-3 text-sm text-slate-300">
                 {report.sales_coverage_certified === true ? productivity[0] + ' sin ventas · ' : ''} {productivity[1]} con 1 venta · {productivity[2]} con 2 o más
               </p>
@@ -350,16 +365,20 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-slate-300">
-                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>Meta individual</th></tr>
+                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>{goalControls ? "Meta base de Legajos" : "Meta individual"}</th>{goalControls && <th scope="col" className={cell}>Avance sobre meta base</th>}</tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {sellers.map(seller => (
+                    {sellers.map(seller => {
+                      const units = salesBySeller.get(sellerKey(seller));
+                      const target = configuredTarget(seller.individual_target);
+                      const measured = units ?? (report.sales_coverage_certified ? 0 : null);
+                      return (
                       <tr key={sellerKey(seller)}>
                         <th scope="row" className="px-4 py-3 text-left font-medium">
                           {seller.name}
                           <span className="block text-xs text-slate-400">{teams.find(team => team.id === seller.team_id)?.name}</span>
                         </th>
-                        <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? 0}</td>
+                        <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? (goalControls && !report.sales_coverage_certified ? "—" : 0)}</td>
                         <td className={cell}>
                           {configuredTarget(seller.individual_target) ?? '—'}
                           {goalControls && officialPeriod && seller.team_id !== 'exception' && <details
@@ -370,21 +389,31 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                             }}>
                             <summary className="cursor-pointer text-blue-300">Metas por marca</summary>
                             {editingSeller === sellerKey(seller) && <SellerGoals key={officialPeriod.id}
-                              periodId={officialPeriod.id} sellerId={seller.id} teamId={seller.team_id} />}
+                              periodId={officialPeriod.id} sellerId={seller.id} teamId={seller.team_id} coverageCertified={report.sales_coverage_certified === true}
+                              sales={sales.filter(row => row.seller_id === seller.id && row.team_id === seller.team_id)} />}
                           </details>}
                         </td>
+                        {goalControls && <td className={cell}>
+                          {target != null && target > 0 && measured != null
+                            ? <><span>{Math.round(measured / target * 100)}% · {measured} de {target}</span>
+                              <progress aria-label="Avance hacia la meta" className="ml-2 w-16 accent-cyan-400"
+                                max={target} value={Math.min(measured, target)} /></>
+                            : '—'}
+                        </td>}
                       </tr>
-                    ))}
+                    ); })}
                   </tbody>
                 </table>
               </div>
             )}
-          </section>
+          </section>}
           {brands.size > 0 && <section className={`${section} p-4`}>
             <h3 className="font-semibold">Ventas por marca</h3>
             <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-sm text-slate-300">
               {[...brands].sort(([first], [second]) => first.localeCompare(second, 'es')).map(([brand, value]) => (
-                <li key={brand}>{brand} <strong className="text-white">{value}</strong></li>
+                <li key={brand}>{brand} <strong className="text-white">{value || (goalControls && !report.sales_coverage_certified ? '—' : 0)}</strong>
+                  {goalControls && <> · Presentadas {presented ? count(presented.filter(row => row.brand === brand)) : '—'}</>}
+                </li>
               ))}
             </ul>
           </section>}

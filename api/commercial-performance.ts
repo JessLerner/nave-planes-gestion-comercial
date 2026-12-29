@@ -51,7 +51,28 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const result = await pool.query(commercialPerformanceQuery, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
       context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open, !period.open && period.target === null && month === today.slice(0, 7)]);
 
-    return res.status(200).json({ ...result.rows[0], period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
+    const report = result.rows[0];
+    const visibleSellerTeams = new Set<string>(report.sellers.map((seller: { id: string; team_id: string }) => seller.team_id + "/" + seller.id));
+    const confirmations = ['supervisor', 'gerente'].includes(context.actor.role ?? '')
+      ? await pool.query(`
+          select o.team_id, o.seller_id, o.brand, count(distinct c.operation_id)::integer as count
+          from presentation_private.effective_confirmations c
+          join public.sales_operations o on o.id = c.operation_id
+          where o.team_id = any($1::uuid[])
+            and c.confirmed_at >= ($2::date::timestamp at time zone 'America/Argentina/Buenos_Aires')
+            and c.confirmed_at < (($3::date + 1)::timestamp at time zone 'America/Argentina/Buenos_Aires')
+            and now() is not null
+          group by o.team_id, o.seller_id, o.brand
+        `, [
+          report.teams.filter((team: { id: string }) => team.id !== 'exception').map((team: { id: string }) => team.id),
+          period.start,
+          period.end < today ? period.end : today,
+        ]).then(result => result.rows.map(row => ({
+          ...row,
+          seller_id: visibleSellerTeams.has(row.team_id + "/" + row.seller_id) ? row.seller_id : null,
+        }))).catch(() => null)
+      : undefined;
+    return res.status(200).json({ ...report, confirmations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
   } catch {
     return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
   }

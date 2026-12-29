@@ -3,8 +3,9 @@ import { useAuth } from '../../auth/AuthProvider';
 import { COMMERCIAL_GOAL_BRANDS, type CommercialGoalsReport } from '../../utils/commercialGoals';
 import { GoalForm } from './CommercialGoalsPanel';
 
-export function SellerGoals({ periodId, sellerId, teamId }: {
+export function SellerGoals({ periodId, sellerId, teamId, sales, coverageCertified }: {
   periodId: string; sellerId: string; teamId: string;
+  sales: readonly { brand: string; count: number }[]; coverageCertified: boolean;
 }) {
   const token = useAuth().session?.access_token;
   const [brand, setBrand] = useState<string>(COMMERCIAL_GOAL_BRANDS[0]);
@@ -27,6 +28,9 @@ export function SellerGoals({ periodId, sellerId, teamId }: {
   const { history, targets, periods } = result.data;
   const open = periods.some(period => period.id === periodId && period.open);
   const refresh = () => setRevision(value => value + 1);
+  const observed = sales.filter(row => row.brand.toLocaleLowerCase('es') === brand.toLocaleLowerCase('es'))
+    .reduce((sum, row) => sum + row.count, 0);
+  const units = observed || (coverageCertified ? 0 : null);
   return <div className="grid gap-2 text-left">
     <label>Marca <select value={brand} onChange={event => setBrand(event.target.value)}
       className="rounded border border-slate-700 bg-slate-950 p-1">
@@ -37,7 +41,10 @@ export function SellerGoals({ periodId, sellerId, teamId }: {
       const latest = history.find(row => row.kind === kind && row.brand === brand && row.recipient_id === sellerId && row.team_id === teamId);
       if (!target && !latest) return null;
       return <div key={kind}>
-        <p>{kind === 'assigned_seller' ? 'Asignada' : 'Sugerida'} · {latest?.value ?? 'Sin meta'}</p>
+        <p>{kind === 'assigned_seller' ? 'Meta asignada por marca' : 'Propuesta por marca'} · {latest?.value ?? 'Sin meta'}</p>
+        {kind === 'assigned_seller' && latest && <p>
+          Cumplimiento · {latest.value > 0 && units != null ? Math.round(units / latest.value * 100) + '%' : '—'}
+        </p>}
         {target?.editable && open && <GoalForm key={[brand, kind, latest?.id].join('/')} target={target}
           latest={latest} token={token} periodId={periodId} brand={brand} onRefresh={refresh} onSaved={refresh} />}
       </div>;

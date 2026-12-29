@@ -2,8 +2,8 @@ import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
 
-export function LevelMetrics({ report, manager, team, seller, compact = false }: {
-  report: Report; manager: string; team: string; seller: string; compact?: boolean;
+export function LevelMetrics({ report, manager, team, seller, compact = false, fox }: {
+  report: Report; manager: string; team: string; seller: string; compact?: boolean; fox?: React.ReactNode;
 }) {
   const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
   const ids = new Set(teams.map(t => t.id));
@@ -64,9 +64,9 @@ export function LevelMetrics({ report, manager, team, seller, compact = false }:
     ['Meta y cumplimiento', goal == null ? null : goal > 0 && (total > 0 || report.sales_coverage_certified)
       ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
     cards[2],
-    ['Presentadas', null],
-    ['Scoring OK', sum('approved')],
-    ['Rechazos', sum('rejected')],
+    ['Presentadas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
+    ['Scoring OK', null],
+    ['Rechazos', null],
   ] as const;
   const alerts = [
     ['Vendedores con 0 o 1 plan', compact && zeroPlans != null && onePlan != null
@@ -75,20 +75,41 @@ export function LevelMetrics({ report, manager, team, seller, compact = false }:
     ['Anuladas', null],
     ['Vencidas reemplazables', null],
   ] as const;
-  const visibleCards = compact ? [...results, ...alerts] : cards;
+  const compactCards = (items: readonly (readonly [string, string | number | null | undefined])[]) =>
+    <dl className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+      {items.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-3">
+        <dt className="text-sm text-slate-300">{label}</dt>
+        <dd className="mt-2 font-semibold tabular-nums"
+          style={label === 'Vendedores con 0 o 1 plan' && zeroPlans != null && onePlan != null ? riskColor(zeroPlans + onePlan) : undefined}>
+          {value ?? 'No disponible'}
+        </dd>
+      </div>)}
+    </dl>;
+  if (compact) return <>
+    <section aria-label="Resultados" className="space-y-2">
+      <h3 className="font-semibold">Resultados</h3>
+      {compactCards(results)}
+    </section>
+    <section aria-label="Alertas" className="space-y-2">
+      <h3 className="font-semibold">Alertas</h3>
+      {compactCards(alerts)}
+      {fox}
+      <p className="text-xs text-slate-400">Señas sin fuente certificada. Scoring requiere cobertura y vínculos SX verificables.</p>
+    </section>
+  </>;
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">
     <h3 className="text-lg font-semibold">Indicadores del nivel seleccionado</h3>
     <dl className={compact ? "grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6" : "grid gap-3 sm:grid-cols-2 xl:grid-cols-4"}>
-      {visibleCards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
+      {cards.map(([label, value]) => <div key={label} className="rounded-xl border border-sky-800/70 bg-gradient-to-br from-sky-950 to-slate-900 p-4">
         <dt className="text-sm text-slate-300">{label}</dt>
-        <dd className="mt-2 text-xl font-semibold tabular-nums" style={label === 'Vendedores con 0 o 1 plan' && zeroPlans != null && onePlan != null ? riskColor(zeroPlans + onePlan) : label.startsWith('Vendedores con') && typeof value === 'number' ? riskColor(value) : undefined}>{value ?? 'No disponible'}</dd>
+        <dd className="mt-2 text-xl font-semibold tabular-nums" style={label.startsWith('Vendedores con') && typeof value === 'number' ? riskColor(value) : undefined}>{value ?? 'No disponible'}</dd>
       </div>)}
     </dl>
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-      <h4 className="font-medium">Ventas y scoring aprobado por marca</h4>
+      <h4 className="font-medium">{compact ? "Ventas por marca" : "Ventas y scoring aprobado por marca"}</h4>
       {byBrand.size ? <ul className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {[...byBrand].sort(([a], [b]) => a.localeCompare(b)).map(([brand, counts]) => <li key={brand} className="rounded bg-slate-950 p-2 text-sm">
-          <strong>{brand}</strong> · {counts.sales} ventas · {operations ? counts.approved : '—'} aprobadas
+          <strong>{brand}</strong> · {counts.sales} ventas{!compact && (' · ' + (operations ? counts.approved : '—') + ' aprobadas')}
         </li>)}
       </ul> : <p className="mt-2 text-sm text-slate-400">Sin registros para este alcance.</p>}
     </div>

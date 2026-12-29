@@ -4,6 +4,7 @@ export const presentationMinuteFields = {
   birthDate: 'Fecha de nacimiento', taxId: 'CUIL o CUIT', address: 'Domicilio',
   city: 'Ciudad', province: 'Provincia', postalCode: 'Código postal', contractPhone: 'Teléfono del contrato',
   email1: 'Mail 1', email2: 'Mail 2', contactWindow: 'Franja horaria de contacto',
+  debitHolderDiffers: '¿El titular del débito automático difiere del titular del contrato?',
   usedCar: '¿Entrega auto usado?', tradeMode: 'Modalidad del usado', tradeCondition: 'Estado del usado',
   tradeBrand: 'Marca del usado', tradeModel: 'Modelo del usado', tradeVersion: 'Versión del usado',
   tradeYear: 'Año del usado', tradePlate: 'Patente', tradeMileage: 'Kilometraje',
@@ -20,7 +21,7 @@ export const presentationCashFields = {
 export const presentationFieldChoices: Readonly<Record<string, readonly string[]>> = {
   consumer: ['Consumidor final', 'Responsable inscripto'],
   contactWindow: ['Por la mañana', 'Al mediodía', 'Por la tarde'],
-  usedCar: ['Sí', 'No'], subscriptionDiscount: ['Sí', 'No'], paymentHolderDiffers: ['Sí', 'No'],
+  usedCar: ['Sí', 'No'], subscriptionDiscount: ['Sí', 'No'], paymentHolderDiffers: ['Sí', 'No'], debitHolderDiffers: ['Sí', 'No'],
   tradeMode: ['Llave x llave', 'No aplica'], tradeCondition: ['Sin prenda', 'Prendado', 'Otro'],
 };
 export type PresentationManualFields = Partial<Record<keyof typeof presentationMinuteFields | keyof typeof presentationCashFields, string>>;

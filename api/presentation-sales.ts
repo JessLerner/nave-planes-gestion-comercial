@@ -69,6 +69,9 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
   (select c.confirmed_at from presentation_private.effective_confirmations c where c.operation_id=sale.id) as confirmed_at
   ${eligibleSales} and sale.id = $2`;
 
+// NOW() is STABLE and keeps this read outside Hyperdrive's query cache.
+const freshDetailSale = 'select detail.*, now() as observed_at from (' + detailSale + ') detail';
+
 const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at
   ${eligibleSales.replace('  where sale.source_updated_at', '  join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
   order by confirmation.confirmed_at desc, sale.id`;
@@ -198,7 +201,7 @@ export function parseCashPayments(value: unknown) {
       input.amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0) !== input.reviewedTotal) return false;
   const funding = input.mercadoPagoFunding;
   if (funding !== undefined && (!input.amounts[3] || (funding !== 'card' && funding !== 'without_card'))) return false;
-  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, mercadoPagoFunding: funding };
+  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, mercadoPagoFunding: funding === 'card' || funding === 'without_card' ? funding : undefined };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -245,9 +248,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!draft.operation_id) return res.status(409).json({ success: false, message: 'El Legajo del vínculo existente requiere revisión.' });
       return res.status(200).json({ success: true, data: draft });
     }
-    const result = id ? await pool.query(detailSale, [actor.id, id]) : await pool.query(req.query?.view === 'confirmed' ? listConfirmed : req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
+    const result = id ? await pool.query(freshDetailSale, [actor.id, id]) : await pool.query(req.query?.view === 'confirmed' ? listConfirmed : req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
     if (id && !result.rows.length) return res.status(404).json({ success: false });
-    return res.status(200).json({ success: true, data: id ? result.rows[0] : result.rows });
+    if (!id) return res.status(200).json({ success: true, data: result.rows });
+    const { observed_at: _observedAt, ...data } = result.rows[0];
+    return res.status(200).json({ success: true, data });
   } catch (error) {
     const code = (error as { code?: string }).code;
     if (code !== '42703' && code !== '42P01') throw error;
@@ -267,7 +272,7 @@ export async function contractFront(request: Request): Promise<Response> {
   if (request.method === 'GET') {
     const { rows: [draft] } = await pool.query(
       `${draftCandidate}
-       select draft.contract_front_pdf from candidate
+       select draft.contract_front_pdf, now() as observed_at from candidate
        join public.presentation_drafts draft on draft.operation_id=candidate.id
          and draft.seller_staff_member_id=candidate.staff_member_id`,
       [actor.id, id]);
@@ -282,7 +287,7 @@ export async function contractFront(request: Request): Promise<Response> {
   if (!expected || !/^"\d{1,10}"$/.test(expected) || Number(expected.slice(1,-1)) > 2147483646) {
     return reject(400, 'Revisión inválida.');
   }
-  const { rows: [sale] } = await pool.query(detailSale, [actor.id, id]);
+  const { rows: [sale] } = await pool.query(freshDetailSale, [actor.id, id]);
   if (sale?.draft_status !== 'linked') return reject(404, 'El borrador no está disponible.');
   const revision = Number(expected.slice(1,-1));
   if (sale.sales_minute_revision !== revision) return reject(409, 'El borrador cambió. Volvé a abrirlo.');
@@ -351,11 +356,11 @@ export async function presentationDocument(request: Request): Promise<Response> 
   if (!id || !operationIdPattern.test(id) || (kind !== null && !documentKinds.has(kind))) {
     return reply(400, { message: 'Venta o tipo de documento inválido.' });
   }
-  const { rows: [sale] } = await pool.query(detailSale, [actor.id, id]);
-  if (sale?.draft_status !== 'linked') return reply(404, { message: 'Borrador fuera de alcance.' });
   if (request.method === 'GET') {
+    const { rows: [sale] } = await pool.query(freshDetailSale, [actor.id, id]);
+    if (sale?.draft_status !== 'linked') return reply(404, { message: 'Borrador fuera de alcance.' });
     const result = await pool.query(`${draftCandidate}
-      select doc.kind, doc.content_type, case when $3::text is not null then doc.content end content
+      select doc.kind, doc.content_type, case when $3::text is not null then doc.content end content, now() as observed_at
       from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
         and draft.seller_staff_member_id=candidate.staff_member_id
       join public.presentation_draft_documents doc on doc.operation_id=draft.operation_id
@@ -373,7 +378,6 @@ export async function presentationDocument(request: Request): Promise<Response> 
     return reply(400, { message: 'Tipo de adjunto o revisión inválidos.' });
   }
   const revision = Number(expected.slice(1, -1));
-  if (revision !== sale.sales_minute_revision) return reply(409, { message: 'El borrador cambió. Volvé a abrirlo.' });
   const mime = request.headers.get('Content-Type') ?? '';
   if (!Object.hasOwn(documentExtensions, mime) || !request.body) return reply(415, { message: 'Usá PDF, JPG o PNG.' });
   const reader = request.body.getReader();
@@ -398,10 +402,14 @@ export async function presentationDocument(request: Request): Promise<Response> 
   if (!content.subarray(0, 8).toString('hex').startsWith(signatures[mime])) {
     return reply(415, { message: 'El contenido no coincide con el tipo de archivo.' });
   }
-  const result = await pool.query(`${draftCandidate}, revised as (
+  const result = await pool.query(`${draftCandidate}, target as (
+    select draft.operation_id
+    from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
+      and draft.seller_staff_member_id=candidate.staff_member_id
+    for update of draft
+  ), revised as (
     update public.presentation_drafts draft set sales_minute_revision=draft.sales_minute_revision+1
-    from candidate where draft.operation_id=candidate.id and draft.seller_staff_member_id=candidate.staff_member_id
-      and draft.sales_minute_revision=$3
+    from target where draft.operation_id=target.operation_id and draft.sales_minute_revision=$3
       and not exists(select 1 from presentation_private.effective_confirmations c where c.operation_id=draft.operation_id)
     returning draft.operation_id, draft.sales_minute_revision
   ), saved as (
@@ -409,9 +417,15 @@ export async function presentationDocument(request: Request): Promise<Response> 
     select operation_id,$4,$5,$6 from revised
     on conflict(operation_id,kind) do update set content_type=excluded.content_type,content=excluded.content
     returning operation_id
-  ) select sales_minute_revision from revised join saved using(operation_id)`, [actor.id, id, revision, kind, mime, content]);
-  return result.rowCount ? reply(200, { revision: result.rows[0].sales_minute_revision })
-    : reply(409, { message: 'El borrador cambió o ya fue confirmado.' });
+  ) select revised.sales_minute_revision,
+    exists(select 1 from presentation_private.effective_confirmations c where c.operation_id=target.operation_id) as confirmed
+  from target left join (revised join saved using(operation_id)) using(operation_id)`, [actor.id, id, revision, kind, mime, content]);
+  const row = result.rows[0];
+  if (!row) return reply(404, { message: 'Borrador fuera de alcance.' });
+  if (row.sales_minute_revision !== null) return reply(200, { revision: row.sales_minute_revision });
+  return row.confirmed
+    ? reply(409, { message: 'La presentación ya fue confirmada.' })
+    : reply(409, { message: 'La revisión del borrador cambió.' });
 }
 
 
@@ -439,14 +453,14 @@ export async function confirmPresentation(request: Request): Promise<Response> {
       for update of draft`, [actor.id, body.operationId]);
     if (!draft) return reply(404, { message: 'Borrador fuera de alcance.' });
     const { rows: [prior] } = await db.query(
-      'select confirmed_at, draft_revision from presentation_private.effective_confirmations where operation_id=$1', [body.operationId]);
+      'select confirmed_at, draft_revision, now() as observed_at from presentation_private.effective_confirmations where operation_id=$1', [body.operationId]);
     if (prior) return prior.draft_revision === body.revision
       ? reply(200, { confirmedAt: prior.confirmed_at })
       : reply(409, { message: 'Esta presentación ya fue confirmada.' });
     if (draft.sales_minute_revision !== body.revision) return reply(409, { message: 'El borrador cambió.' });
     if (!draft.sales_method || !draft.has_front) return reply(422, { message: 'Completá la forma de venta y el frente del contrato.' });
     const { rows: documents } = await db.query(
-      'select kind from public.presentation_draft_documents where operation_id=$1', [body.operationId]);
+      'select kind, now() as observed_at from public.presentation_draft_documents where operation_id=$1', [body.operationId]);
     const uploaded = new Set(documents.map(document => document.kind));
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     const payment = draft.sales_details?.paymentMethod;
@@ -461,13 +475,16 @@ export async function confirmPresentation(request: Request): Promise<Response> {
         (cash.amounts[3] && !cash.mercadoPagoFunding)) {
       return reply(422, { message: 'Revisá titular y contrato, importes de Caja, titular del medio de pago y entrega de usado antes de confirmar.' });
     }
+    if (debit === 'si' && !['Sí', 'No'].includes(fields.debitHolderDiffers)) {
+      return reply(422, { message: 'Indicá si el titular del débito automático difiere del titular del contrato.' });
+    }
     const paymentIndex = ['lapos', 'efectivo', 'transferencia', 'mercado_pago'].indexOf(payment);
     if (paymentIndex >= 0 && cash.amounts.some((amount, index) => Boolean(amount) !== (index === paymentIndex))) {
       return reply(422, { message: 'El importe debe corresponder al medio de pago seleccionado.' });
     }
-    const { cashRequiredDocuments } = await import('./presentation-pdf-download');
+    const { cashRequiredDocuments, debitRequiredDocuments } = await import('./presentation-pdf-download');
     const required = [...requiredDocuments,
-      ...(debit === 'si' ? ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof'] : []),
+      ...debitRequiredDocuments(debit, fields.debitHolderDiffers),
       ...(fields.usedCar === 'Sí' ? ['used_car_registration'] : []),
       ...cashRequiredDocuments(cash.amounts, cash.mercadoPagoFunding, fields.paymentHolderDiffers === 'Sí')];
     const missing = required.filter(kind => !uploaded.has(kind));
@@ -626,7 +643,7 @@ export async function downloadPresentationPdf(
       try {
         const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding, manual.paymentHolderDiffers === 'Sí');
         const { rows } = await db.query(
-          'select kind,content_type,content from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
+          'select kind,content_type,content,now() as observed_at from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
           [id, kinds],
         );
         const documents = new Map<string, import('./lib/presentation-dossiers').RenderedAttachment>();
@@ -665,7 +682,7 @@ export async function downloadPresentationPdf(
     const renderer = await import('./presentation-pdf-download');
     const config = await withPrivateRole(() => renderer.readAdministrativeTemplate(storage));
     if (!config) return reject(503, 'La plantilla privada de Minuta de Ventas aún no está disponible.');
-    const { rows } = await db.query('select kind,content_type,content from public.presentation_draft_documents where operation_id=$1',[id]);
+    const { rows } = await db.query('select kind,content_type,content,now() as observed_at from public.presentation_draft_documents where operation_id=$1',[id]);
     const [year, month, day] = draft.sale_date.split('-');
     const manual = { ...draft.sales_details?.documentFields };
     if (manual.usedCar === 'No') for (const field of Object.keys(manual)) if (field.startsWith('trade')) delete manual[field];
@@ -685,7 +702,7 @@ export async function downloadPresentationPdf(
     const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
     try {
       const result = await renderer.renderAdministrative({
-        contractFront: new Uint8Array(draft.contract_front_pdf), documents, values, debit, usedCar: manual.usedCar,
+        contractFront: new Uint8Array(draft.contract_front_pdf), documents, values, debit, usedCar: manual.usedCar, debitHolderDiffers: manual.debitHolderDiffers,
       }, config);
       return await issue(result);
     } catch (error) {

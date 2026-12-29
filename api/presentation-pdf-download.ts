@@ -31,18 +31,28 @@ export async function readAdministrativeTemplate(storage: PrivatePresentationTem
     required: value.required, optional: value.optional };
 }
 
+export function debitRequiredDocuments(debit: string, holderDiffers?: string) {
+  if (debit !== 'si') return [];
+  return ['debit_authorization', 'debit_payment_proof',
+    ...(holderDiffers === 'Sí' ? ['debit_holder_front', 'debit_holder_back'] : [])];
+}
+
 export async function renderAdministrative(snapshot: {
   contractFront: Uint8Array;
   documents: ReadonlyMap<string, RenderedAttachment>;
   values: Record<string, string | null>;
   debit: string;
+  debitHolderDiffers?: string;
   usedCar?: string;
 }, config: NonNullable<Awaited<ReturnType<typeof readAdministrativeTemplate>>>) {
   const required = new Set(config.required);
   for (const kind of ['debit_holder_front', 'debit_holder_back', 'debit_authorization', 'debit_payment_proof', 'used_car_registration']) required.delete(kind);
   if (!['Sí', 'No'].includes(snapshot.usedCar ?? '')) throw new MissingPresentationFields(['Acreditar si entrega auto usado']);
   if (snapshot.debit === 'si') {
-    for (const kind of ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof']) required.add(kind);
+    if (!['Sí', 'No'].includes(snapshot.debitHolderDiffers ?? '')) {
+      throw new MissingPresentationFields(['Acreditar titular del débito automático']);
+    }
+    for (const kind of debitRequiredDocuments(snapshot.debit, snapshot.debitHolderDiffers)) required.add(kind);
   }
   if (snapshot.usedCar === 'Sí') required.add('used_car_registration');
   const missing = [...required].filter(kind => !snapshot.documents.has(kind));
@@ -51,6 +61,7 @@ export async function renderAdministrative(snapshot: {
     'debit_holder_front', 'debit_holder_back', 'debit_payment_proof', 'used_car_registration', 'email_confirmation'];
   const selected = new Set([...required, ...config.optional]);
   if (snapshot.debit === 'no') for (const kind of ['debit_authorization', 'debit_holder_front', 'debit_holder_back', 'debit_payment_proof']) selected.delete(kind);
+  if (snapshot.debitHolderDiffers === 'No') for (const kind of ['debit_holder_front', 'debit_holder_back']) selected.delete(kind);
   if (snapshot.usedCar === 'No') selected.delete('used_car_registration');
   const attachments = canonicalOrder.flatMap(kind => {
     const attachment = snapshot.documents.get(kind);

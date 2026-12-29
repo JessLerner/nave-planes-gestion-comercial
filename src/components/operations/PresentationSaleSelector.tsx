@@ -77,14 +77,15 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
   </div>;
 }
 
-function DocumentFields({ fields, values, disabled, onChange }: {
+function DocumentFields({ fields, values, disabled, showDebitHolder = false, onChange }: {
   fields: typeof presentationMinuteFields | typeof presentationCashFields;
   values?: PresentationManualFields;
+  showDebitHolder?: boolean;
   disabled: boolean;
   onChange: (key: keyof PresentationManualFields, value: string) => void;
 }) {
   return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
-    {Object.entries(fields).filter(([key]) => key !== 'paidAmount' && (!key.startsWith('trade') || values?.usedCar === 'Sí') && !presentationPaymentCompanyFields.some(field => field === key)).map(([key, label]) => {
+    {Object.entries(fields).filter(([key]) => key !== 'paidAmount' && (key !== 'debitHolderDiffers' || showDebitHolder) && (!key.startsWith('trade') || values?.usedCar === 'Sí') && !presentationPaymentCompanyFields.some(field => field === key)).map(([key, label]) => {
       const field = key as keyof PresentationManualFields;
       const choices = presentationFieldChoices[key];
       return <label key={key}>{label}
@@ -216,6 +217,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [documentVersion, setDocumentVersion] = useState(0);
   const documents = useSaleRead<{ kinds: string[] }>(documentsUrl + '&v=' + documentVersion, token);
   const debit = sale.debit?.trim().normalize('NFD').replace(/\p{Mark}/gu, '').toLowerCase();
+  const debitHolder = details.documentFields?.debitHolderDiffers;
+  const debitHolderDni = debit === 'no' || (debit === 'si' && debitHolder === 'No') ? false
+    : debit === 'si' && debitHolder === 'Sí' ? true : null;
   const slots = [
     { kind: 'contract', label: 'Suscripción (PDF)', applicable: true },
     { kind: 'dni_front', label: 'DNI frente', applicable: true },
@@ -224,8 +228,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'secured_delivery', label: 'Entrega asegurada', applicable: true },
     { kind: 'payment_card', label: 'Tarjeta con la que pagó', applicable: details.cashPayments?.amounts[0] ||
       details.cashPayments?.mercadoPagoFunding === 'card' ? true : details.cashPayments ? false : null },
-    { kind: 'debit_holder_front', label: 'DNI frente del titular del débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
-    { kind: 'debit_holder_back', label: 'DNI dorso del titular del débito', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
+    { kind: 'debit_holder_front', label: 'DNI frente del titular del débito', applicable: debitHolderDni },
+    { kind: 'debit_holder_back', label: 'DNI dorso del titular del débito', applicable: debitHolderDni },
     { kind: 'debit_payment_proof', label: 'Constancia CBU o tarjeta adherida', applicable: debit === 'si' ? true : debit === 'no' ? false : null },
     { kind: 'used_car_registration', label: 'Cédula del usado', applicable: details.documentFields?.usedCar === 'Sí' ? true : false },
     { kind: 'cash_holder_front', label: 'DNI frente del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
@@ -606,7 +610,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
     <details className="rounded border border-slate-700 p-3">
       <summary className="cursor-pointer font-medium">Datos adicionales para el expediente</summary>
-      <DocumentFields fields={presentationMinuteFields} values={details.documentFields} disabled={confirmed}
+      <DocumentFields fields={presentationMinuteFields} showDebitHolder={debit === 'si'} values={details.documentFields} disabled={confirmed}
         onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
     </details>
     <dl className="grid gap-2 sm:grid-cols-2">

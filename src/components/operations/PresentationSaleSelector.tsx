@@ -5,12 +5,13 @@ import { presentationPaymentMethods, presentationPaymentLabels, presentationPaym
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
-type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields };
+type ContractIdentityField = 'contractHolder' | 'contractNumber';
+type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields; contractManual?: ContractIdentityField[] };
 type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; mercadoPagoFunding?: 'card' | 'without_card' };
 const cashMethods = presentationPaymentLabels;
 const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
-const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null, documentFields: {} };
+const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null, documentFields: {}, contractManual: [] };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
@@ -104,7 +105,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [details, setDetails] = useState({ ...emptyDetails, ...initial.sales_details });
   const changed = method !== saved.sales_method || JSON.stringify(details) !== JSON.stringify({ ...emptyDetails, ...saved.sales_details });
   const [feedback, setFeedback] = useState('');
+  const [extracted, setExtracted] = useState<{ identity: Partial<Record<ContractIdentityField, string>>; fields: PresentationManualFields }>({ identity: {}, fields: {} });
   const [saving, setSaving] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const [locked, setLocked] = useState(false);
   const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
@@ -312,51 +315,71 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     contractRead.current?.abort();
     const controller = new AbortController();
     contractRead.current = controller;
+    setExtracting(true);
     try {
       const response = await fetch(endpoint + '/contract-front?id=' + encodeURIComponent(sale.id), {
         headers: { Authorization: 'Bearer ' + token }, signal: controller.signal,
       });
       if (!response.ok) throw new Error('No se pudo leer el frente.');
-      const [pdf, worker] = await Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]);
+      const [pdf, worker, extractor] = await Promise.all([
+        import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), import('./extractorContrato.mjs'),
+      ]);
       pdf.GlobalWorkerOptions.workerSrc = worker.default;
-      const task = pdf.getDocument({ data: new Uint8Array(await response.arrayBuffer()) });
-      try {
-        const document = await task.promise;
-        const { items } = await (await document.getPage(1)).getTextContent();
-        const text = items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : '').join('');
-        const unique = (pattern: RegExp) => {
-          const values = [...new Set(Array.from(text.matchAll(pattern), match => match[1].trim()))];
-          return values.length === 1 ? values[0] : '';
-        };
-        const holder = unique(/(?:^|\n)\s*(?:APELLIDO Y NOMBRE DEL TITULAR|TITULAR DEL PLAN)\s*:\s*([^\n]{2,120})/gi);
-        const number = unique(/(?:^|\n)\s*(?:N[°º.]?\s*DE SOLICITUD|N[°º.]?\s*DE CONTRATO)\s*:\s*([\w/-]{2,48})(?=\s*(?:\n|$))/gi);
-        const suggestions = {
-          city: unique(/(?:^|\n)[ \t]*(?:CIUDAD|LOCALIDAD)[ \t]*:?[ \t]*([^\n]{2,80})/gi),
-          province: unique(/(?:^|\n)[ \t]*PROVINCIA[ \t]*:?[ \t]*([^\n]{2,70})/gi),
-          postalCode: unique(/(?:^|\n)[ \t]*(?:C[ÓO]DIGO POSTAL|C\.?P\.?)[ \t]*:?[ \t]*([A-Z]?\d{4}[A-Z]{0,3})(?=[ \t]*(?:\n|$))/gi),
-          savingsModel: unique(/(?:^|\n)[ \t]*(?:MODELO DE AHORRO|MODELO DEL VEH[IÍ]CULO)[ \t]*:[ \t]*([^\n]{2,90})/gi),
-          financing: unique(/(?:^|\n)[ \t]*FINANCIACI[ÓO]N[ \t]*:[ \t]*([^\n]{2,60})/gi),
-          branch: unique(/(?:^|\n)[ \t]*SUCURSAL(?: DE VENTA)?[ \t]*:[ \t]*([^\n]{2,75})/gi),
-          consumer: unique(/(?:^|\n)[ \t]*(?:TIPO DE CONSUMIDOR|CONDICI[ÓO]N IVA)[ \t]*:[ \t]*(Consumidor final|Responsable inscripto)(?=[ \t]*(?:\n|$))/gi).replace(/^consumidor final$/i, 'Consumidor final').replace(/^responsable inscripto$/i, 'Responsable inscripto'),
-          birthDate: unique(/(?:^|\n)\s*FECHA DE NACIMIENTO\s*:\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})(?=\s*(?:\n|$))/gi),
-          taxId: unique(/(?:^|\n)\s*(?:CUIL|CUIT)\s*:\s*(\d{2}-?\d{8}-?\d)(?=\s*(?:\n|$))/gi),
-          address: unique(/(?:^|\n)\s*DOMICILIO(?: DEL TITULAR)?\s*:\s*([^\n]{3,140})/gi),
-          contractPhone: unique(/(?:^|\n)\s*TEL[EÉ]FONO DEL TITULAR\s*:\s*([+\d() -]{6,38})(?=\s*(?:\n|$))/gi),
-          email1: unique(/(?:^|\n)\s*(?:MAIL|CORREO ELECTR[OÓ]NICO) DEL TITULAR\s*:\s*([^\s@]+@[^\s@]+\.[^\s@]+)(?=\s*(?:\n|$))/gi),
-        };
-        if (!controller.signal.aborted) {
-          const found = Object.fromEntries(Object.entries(suggestions).filter(([, value]) => value));
-          setDetails(previous => ({ ...previous, contractHolder: previous.contractHolder || holder, contractNumber: previous.contractNumber || number,
-            documentFields: { ...found, ...Object.fromEntries(Object.entries(previous.documentFields ?? {}).filter(([, value]) => value.trim())) } }));
-          setFeedback(holder && number ? 'Revisá los datos sugeridos y guardá la minuta para confirmarlos.' : 'El frente no permite identificar ambos datos con certeza. Completalos manualmente.');
-        }
-      } finally { await task.destroy(); }
+      const brand = sale.brand.trim().replace(/^Leapmotors$/i, 'Leapmotor');
+      const result = await extractor.extraerContrato(brand, await response.arrayBuffer(), pdf.getDocument);
+      if (controller.signal.aborted || contractRead.current !== controller) return;
+      const data = result.datos as Record<string, string | undefined>;
+      const fields: PresentationManualFields = {};
+      const mapping = {
+        modelo: 'savingsModel', domicilio: 'address', localidad: 'city', provincia: 'province',
+        codigoPostal: 'postalCode', nacimiento: 'birthDate', cuilCuit: 'taxId',
+        celular: 'contractPhone', email: 'email1', financiacion: 'financing',
+      } as const;
+      for (const [origin, key] of Object.entries(mapping)) {
+        const value = data[origin]?.trim();
+        if (value && value.length <= 160 && !/[\x00-\x1f\x7f]/.test(value)) fields[key] = value;
+      }
+      const consumer = presentationFieldChoices.consumer.find(option =>
+        option.toLocaleLowerCase('es') === data.condicionIva?.trim().toLocaleLowerCase('es'));
+      if (consumer) fields.consumer = consumer;
+      const identity: Partial<Record<ContractIdentityField, string>> = {};
+      if (data.titular && data.titular.length <= 120) identity.contractHolder = data.titular;
+      if (data.solicitud && data.solicitud.length <= 48) identity.contractNumber = data.solicitud;
+      setExtracted({ identity, fields });
+      setDetails(previous => ({
+        ...previous,
+        contractHolder: previous.contractHolder || (previous.contractManual?.includes('contractHolder') ? '' : identity.contractHolder ?? ''),
+        contractNumber: previous.contractNumber || (previous.contractManual?.includes('contractNumber') ? '' : identity.contractNumber ?? ''),
+        documentFields: { ...fields, ...previous.documentFields },
+      }));
+      const recognized = Object.keys(identity).length + Object.keys(fields).length;
+      setFeedback(result.estado === 'manual'
+        ? 'Renault requiere completar los datos del contrato manualmente.'
+        : data.condicionIva && !consumer ? 'La condición fiscal del frente no coincide con las opciones de la minuta. Revisala manualmente antes de guardar.'
+          : recognized ? 'Revisá las sugerencias del frente y guardá el borrador. Los campos sin sugerencia se completan manualmente.'
+          : 'El formato o la capa de texto del frente no se reconoció. Completá los campos manualmente.');
     } catch {
       if (!controller.signal.aborted) setFeedback('No se pudo extraer la identidad del frente. Completala manualmente.');
     } finally {
-      if (contractRead.current === controller) contractRead.current = null;
+      if (contractRead.current === controller) {
+        contractRead.current = null;
+        if (!controller.signal.aborted) setExtracting(false);
+      }
     }
   }
+
+  const normalizeForComparison = (value: string) => value.normalize('NFD').replace(/\p{Mark}/gu, '')
+    .toLocaleLowerCase('es').replace(/[^a-z0-9]/g, '');
+  const differences = [
+    ...Object.entries(extracted.identity).filter(([key, value]) =>
+      normalizeForComparison(details[key as ContractIdentityField]) !== normalizeForComparison(value))
+      .map(([key]) => key === 'contractHolder' ? 'Titular' : 'Solicitud'),
+    ...Object.entries(extracted.fields).filter(([key, value]) =>
+      normalizeForComparison(details.documentFields?.[key as keyof PresentationManualFields] ?? '') !== normalizeForComparison(value))
+      .map(([key]) => presentationMinuteFields[key as keyof typeof presentationMinuteFields]),
+  ];
+  const titularDifferent = extracted.identity.contractHolder && sale.client_name &&
+    normalizeForComparison(extracted.identity.contractHolder) !== normalizeForComparison(sale.client_name);
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -530,13 +553,15 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <p>Monto abonado: {details.cashPayments ? new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(details.cashPayments.reviewedTotal / 100) : 'Pendiente en Planilla de Caja'}</p>
       <label>Titular del contrato
         <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" maxLength={120} value={details.contractHolder}
-          onChange={event => setDetails({ ...details, contractHolder: event.target.value })} />
+          onChange={event => { const value = event.target.value; setDetails(previous => ({ ...previous, contractHolder: value, contractManual: [...new Set<ContractIdentityField>([...previous.contractManual ?? [], 'contractHolder'])] })); }} />
       </label>
       <label>Número del contrato o solicitud
         <input className="mt-1 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2" maxLength={48} value={details.contractNumber}
-          onChange={event => setDetails({ ...details, contractNumber: event.target.value })} />
+          onChange={event => { const value = event.target.value; setDetails(previous => ({ ...previous, contractNumber: value, contractManual: [...new Set<ContractIdentityField>([...previous.contractManual ?? [], 'contractNumber'])] })); }} />
       </label>
-      {frontSaved && <button type="button" onClick={() => void readContractIdentity()} className="rounded border border-slate-600 px-3 py-2">Sugerir datos del frente</button>}
+      {titularDifferent && <p role="status" className="text-amber-200">El titular del frente difiere del cliente de la cantada. Revisá la identidad antes de confirmar.</p>}
+      {differences.length > 0 && <p role="status" className="text-amber-200">Se conservaron los datos del borrador. Revisá las diferencias del frente en {differences.join(', ')}.</p>}
+      {frontSaved && <button type="button" disabled={saving || extracting} onClick={() => void readContractIdentity()} className="rounded border border-slate-600 px-3 py-2 disabled:opacity-50">{extracting ? 'Extrayendo datos…' : 'Extraer datos del contrato'}</button>}
     </fieldset>
     <button type="submit" disabled={saving || locked || !method || !changed}
       className="rounded bg-blue-700 px-4 py-2 text-white focus-visible:outline focus-visible:outline-blue-300 disabled:opacity-60">

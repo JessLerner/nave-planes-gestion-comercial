@@ -152,12 +152,16 @@ function parseSalesDetails(value: unknown) {
   const input = value as Record<string, unknown>;
   const keys = ['alternatePhone', 'contractPlan', 'groupOrder', 'bonus', 'paymentMethod'];
   const identityKeys = ['contractHolder', 'contractNumber'];
-  if (!Object.keys(input).every(key => [...keys, ...identityKeys, 'cashPayments', 'documentFields'].includes(key)) ||
+  if (!Object.keys(input).every(key => [...keys, ...identityKeys, 'cashPayments', 'documentFields', 'contractManual'].includes(key)) ||
       !keys.every(key => typeof input[key] === 'string') ||
       identityKeys.some(key => input[key] !== undefined && typeof input[key] !== 'string')) return null;
   const contractHolder = String(input.contractHolder ?? '').trim();
   const contractNumber = String(input.contractNumber ?? '').trim();
-  if (contractHolder.length > 120 || contractNumber.length > 48 || Boolean(contractHolder) !== Boolean(contractNumber)) return null;
+  if (contractHolder.length > 120 || contractNumber.length > 48) return null;
+  const contractManual = input.contractManual;
+  if (contractManual !== undefined && (!Array.isArray(contractManual) ||
+      contractManual.length > identityKeys.length || new Set(contractManual).size !== contractManual.length ||
+      !contractManual.every(key => identityKeys.includes(key)))) return null;
   const alternatePhone = String(input.alternatePhone).trim();
   const contractPlan = String(input.contractPlan);
   const groupOrder = String(input.groupOrder).trim();
@@ -180,7 +184,7 @@ function parseSalesDetails(value: unknown) {
         (value.trim() && presentationFieldChoices[key] && !presentationFieldChoices[key].includes(value.trim())))) return null;
     documentFields = Object.fromEntries(entries.map(([key, value]) => [key, (value as string).trim()]));
   }
-  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments, documentFields };
+  return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments, documentFields, contractManual };
 }
 
 export function parseCashPayments(value: unknown) {

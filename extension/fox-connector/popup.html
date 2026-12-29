@@ -2,8 +2,8 @@
 <html lang="es"><head><meta charset="utf-8"><title>NAVE.Plan Fox</title>
 <style>body{font:14px system-ui;width:300px;padding:12px;color:#172033}label{display:block;margin:12px 0}input{display:block;margin-top:4px}button{margin:4px 4px 4px 0;padding:6px}p{line-height:1.4}</style></head>
 <body><h1>Fox Connector</h1><p>La agenda usa tu sesión de Fox y la autorización de este conector. Para sincronizar manualmente, iniciá sesión en NAVE.Plan.</p>
-<p id="preferences-note" hidden>Agenda en pausa. Para sincronizar, elegí Mes vigente, revisá la hora y la casilla de sincronización diaria y guardá la configuración.</p><label>Hora de sincronización (Argentina)<input id="time" type="time" value="08:00"></label>
-<label><input id="auto" type="checkbox"> Sincronización diaria del mes vigente</label><p>Al guardar, se comparte sólo la agenda del mes vigente con tus Chrome sincronizados. El período personalizado pausa la agenda local.</p><p id="alarm"></p>
+<p id="preferences-note" hidden>Agenda en pausa. Para sincronizar, elegí Mes vigente, revisá la hora y la casilla de sincronización diaria y guardá la configuración.</p><label>Agenda de Argentina · cada 30 minutos de 09:00 a 20:00<input id="time" type="hidden" value="09:00"></label>
+<label><input id="auto" type="checkbox"> Actualización automática del mes vigente</label><p>Al guardar, se comparte sólo la agenda del mes vigente con tus Chrome sincronizados. El período personalizado pausa la agenda local.</p><p id="alarm"></p>
 <label>Autorización del conector<input id="connector-credential" type="password" autocomplete="off"></label>
 <button id="save-connector-credential" type="button">Guardar autorización</button>
 <label>Archivo de autorización<input id="connector-credential-file" type="file" accept=".txt,text/plain"></label>

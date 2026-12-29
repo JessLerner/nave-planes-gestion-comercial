@@ -5,9 +5,9 @@ import {runInNewContext} from 'node:vm';
 
 const code=['period','sync-core','background'].map(n=>readFileSync('extension/fox-connector/'+n+'.js','utf8')).join('\n');
 test('ART: arranque tardío, pestañas faltantes y confirmación por otro dispositivo',async()=>{
-  const state={auto:true,time:'00:39',periodMode:'current-month',pendingScheduledDay:'2026-12-18'};
+  const state={auto:true,time:'00:39',periodMode:'current-month',pendingImport:{confirmationProtocol:2,scheduledDay:'2026-12-18'}};
   const opened=[],sent=[];
-  let now=Date.parse('2026-12-19T03:38:59Z'),loaded;
+  let now=Date.parse('2026-12-19T11:59:59Z'),loaded;
   class Clock extends Date {
     constructor(...args){super(...(args.length?args:[now]));}
     static now(){return now;}
@@ -36,6 +36,12 @@ test('ART: arranque tardío, pestañas faltantes y confirmación por otro dispos
   assert.ok(opened.every(t=>!t.active));
   assert.equal(sent.length,1);
   assert.equal(sent[0].autoDay,'2026-12-19');
+  assert.equal(sent[0].slot,'09:00');
+  assert.equal(state.unconfirmedImports.length,1);
+  now=Date.parse('2026-12-19T12:30:00Z');
+  await api.recover();
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].slot,'09:30');
   assert.equal(state.lastSuccess.mode,'covered');
   assert.equal(state.lastSuccess.runId,'original');
   assert.equal(state.automaticHistory,undefined);

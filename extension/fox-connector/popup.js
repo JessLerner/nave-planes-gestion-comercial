@@ -40,7 +40,7 @@ chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuc
   if (typeof settings.auto !== 'boolean' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(settings.time) || settings.periodMode !== 'current-month') {
     document.getElementById('preferences-note').hidden = false;
   }
-  if (settings.time) time.value = settings.time;
+  time.value = '09:00';
   auto.checked = settings.auto === true;
   if (settings.start) start.value = settings.start;
   if (settings.end) end.value = settings.end;
@@ -51,7 +51,7 @@ chrome.storage.local.get(['time', 'auto', 'start', 'end', 'periodMode', 'lastSuc
   if (settings.pendingScheduledDay && settings.dailyFailure) {
     status.textContent += ' Último fallo automático · ' + localTime(settings.dailyFailure.at) + ' ART · ' + settings.dailyFailure.message;
   }
-  if (settings.pendingImport) status.textContent += ' Hay una importación pendiente de comprobación; no se volverá a enviar.';
+  if (settings.pendingImport) status.textContent += ' Hay un intento sin confirmar. La próxima corrida extraerá un reporte nuevo.';
   else if (settings.pendingScheduledDay) status.textContent += ` Sincronización pendiente desde ${settings.pendingScheduledDay}.`;
 });
 document.getElementById('save').addEventListener('click', async () => {

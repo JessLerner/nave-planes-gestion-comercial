@@ -1,3 +1,23 @@
+# Fox Connector 0.2.9
+
+La agenda habilitada procesa un corte por turno, cada 30 minutos desde
+las 09:00 hasta las 20:00 ART inclusive. Al abrir Chrome durante un turno
+puede recuperar ese turno sin repetir turnos anteriores. El reloj de la
+agenda anterior deja de determinar la frecuencia. La selección de mes
+vigente y la pausa se conservan.
+
+Cada corrida extrae un reporte nuevo. Un envío sin recibo queda registrado
+localmente para revisión y deja libre el siguiente turno. El Worker
+conserva una sola confirmación programada por turno entre dispositivos y
+rechaza cortes anteriores al vigente. Los conectores anteriores mantienen
+su contrato de una automática por día.
+
+En Cartera vigente, Actualizar puede iniciar una extracción inmediata
+desde un Chrome autorizado, también fuera de horario. Administración
+General puede usar el panel de importación de archivo cuando el conector
+no esté autorizado. Se requiere publicar el Worker y actualizar Chrome
+para activar la 0.2.9. El cambio no requiere migración.
+
 # Fox Connector 0.2.8 · agenda con autorización propia
 
 El horario se interpreta en Argentina y admite 00:00–23:59. La agenda

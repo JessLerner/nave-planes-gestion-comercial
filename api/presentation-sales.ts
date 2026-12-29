@@ -1,5 +1,5 @@
-import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../src/types/presentation-document-fields';
-import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationPaymentLine, presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
+import { presentationMinuteFields, presentationCashFields, presentationReplacementFields, presentationFieldChoices, type PresentationManualFields } from '../src/types/presentation-document-fields';
+import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments, type PresentationPaymentLine, presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
@@ -66,22 +66,39 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id) as sales_details,
   exists (select 1 from public.presentation_drafts draft where draft.operation_id=sale.id
     and draft.seller_staff_member_id=seller.staff_member_id and draft.contract_front_pdf is not null) as has_contract_front,
+  (select document_version from public.presentation_drafts where operation_id=sale.id and seller_staff_member_id=seller.staff_member_id) as document_version,
+  (select prior_subscription from public.presentation_drafts where operation_id=sale.id and seller_staff_member_id=seller.staff_member_id) as prior_subscription,
   (select c.confirmed_at from presentation_private.effective_confirmations c where c.operation_id=sale.id) as confirmed_at
   ${eligibleSales} and sale.id = $2`;
 
 // NOW() is STABLE and keeps this read outside Hyperdrive's query cache.
 const freshDetailSale = 'select detail.*, now() as observed_at from (' + detailSale + ') detail';
 
-const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at
-  ${eligibleSales.replace('  where sale.source_updated_at', '  join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id\n  where sale.source_updated_at')}
+const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at, current_draft.sales_minute_revision, current_draft.document_version, now() as observed_at
+  ${eligibleSales.replace('  where sale.source_updated_at', '  join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id\n  join public.presentation_drafts current_draft on current_draft.operation_id=sale.id\n  where sale.source_updated_at')}
   order by confirmation.confirmed_at desc, sale.id`;
 
 const managementConfirmedScope = `
-  select sale.id, sale.client_name, sale.subscription_number, sale.brand, sale.model,
-    seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at, draft.sales_minute_revision
-  from presentation_private.effective_confirmations event
+  select sale.id, coalesce(nullif(shown.fields->>'replacementClient',''), sale.client_name) as client_name,
+    coalesce(nullif(shown.fields->>'replacementSubscription',''), sale.subscription_number) as subscription_number,
+    coalesce(nullif(shown.fields->>'replacementBrand',''), sale.brand) as brand,
+    coalesce(nullif(shown.fields->>'replacementModel',''), sale.model) as model,
+    seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at,
+    draft.sales_minute_revision, event.replacement_pending
+  from (
+    select operation_id, confirmed_by, confirmed_at, false as replacement_pending, null::integer as archived_version
+    from presentation_private.effective_confirmations
+    union all
+    select history.operation_id, history.confirmed_by, history.confirmed_at, true, history.document_version
+    from presentation_private.dossier_versions history
+    join public.presentation_drafts current_draft on current_draft.operation_id=history.operation_id
+      and current_draft.document_version=history.document_version+1
+    where not exists (select 1 from presentation_private.effective_confirmations current_event where current_event.operation_id=history.operation_id)
+  ) event
   join public.presentation_drafts draft on draft.operation_id=event.operation_id
   join public.sales_operations sale on sale.id=event.operation_id
+  left join presentation_private.dossier_versions archived on archived.operation_id=event.operation_id and archived.document_version=event.archived_version
+  cross join lateral (select case when event.replacement_pending then archived.draft->'sales_details' else draft.sales_details end->'documentFields' as fields) shown
   join public.profiles actor on actor.id=$1
   left join public.staff_members seller_staff on seller_staff.id=draft.seller_staff_member_id
   left join public.profiles confirming_profile on confirming_profile.id=event.confirmed_by
@@ -100,11 +117,12 @@ const managementConfirmedScope = `
 export const managementConfirmedSales = `
   ${managementConfirmedScope}
     and ($2='' or strpos(lower(concat_ws(' ',sale.subscription_number,sale.client_name,sale.brand,sale.model,
+      shown.fields->>'replacementSubscription',shown.fields->>'replacementClient',shown.fields->>'replacementBrand',shown.fields->>'replacementModel',
       seller_staff.full_name,confirmer.full_name)),lower($2)) > 0)
   order by event.confirmed_at desc, sale.id
   limit 51 offset $3`;
 
-const listDrafts = `select sale.id, sale.client_name, sale.operation_date, sale.brand
+const listDrafts = `select now() as observed_at, sale.id, sale.client_name, sale.operation_date, sale.brand
   ${eligibleSales} and exists (select 1 from public.presentation_drafts draft
     where draft.operation_id = sale.id and draft.seller_staff_member_id = seller.staff_member_id)
   and not exists (select 1 from presentation_private.effective_confirmations c where c.operation_id=sale.id)
@@ -146,8 +164,12 @@ const updateMinute = `
     from target where draft.operation_id = target.operation_id and draft.sales_minute_revision = $4
       and not exists (select 1 from presentation_private.effective_confirmations c where c.operation_id=draft.operation_id)
     returning draft.sales_method, draft.sales_minute_revision, draft.sales_details
+  ), cleared as (
+    delete from public.presentation_draft_documents doc using target, saved
+    where $6::boolean and doc.operation_id=target.operation_id and doc.kind=any($7::text[])
+    returning doc.kind
   )
-  select saved.* from target left join saved on true
+  select saved.*, exists(select 1 from cleared) as receipts_cleared from target left join saved on true
 `;
 
 function parseSalesDetails(value: unknown) {
@@ -180,7 +202,7 @@ function parseSalesDetails(value: unknown) {
   let documentFields: PresentationManualFields | undefined;
   if (input.documentFields !== undefined) {
     if (!input.documentFields || typeof input.documentFields !== 'object' || Array.isArray(input.documentFields)) return null;
-    const allowed = { ...presentationMinuteFields, ...presentationCashFields };
+    const allowed = { ...presentationMinuteFields, ...presentationCashFields, ...presentationReplacementFields };
     const entries = Object.entries(input.documentFields);
     if (entries.some(([key, value]) => !Object.hasOwn(allowed, key) || typeof value !== 'string' ||
         value.length > 160 || /[\x00-\x1f\x7f]/.test(value) ||
@@ -190,7 +212,7 @@ function parseSalesDetails(value: unknown) {
   return { alternatePhone, contractPlan, groupOrder, bonus, paymentMethod, contractHolder, contractNumber, cashPayments, documentFields, contractManual };
 }
 
-export function parseCashPayments(value: unknown) {
+export function parseCashPayments(value: unknown): PresentationCashPayments | null | false {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const input = value as { amounts?: unknown; reviewedTotal?: unknown; mercadoPagoFunding?: unknown; lines?: unknown };
@@ -242,20 +264,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   ))) return res.status(400).json({ success: false });
   try {
     if (saving) {
+      let clearReceipts = false;
       if (details?.cashPayments !== undefined) {
         const { rows: [prior] } = await pool.query(
-          'select detail.sales_details, array(select doc.kind from public.presentation_draft_documents doc where doc.operation_id=detail.id) as document_kinds from (' + freshDetailSale + ') detail',
+          'select detail.sales_details, detail.document_version, array(select doc.kind from public.presentation_draft_documents doc where doc.operation_id=detail.id) as document_kinds from (' + freshDetailSale + ') detail',
           [actor.id, id],
         );
         const former = parseCashPayments(prior?.sales_details?.cashPayments);
-        if (former && former.lines && prior.document_kinds.some((kind: string) => presentationReceiptKinds.includes(kind))) {
+        if (former && prior.document_kinds.some((kind: string) => presentationReceiptKinds.includes(kind))) {
           const next = details.cashPayments && details.cashPayments.lines;
-          if (!next || former.lines.some((line, index) => line.method !== next[index]?.method)) {
+          const changedMethods = former.lines ? !next || former.lines.some((line, index) => line.method !== next[index]?.method)
+            : Boolean(next) || prior.sales_details?.paymentMethod !== details.paymentMethod;
+          if (changedMethods && prior.document_version > 0) clearReceipts = true;
+          else if (changedMethods && former.lines) {
             return res.status(422).json({ success: false, message: 'Conservá el orden y los medios de pago de los comprobantes guardados.' });
           }
         }
       }
-      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision, details ? JSON.stringify(details) : null]);
+      const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision, details ? JSON.stringify(details) : null, clearReceipts, presentationReceiptKinds]);
       if (!minute) return res.status(404).json({ success: false });
       if (minute.sales_minute_revision === null) return res.status(409).json({ success: false });
       return res.status(200).json({ success: true, data: minute });
@@ -473,7 +499,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     await db.query('begin');
     const { rows: [draft] } = await db.query(`${draftCandidate}
       select draft.sales_minute_revision, draft.sales_method, draft.sales_details,
-        draft.contract_front_pdf is not null as has_front, candidate.debit
+        draft.contract_front_pdf is not null as has_front, candidate.debit, draft.document_version
       from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
         and draft.seller_staff_member_id=candidate.staff_member_id
       for update of draft`, [actor.id, body.operationId]);
@@ -494,6 +520,11 @@ export async function confirmPresentation(request: Request): Promise<Response> {
       return reply(422, { message: 'Falta confirmar el medio de pago o la adhesión al débito.' });
     }
     const details = draft.sales_details;
+    if (draft.document_version > 0) {
+      if (!details?.documentFields?.replacementSubscription?.trim()) return reply(422, { message: 'Completá la SX de la nueva versión documental.' });
+      const transfer = details.documentFields.cashTransferAmount?.trim();
+      if (transfer && !/^\d{1,11}(?:[.,]\d{1,2})?$/.test(transfer)) return reply(422, { message: 'Revisá el importe acreditado del traspaso de cash.' });
+    }
     const cash = parseCashPayments(details?.cashPayments);
     const fields = details?.documentFields;
     if (!details?.contractHolder || !details?.contractNumber || !cash ||
@@ -586,6 +617,61 @@ export async function returnPresentationToDraft(request: Request): Promise<Respo
   }
 }
 
+export async function startPresentationReplacement(request: Request): Promise<Response> {
+  const reply = (status: number, body: object) => Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
+  if (request.method !== 'POST') return reply(405, { message: 'Método inválido.' });
+  const actor = await verifySupabaseAccessToken({ headers: { authorization: request.headers.get('authorization') ?? '' } });
+  if (!actor) return reply(401, { message: 'Tu sesión venció.' });
+  if (await getOperationalRole(actor.id) !== 'supervisor') return reply(403, { message: 'Esta acción requiere Supervisión.' });
+  const body = await request.json().catch(() => null) as { operationId?: unknown; revision?: unknown } | null;
+  if (typeof body?.operationId !== 'string' || !operationIdPattern.test(body.operationId) ||
+      typeof body.revision !== 'number' || !Number.isInteger(body.revision) || body.revision < 0 || body.revision >= 2147483646) {
+    return reply(400, { message: 'Venta o revisión inválida.' });
+  }
+  const id = body.operationId;
+  const db = await pool.connect();
+  try {
+    await db.query('begin');
+    const { rows: [draft] } = await db.query(`${draftCandidate}
+      select draft.document_version, draft.sales_minute_revision, draft.sales_details,
+        sale.subscription_number, sale.brand, sale.client_name, sale.model
+      from candidate join public.presentation_drafts draft on draft.operation_id=candidate.id
+        and draft.seller_staff_member_id=candidate.staff_member_id
+      join public.sales_operations sale on sale.id=candidate.id for update of draft`, [actor.id, id]);
+    if (!draft) return reply(404, { message: 'Presentación fuera de alcance.' });
+    if (draft.sales_minute_revision !== body.revision) return reply(409, { message: 'Cambió la revisión. Actualizá Presentaciones.' });
+    const { rows: [prior] } = await db.query(
+      'select confirmed_by, confirmed_at, now() as observed_at from presentation_private.effective_confirmations where operation_id=$1', [id]);
+    if (!prior) return reply(409, { message: 'La operación no tiene una presentación vigente para reemplazar.' });
+    const fields = draft.sales_details?.documentFields ?? {};
+    const subscription = draft.document_version > 0 ? fields.replacementSubscription : draft.subscription_number;
+    if (!subscription?.trim()) return reply(422, { message: 'Falta la SX de la presentación anterior.' });
+    await db.query(`insert into presentation_private.dossier_versions
+      (operation_id, document_version, subscription, confirmed_by, confirmed_at, archived_by, draft, contract_front_pdf)
+      select operation_id, document_version, $2, $3, $4, $5, to_jsonb(d)-'contract_front_pdf', contract_front_pdf
+      from public.presentation_drafts d where operation_id=$1`, [id, subscription, prior.confirmed_by, prior.confirmed_at, actor.id]);
+    await db.query(`insert into presentation_private.dossier_version_documents
+      (operation_id, document_version, kind, content_type, content)
+      select operation_id, $2, kind, content_type, content
+      from public.presentation_draft_documents where operation_id=$1`, [id, draft.document_version]);
+    await db.query(`insert into presentation_private.confirmation_transitions (operation_id,draft_revision,state,actor_id)
+      values($1,$2,'returned',$3)`, [id, body.revision, actor.id]);
+    const copied = { ...fields, replacementSubscription: subscription,
+      replacementClient: fields.replacementClient || draft.client_name || '',
+      replacementBrand: fields.replacementBrand || draft.brand || '',
+      replacementModel: fields.replacementModel || draft.model || '', cashTransferAmount: '', cashInitialSubscription: '' };
+    await db.query(`update public.presentation_drafts
+      set document_version=document_version+1, prior_subscription=$2, sales_minute_revision=sales_minute_revision+1,
+        sales_details=jsonb_set(sales_details,'{documentFields}',$3::jsonb,true)
+      where operation_id=$1`, [id, subscription, JSON.stringify(copied)]);
+    await db.query('commit');
+    return reply(200, { success: true, documentVersion: draft.document_version + 1 });
+  } finally {
+    await db.query('rollback').catch(() => undefined);
+    db.release();
+  }
+}
+
 export async function downloadPresentationPdf(
   request: Request,
   privateDatabaseAvailable: boolean,
@@ -613,7 +699,7 @@ export async function downloadPresentationPdf(
     await db.query(request.method === 'GET' ? 'begin read only' : 'begin');
     const { rows: [draft] } = await db.query(`
       with authorized as (${selection})
-      select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand,
+      select draft.contract_front_pdf, draft.sales_method, draft.sales_details, sale.brand, draft.document_version, draft.prior_subscription,
         staff.full_name as seller_name, nullif(trim(presenter.full_name),'') as presenter_name,
         sale.operation_date::text as sale_date, sale.subscription_number, sale.client_name, confirmation.operation_id as confirmed_operation, ${saleDebit} as debit
       from authorized join public.sales_operations sale on sale.id=authorized.id
@@ -633,15 +719,21 @@ export async function downloadPresentationPdf(
       await db.query('set local role none');
       return result;
     }
+    const requestedVersion = url.searchParams.get('version');
+    if (requestedVersion !== null && (request.method !== 'GET' || !/^\d{1,9}$/.test(requestedVersion) || Number(requestedVersion) > draft.document_version)) {
+      return reject(400, 'Versión documental inválida.');
+    }
+    const version = requestedVersion === null ? draft.document_version : Number(requestedVersion);
     if (statusOnly) {
       const { rows } = await withPrivateRole(() => db.query(
-        'select kind, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1', [id],
+        'select kind, document_version, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1 order by document_version desc, kind', [id],
       ));
       await db.query('commit');
-      return Response.json({ confirmed: Boolean(draft.confirmed_operation), issued: rows.map(row => row.kind) }, { headers });
+      return Response.json({ confirmed: Boolean(draft.confirmed_operation), issued: rows.filter(row => row.document_version === version).map(row => row.kind),
+        history: rows.filter(row => row.document_version < version).map(row => ({ kind: row.kind, version: row.document_version })) }, { headers });
     }
     const { rows: [issued] } = await withPrivateRole(() => db.query(
-      'select content, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1 and kind=$2', [id, kind],
+      'select content, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1 and kind=$2 and document_version=$3', [id, kind, version],
     ));
     const pdfResponse = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: {
       ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
@@ -657,13 +749,16 @@ export async function downloadPresentationPdf(
     const storage = postgresTemplateReader(db);
     async function issue(bytes: Uint8Array) {
       await withPrivateRole(() => db.query(
-        'insert into presentation_private.issued_dossiers (operation_id, kind, template_version, issued_by, content) values ($1,$2,$3,$4,$5)',
-        [id, kind, templateVersion, actor!.id, Buffer.from(bytes)],
+        'insert into presentation_private.issued_dossiers (operation_id, kind, template_version, issued_by, content, document_version) values ($1,$2,$3,$4,$5,$6)',
+        [id, kind, templateVersion, actor!.id, Buffer.from(bytes), version],
       ));
       await db.query('commit');
       return pdfResponse(bytes);
     }
     if (!draft.presenter_name) return reject(422, 'Falta acreditar quién confirmó la presentación.', ['presenter']);
+    const documentFields = draft.sales_details?.documentFields ?? {};
+    const replacement = version > 0;
+    const brand = replacement ? documentFields.replacementBrand || draft.brand : draft.brand;
     if (kind === 'cash') {
       const missing: string[] = [];
       const payments = parseCashPayments(draft.sales_details?.cashPayments);
@@ -689,13 +784,15 @@ export async function downloadPresentationPdf(
         if (!template) return reject(503, 'La plantilla privada de Caja todavía no está disponible.');
         const [year, month, day] = draft.sale_date.split('-');
         const companies = Object.fromEntries(presentationPaymentCompanyFields.map((key, index) =>
-          [key, payments.amounts[index] ? presentationPaymentCompany(draft.brand, presentationPaymentMethods[index]) : null]));
+          [key, payments.amounts[index] ? presentationPaymentCompany(brand, presentationPaymentMethods[index]) : null]));
         const result = await renderer.renderCash({
-          amounts: payments.amounts, lines: payments.lines, mercadoPagoFunding: payments.mercadoPagoFunding,
+          amounts: payments.amounts, lines: payments.lines, cashTransferAmount: replacement ? manual.cashTransferAmount : undefined, mercadoPagoFunding: payments.mercadoPagoFunding,
           differentPaymentHolder: manual.paymentHolderDiffers === 'Sí', contractFront: new Uint8Array(draft.contract_front_pdf), documents,
           values: {
             ...manual, ...companies, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name ? 'Vendedor: ' + draft.seller_name : null,
-            subscription: draft.subscription_number, client: draft.client_name, brand: draft.brand,
+            subscription: replacement ? manual.replacementSubscription : draft.subscription_number,
+            client: replacement ? manual.replacementClient || draft.client_name : draft.client_name, brand,
+            cashInitialSubscription: replacement ? draft.prior_subscription : null,
           },
         }, template);
         return await issue(result);
@@ -710,7 +807,7 @@ export async function downloadPresentationPdf(
         [...(!draft.contract_front_pdf ? ['contractFront'] : []), ...(!['si','no'].includes(debit) ? ['debit'] : [])]);
     }
     const contractHolder = draft.sales_details?.contractHolder;
-    const contractNumber = draft.sales_details?.contractNumber;
+    const contractNumber = replacement ? documentFields.replacementSubscription : draft.sales_details?.contractNumber;
     if (!contractHolder || !contractNumber) {
       return reject(422, 'Falta revisar el titular y el número del contrato.', ['contractHolder', 'contractNumber']);
     }
@@ -724,7 +821,7 @@ export async function downloadPresentationPdf(
     const paid = parseCashPayments(draft.sales_details?.cashPayments);
     const values = {
       ...manual, paidAmount: paid ? new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2 }).format(paid.reviewedTotal / 100) : null, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'),
-      seller: draft.seller_name, brand: draft.brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
+      seller: draft.seller_name, brand, salesMethod: ({ telefonica: 'Telefónica', presencial: 'Presencial', hogar: 'Hogar' } as Record<string, string>)[draft.sales_method] ?? null,
       contractHolder, contractNumber,
       alternatePhone: draft.sales_details?.alternatePhone ?? null,
       groupOrder: draft.sales_details?.groupOrder ?? null,

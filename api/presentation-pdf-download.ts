@@ -104,6 +104,7 @@ export async function renderCash(snapshot: {
   values: Record<string, string | null>;
   amounts: readonly (number | null)[];
   lines?: readonly PresentationPaymentLine[];
+  cashTransferAmount?: string;
   differentPaymentHolder: boolean;
   mercadoPagoFunding?: 'card' | 'without_card';
 }, template: PresentationTemplate) {
@@ -122,13 +123,19 @@ export async function renderCash(snapshot: {
       throw new MissingPresentationFields([dossierPdfError(label, error)]);
     }
   }
-  const paymentRows = [...snapshot.amounts, null];
+  const rawTransfer = snapshot.cashTransferAmount?.trim() ?? '';
+  const transfer = rawTransfer ? Math.round(Number(rawTransfer.replace(',', '.')) * 100) : null;
+  if (rawTransfer && (!/^\d{1,11}(?:[.,]\d{1,2})?$/.test(rawTransfer) || !Number.isSafeInteger(transfer))) {
+    throw new MissingPresentationFields(['Revisá el importe acreditado del traspaso de cash']);
+  }
+  const paymentRows = [...snapshot.amounts, transfer];
   const number = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const form = await fillTemplate(template, {
     ...snapshot.values,
     ...Object.fromEntries(snapshot.amounts.map((amount, index) => [
       'paymentAmountC' + (14 + index), amount === null ? null : number.format(amount / 100),
     ])),
+    cashTransferAmount: transfer === null ? null : number.format(transfer / 100),
     cashTotal: number.format(cashTotalInCents(paymentRows) / 100),
   });
   const attachments = kinds.flatMap(kind => {

@@ -14,6 +14,12 @@ export function presentationPaymentCompany(brand: string, method: string) {
 
 export const maxPresentationPayments = 10;
 export type PresentationPaymentLine = { method: typeof presentationPaymentMethods[number]; amount: number };
+export type PresentationCashPayments = {
+  amounts: (number | null)[];
+  reviewedTotal: number;
+  lines?: PresentationPaymentLine[];
+  mercadoPagoFunding?: 'card' | 'without_card';
+};
 export const presentationReceiptKinds = Array.from({ length: maxPresentationPayments }, (_, index) =>
   index === 0 ? 'payment_receipt' : 'payment_receipt_' + (index + 1));
 

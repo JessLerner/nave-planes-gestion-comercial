@@ -199,11 +199,12 @@ export default {
       return Response.json({ success: false, message: 'Esta ruta ETL sólo existe en el entorno local aislado.' }, { status: 404 });
     }
     if (path === '/api/price-sheet-bridge') return new Response(null,{status:404});
-    if (path === '/api/presentation-sales/contract-front' || path === '/api/presentation-sales/confirm' || path === '/api/presentation-sales/return-to-draft' || path === '/api/presentation-sales/documents' || path === '/api/presentation-sales/dossier') {
+    if (path === '/api/presentation-sales/contract-front' || path === '/api/presentation-sales/confirm' || path === '/api/presentation-sales/return-to-draft' || path === '/api/presentation-sales/documents' || path === '/api/presentation-sales/dossier' || path === '/api/presentation-sales/replacement') {
       configureLegacyEnvironment(environment);
       try {
-        const { contractFront, confirmPresentation, presentationDocument, downloadPresentationPdf, returnPresentationToDraft } = await import('../api/presentation-sales');
+        const { contractFront, confirmPresentation, presentationDocument, downloadPresentationPdf, returnPresentationToDraft, startPresentationReplacement } = await import('../api/presentation-sales');
         if (path.endsWith('/return-to-draft')) return await returnPresentationToDraft(request);
+        if (path.endsWith('/replacement')) return await startPresentationReplacement(request);
         if (path.endsWith('/dossier')) return await downloadPresentationPdf(request, Boolean(environment.HYPERDRIVE?.connectionString));
         return await (path.endsWith('/confirm') ? confirmPresentation(request)
           : path.endsWith('/documents') ? presentationDocument(request) : contractFront(request));

@@ -1,19 +1,18 @@
 import { ArrowLeft, Check, ClipboardList, Clock, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
-import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
+import { presentationMinuteFields, presentationCashFields, presentationReplacementFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
+import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments as CashPayments, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type ContractIdentityField = 'contractHolder' | 'contractNumber';
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields; contractManual?: ContractIdentityField[] };
-type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; lines?: PresentationPaymentLine[]; mercadoPagoFunding?: 'card' | 'without_card' };
 const cashMethods = presentationPaymentLabels;
 const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
 const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', groupOrder: '', bonus: '', paymentMethod: '', contractHolder: '', contractNumber: '', cashPayments: null, documentFields: {}, contractManual: [] };
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
-type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
+type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; document_version?: number; prior_subscription?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
 function useSaleRead<T>(url: string, token: string) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
@@ -50,19 +49,21 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [issuedNow, setIssuedNow] = useState<string[]>([]);
-  const status = useSaleRead<{ confirmed: boolean; issued: string[] }>(endpoint + '/dossier?' + new URLSearchParams({ id, view: 'status' }), token);
-  async function download(kind: 'administrative' | 'cash') {
+  const status = useSaleRead<{ confirmed: boolean; issued: string[]; history?: { kind: 'cash' | 'administrative'; version: number }[] }>(endpoint + '/dossier?' + new URLSearchParams({ id, view: 'status' }), token);
+  async function download(kind: 'administrative' | 'cash', version?: number) {
     setBusy(true);
     setError('');
     try {
       const params = new URLSearchParams({ id, kind });
-      const response = await fetch(endpoint + '/dossier?' + params, { method: status.data?.issued.includes(kind) || issuedNow.includes(kind) ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token } });
+      if (version !== undefined) params.set('version', String(version));
+      const response = await fetch(endpoint + '/dossier?' + params, { method: version !== undefined || status.data?.issued.includes(kind) || issuedNow.includes(kind) ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token } });
       if (!response.ok) throw new Error((await response.json()).message || 'No se pudo generar el expediente.');
       const url = URL.createObjectURL(await response.blob());
-      setIssuedNow(previous => [...new Set([...previous, kind])]);
+      if (version === undefined) setIssuedNow(previous => [...new Set([...previous, kind])]);
       const link = document.createElement('a');
       link.href = url;
       link.download = kind === 'cash' ? 'expediente-caja.pdf' : 'expediente-administrativo.pdf';
+      if (version !== undefined) link.download = link.download.replace('.pdf', '-version-' + (version + 1) + '.pdf');
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
@@ -83,12 +84,19 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
         </button> : <span className="text-slate-400">{status.data ? 'Pendiente de confirmación' : status.error || 'Consultando disponibilidad…'}</span>}
       </div>;
     })}
+    {Boolean(status.data?.history?.length) && <details className="space-y-2">
+      <summary className="cursor-pointer">PDF de versiones anteriores</summary>
+      {status.data?.history?.map(item => <button key={item.version + ':' + item.kind} type="button" disabled={busy}
+        onClick={() => void download(item.kind, item.version)} className="mr-2 rounded border border-slate-600 px-2 py-1">
+        Descargar {item.kind === 'cash' ? 'Caja' : 'Administrativo'} · versión {item.version + 1}
+      </button>)}
+    </details>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
   </div>;
 }
 
 function DocumentFields({ fields, values, disabled, showDebitHolder = false, onChange }: {
-  fields: typeof presentationMinuteFields | typeof presentationCashFields;
+  fields: typeof presentationMinuteFields | typeof presentationCashFields | typeof presentationReplacementFields;
   values?: PresentationManualFields;
   showDebitHolder?: boolean;
   disabled: boolean;
@@ -114,6 +122,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [saved, setSaved] = useState(initial);
   const [method, setMethod] = useState(initial.sales_method ?? '');
   const [details, setDetails] = useState({ ...emptyDetails, ...initial.sales_details });
+  const replacement = (sale.document_version ?? 0) > 0;
+  const documentBrand = replacement ? details.documentFields?.replacementBrand || sale.brand : sale.brand;
   const changed = method !== saved.sales_method || JSON.stringify(details) !== JSON.stringify({ ...emptyDetails, ...saved.sales_details });
   const [feedback, setFeedback] = useState('');
   const [extracted, setExtracted] = useState<{ identity: Partial<Record<ContractIdentityField, string>>; fields: PresentationManualFields }>({ identity: {}, fields: {} });
@@ -261,7 +271,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       kind: presentationReceiptKinds[index], label: 'Comprobante ' + (index + 1) + ' · ' + cashMethods[presentationPaymentMethods.indexOf(line.method)], applicable: true,
     })) : [{ kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null }]),
   ];
-  const receiptMappingLocked = Boolean(saved.sales_details?.cashPayments?.lines &&
+  const receiptConfigurationChanged = cashDirty || canonicalJson(details.cashPayments?.lines?.map(line => line.method)) !==
+    canonicalJson(saved.sales_details?.cashPayments?.lines?.map(line => line.method));
+  const receiptMappingLocked = Boolean(!replacement && saved.sales_details?.cashPayments?.lines &&
     presentationReceiptKinds.some(kind => documents.data?.kinds.includes(kind) || storedUploads.includes(kind) || activeSlots.current.has(kind)));
   const stored = (kind: string) => kind === 'contract' ? frontSaved : (storedUploads.includes(kind) || Boolean(documents.data?.kinds?.includes(kind)));
   const queuedFiles = Object.values(uploads).filter(upload => upload.phase === 'queued').length;
@@ -272,7 +284,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const readinessKnown = Boolean(documents.data) && !documents.error && slots.every(slot => slot.applicable !== null);
   const documentationComplete = readinessKnown && progress === 100;
   const showDocumentationComplete = documentationComplete && queuedFiles + activeFiles === 0;
-  const ready = readinessKnown && missing.length === 0 && Boolean(saved.sales_method) && Boolean(saved.sales_details?.contractHolder && saved.sales_details?.contractNumber &&
+  const ready = readinessKnown && missing.length === 0 && (!replacement || Boolean(saved.sales_details?.documentFields?.replacementSubscription?.trim())) && Boolean(saved.sales_method) && Boolean(saved.sales_details?.contractHolder && saved.sales_details?.contractNumber &&
     saved.sales_details.cashPayments && saved.sales_details.documentFields?.usedCar && saved.sales_details.documentFields?.paymentHolderDiffers) && !changed;
   const status = confirmed ? 'Confirmada en NAVE.Plan' : ready ? 'Lista para confirmar' : readinessKnown && missing.length ? 'Incompleta' : 'En preparación';
 
@@ -446,7 +458,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url'), import('./extractorContrato.mjs'),
       ]);
       pdf.GlobalWorkerOptions.workerSrc = worker.default;
-      const brand = sale.brand.trim().replace(/^Leapmotors$/i, 'Leapmotor');
+      const brand = documentBrand.trim().replace(/^Leapmotors$/i, 'Leapmotor');
       const result = await extractor.extraerContrato(brand, await response.arrayBuffer(), pdf.getDocument);
       if (controller.signal.aborted || contractRead.current !== controller) return;
       const data = result.datos as Record<string, string | undefined>;
@@ -535,13 +547,17 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           const { message } = await response.json().catch(() => ({}));
           throw new Error(message || draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
         }
-        const { data }: { data: Minute } = await response.json();
+        const { data }: { data: Minute & { receipts_cleared?: boolean } } = await response.json();
         if (controller.signal.aborted) return;
         revisionRef.current = data.sales_minute_revision;
         savedRef.current = data;
         setSaved(data);
         setDetails(current => current === details ? { ...emptyDetails, ...data.sales_details } : current);
-        setFeedback('Minuta guardada.');
+        if (data.receipts_cleared) {
+          setStoredUploads(previous => previous.filter(kind => !presentationReceiptKinds.includes(kind)));
+          setDocumentVersion(value => value + 1);
+          setFeedback('Minuta guardada. Volvé a adjuntar los comprobantes para estos medios de pago.');
+        } else setFeedback('Minuta guardada.');
       } catch (error) {
         if (!controller.signal.aborted) setFeedback(error instanceof Error ? error.message : 'No se pudo confirmar el guardado de la minuta.');
       } finally {
@@ -578,9 +594,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           <dl className="grid gap-3 sm:grid-cols-2">
             {([
               ['Empresa', 'NAVE.PLAN'],
-              ['Suscripción', sale.subscription_number],
-              ['Cliente', sale.client_name],
-              ['Marca de suscripción', sale.brand],
+              ['Suscripción', replacement ? details.documentFields?.replacementSubscription : sale.subscription_number],
+              ['Cliente', replacement ? details.documentFields?.replacementClient : sale.client_name],
+              ['Marca de suscripción', documentBrand],
               ['Vendedor', sale.cash_seller_name],
             ] as const).map(([label, value]) => <div key={label}>
               <dt className="text-xs text-slate-400">{label}</dt>
@@ -602,6 +618,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
               }} /> Tengo más de un comprobante de pago
             </label>
             {multiplePayments && <div className="space-y-2 sm:col-span-2">
+              {replacement && <p className="text-sm text-slate-300">Si cambiás los medios de pago o su orden, volvé a adjuntar los comprobantes de esta versión.</p>}
               {receiptMappingLocked && <p className="text-sm text-slate-300">Los medios ya asociados a comprobantes se conservan. Podés corregir sus importes o agregar otro pago.</p>}
               {paymentLines.map((line, index) => <div key={index} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
                 <label>Medio de pago {index + 1}
@@ -612,6 +629,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                   }}><option value="">Seleccionar</option>
                     {cashMethods.map((label, methodIndex) => <option key={label} value={presentationPaymentMethods[methodIndex]}>{label}</option>)}
                   </select>
+                  {line.method && <small className="text-slate-400">Empresa de pago: {presentationPaymentCompany(documentBrand, line.method) ?? 'Pendiente'}</small>}
                 </label>
                 <label>Importe acreditado {index + 1}
                   <input inputMode="decimal" value={line.amount} className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2" onChange={event => {
@@ -644,7 +662,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                 {cashMethods.map((name, index) => <option key={name} value={presentationPaymentMethods[index]}>{name}</option>)}
               </select>
             </label>}
-            {!multiplePayments && selectedPayment >= 0 && <p>Empresa de pago: {presentationPaymentCompany(sale.brand, presentationPaymentMethods[selectedPayment]) ?? 'Pendiente'}</p>}
+            {!multiplePayments && selectedPayment >= 0 && <p>Empresa de pago: {presentationPaymentCompany(documentBrand, presentationPaymentMethods[selectedPayment]) ?? 'Pendiente'}</p>}
             {cashMethods.map((name, index) => !multiplePayments && index === selectedPayment && <label key={name}>Importe acreditado · {name}
               <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={cashAmounts[index]} onChange={event => {
@@ -672,12 +690,29 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           </fieldset>
           <DocumentFields fields={presentationCashFields} values={details.documentFields} disabled={confirmed}
             onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
+          {replacement && <fieldset disabled={confirmed} className="grid gap-3 sm:grid-cols-2">
+            <label>Importe del traspaso de cash acreditado
+              <input inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
+                value={details.documentFields?.cashTransferAmount ?? ''} onChange={event => {
+                  const cashTransferAmount = event.target.value;
+                  setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, cashTransferAmount } }));
+                }} />
+            </label>
+            <label>SX inicial del traspaso
+              <input readOnly className="mt-1 block w-full rounded border border-slate-600 bg-slate-900 p-2" value={sale.prior_subscription ?? ''} />
+            </label>
+          </fieldset>}
           {(cashProblem || cashDirty) && <p role="status">{cashProblem || 'Hay importes sin conciliar.'}</p>}
           <p className="text-slate-300">El importe acreditado se usa en Caja y en la Minuta.</p>
         </section>}
         <div hidden={panel !== 'ventas'} className="space-y-3 rounded-lg border border-slate-800 p-3">
 
     <h4 id="sales-minute-title" className="font-semibold">Minuta de Ventas · Borrador de revisión</h4>
+    {replacement && <section className="space-y-2 rounded border border-slate-700 p-3">
+      <h5 className="font-semibold">Versión documental {(sale.document_version ?? 0) + 1}</h5>
+      <DocumentFields fields={presentationReplacementFields} values={details.documentFields} disabled={confirmed}
+        onChange={(field, value) => setDetails(previous => ({ ...previous, documentFields: { ...previous.documentFields, [field]: value } }))} />
+    </section>}
     <details className="rounded border border-slate-700 p-3">
       <summary className="cursor-pointer font-medium">Datos adicionales para el expediente</summary>
       <DocumentFields fields={presentationMinuteFields} showDebitHolder={debit === 'si'} values={details.documentFields} disabled={confirmed}
@@ -786,7 +821,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                 className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1"><Download size={14} /> Ver</button>}
               {applicable === true && !confirmed && !locked && <label className={'relative flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 focus-within:ring-2 focus-within:ring-blue-300 ' + (loaded ? 'border border-slate-600' : 'bg-blue-600 text-white')}>
                 <Upload size={14} /> {loaded ? 'Reemplazar' : 'Cargar'}
-                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" type="file" disabled={busy}
+                <input aria-label={(loaded ? 'Reemplazar ' : 'Cargar ') + label} className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" type="file" disabled={busy || (presentationReceiptKinds.includes(kind) && receiptConfigurationChanged)}
                   accept={isContract ? 'application/pdf,.pdf' : 'application/pdf,image/png,image/jpeg'}
                   onChange={event => {
                     const file = event.currentTarget.files?.[0];
@@ -915,9 +950,29 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
 function Selector({ token, initialId, onBack }: { token: string; initialId?: string; onBack?: () => void }) {
   const [refresh, setRefresh] = useState(0);
   const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts&v=' + refresh, token);
-  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string }>>(endpoint + '?view=confirmed&v=' + refresh, token);
+  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string; sales_minute_revision: number }>>(endpoint + '?view=confirmed&v=' + refresh, token);
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
+  const [replace, setReplace] = useState<{ id: string; sales_minute_revision: number }>();
+  const [replacementError, setReplacementError] = useState('');
+  const [replacing, setReplacing] = useState(false);
+  async function startReplacement() {
+    if (!replace || replacing) return;
+    setReplacing(true);
+    setReplacementError('');
+    try {
+      const response = await fetch(endpoint + '/replacement', { method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: replace.id, revision: replace.sales_minute_revision }),
+      });
+      if (!response.ok) throw new Error((await response.json()).message || 'No se pudo iniciar el reemplazo.');
+      setId(replace.id);
+      setReplace(undefined);
+      setRefresh(value => value + 1);
+    } catch (error) {
+      setReplacementError(error instanceof Error ? error.message : 'No se pudo iniciar el reemplazo.');
+    } finally { setReplacing(false); }
+  }
   return <section className="space-y-4 text-sm text-slate-100">
     <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
     <h2 className="flex items-center gap-2 text-xl font-semibold"><FileText size={22} /> Presentaciones</h2>
@@ -938,12 +993,21 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
       {confirmed.error && <p role="status">{confirmed.error}</p>}
       {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}
       {confirmed.data && <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">
-        {confirmed.data.map(sale => <li key={sale.id} className="py-2">
+        {confirmed.data.map(sale => <li key={sale.id} className="flex items-center gap-3 py-2">
           <button type="button" className="w-full text-left hover:text-blue-200" onClick={() => setId(sale.id)}>{clientLabel(sale)} · {sale.brand} · {new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</button>
+          <button type="button" className="rounded border border-slate-600 px-3 py-1" onClick={() => { setReplacementError(''); setReplace(sale); }}>Reemplazar</button>
         </li>)}
       </ul>}
     </details>
-    {id && <SaleDetail key={id} id={id} token={token} onConfirmed={() => setRefresh(value => value + 1)} />}
+    {replace && <section className="space-y-2 rounded border border-slate-600 p-3" aria-label="Confirmar reemplazo documental">
+      <p>Se abrirá una versión editable de la misma operación. Los archivos emitidos de la versión anterior quedarán en el historial.</p>
+      <div className="flex gap-2">
+        <button type="button" disabled={replacing} onClick={() => setReplace(undefined)}>Cancelar</button>
+        <button type="button" disabled={replacing} onClick={() => void startReplacement()} className="rounded bg-blue-600 px-3 py-1">Iniciar reemplazo</button>
+      </div>
+      {replacementError && <p role="alert">{replacementError}</p>}
+    </section>}
+    {id && <SaleDetail key={id + ':' + refresh} id={id} token={token} onConfirmed={() => setRefresh(value => value + 1)} />}
   </section>;
 }
 
@@ -954,6 +1018,7 @@ export function PresentationSaleSelector({ initialId, onBack }: { initialId?: st
 
 
 type ManagementRow = {
+  replacement_pending?: boolean;
   id: string;
   client_name: string;
   subscription_number: string | null;
@@ -1049,7 +1114,7 @@ function ManagementPresentationList({ token }: { token: string }) {
           <td className="p-3">{new Date(row.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</td>
           <td className="p-3">
             <DossierDownloads id={row.id} token={token} />
-            {data?.canReturn && <button type="button" disabled={returnBusy || Boolean(returning)}
+            {data?.canReturn && !row.replacement_pending && <button type="button" disabled={returnBusy || Boolean(returning)}
               className="mt-2 rounded border border-amber-700 px-2 py-1 text-amber-200 disabled:opacity-50"
               onClick={() => { setReturning(row); setReturnError(''); setReturnNotice(''); }}>
               Quitar de Presentadas / Volver a Cantadas

@@ -12,6 +12,11 @@ export const presentationMinuteFields = {
   subscriptionDiscount: '¿Tiene descuento en suscripción?', discountAmount: 'Importe autorizado',
   discountAuthorizedBy: 'Persona que autorizó el descuento',
 } as const;
+export const presentationReplacementFields = {
+  replacementSubscription: 'Nueva SX', replacementClient: 'Cliente del contrato',
+  replacementBrand: 'Marca del contrato', replacementModel: 'Modelo del contrato',
+} as const;
+
 export const presentationCashFields = {
   cashTransferAmount: 'Importe del traspaso de cash acreditado', cashInitialSubscription: 'SX inicial del traspaso',
   laposCompany: 'Empresa de pago LAPOS', cashCompany: 'Empresa de pago efectivo',
@@ -24,4 +29,4 @@ export const presentationFieldChoices: Readonly<Record<string, readonly string[]
   usedCar: ['Sí', 'No'], subscriptionDiscount: ['Sí', 'No'], paymentHolderDiffers: ['Sí', 'No'], debitHolderDiffers: ['Sí', 'No'],
   tradeMode: ['Llave x llave', 'No aplica'], tradeCondition: ['Sin prenda', 'Prendado', 'Otro'],
 };
-export type PresentationManualFields = Partial<Record<keyof typeof presentationMinuteFields | keyof typeof presentationCashFields, string>>;
+export type PresentationManualFields = Partial<Record<keyof typeof presentationMinuteFields | keyof typeof presentationCashFields | keyof typeof presentationReplacementFields, string>>;

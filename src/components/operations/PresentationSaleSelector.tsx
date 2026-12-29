@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, ClipboardList, Download, FileText, Upload } from 'lucide-react';
+import { ArrowLeft, Check, ClipboardList, Clock, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
 import { presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
@@ -111,7 +111,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [locked, setLocked] = useState(false);
   const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
-  const [uploads, setUploads] = useState<Record<string, { phase: 'queued' | 'uploading' | 'processing' | 'error'; message?: string }>>({});
+  const [uploads, setUploads] = useState<Record<string, { phase: 'queued' | 'uploading' | 'processing' | 'error'; message?: string; percent?: number; retry?: boolean }>>({});
   const [storedUploads, setStoredUploads] = useState<string[]>([]);
   const [pending, setPending] = useState(0);
   const [panel, setPanel] = useState('ventas');
@@ -152,6 +152,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const writes = useRef(Promise.resolve());
   const pendingCount = useRef(0);
   const activeSlots = useRef(new Set<string>());
+  const failedFiles = useRef(new Map<string, { file: File; target: string | null }>());
   const blocked = useRef(Boolean(sale.confirmed_at));
   const savedRef = useRef(initial);
   const mounted = useRef(false);
@@ -233,6 +234,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null },
   ];
   const stored = (kind: string) => kind === 'contract' ? frontSaved : (storedUploads.includes(kind) || Boolean(documents.data?.kinds?.includes(kind)));
+  const queuedFiles = Object.values(uploads).filter(upload => upload.phase === 'queued').length;
+  const activeFiles = Object.values(uploads).filter(upload => upload.phase === 'uploading' || upload.phase === 'processing').length;
   const required = slots.filter(slot => slot.applicable === true);
   const missing = required.filter(slot => !stored(slot.kind));
   const progress = required.length ? Math.round(100 * (required.length - missing.length) / required.length) : 0;
@@ -271,23 +274,38 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
   }
 
-  function queueDocument(file: File, kind: string) {
+  function queueDocument(file: File, kind: string, retry = false) {
     if (activeSlots.current.has(kind) || blocked.current || inFlight.current && !pendingCount.current) return;
+    if (!retry) failedFiles.current.delete(kind);
     activeSlots.current.add(kind);
     setUploads(previous => ({ ...previous, [kind]: { phase: 'queued' } }));
     enqueue(async () => {
-      try { await handleFront(file, kind); }
+      try { await handleFront(file, kind, retry); }
       finally { activeSlots.current.delete(kind); }
     });
   }
 
-  async function handleFront(file: File | undefined, kind: string) {
+  async function handleFront(file: File | undefined, kind: string, retry = false) {
     const controller = new AbortController();
     const url = kind === 'contract' ? endpoint + '/contract-front?id=' + encodeURIComponent(sale.id)
       : documentsUrl + '&kind=' + encodeURIComponent(kind);
     const authorization = { Authorization: 'Bearer ' + token };
     const readTarget = () => fetch(url, { headers: authorization, signal: controller.signal });
     if (file) inFlight.current = controller;
+    let target: string | null | undefined;
+    let retryAllowed = true;
+    const setUploadPhase = (phase: 'uploading' | 'processing', percent?: number) => {
+      if (mounted.current && !controller.signal.aborted) {
+        setUploads(previous => ({ ...previous, [kind]: { phase, percent } }));
+      }
+    };
+    async function fingerprint() {
+      const response = await readTarget();
+      if (response.status === 404) return 'missing';
+      if (!response.ok) return null;
+      const hash = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+      return (response.headers.get('Content-Type') ?? '') + ':' + Array.from(new Uint8Array(hash)).join(',');
+    }
     try {
       if (!file) {
         const response = await readTarget();
@@ -301,23 +319,45 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         return;
       }
       if (blocked.current) throw new Error('El borrador ya no admite cambios en esta sesión.');
-      setUploads(previous => ({ ...previous, [kind]: { phase: 'uploading' } }));
+      setUploadPhase('uploading');
+      target = retry ? failedFiles.current.get(kind)?.target : await fingerprint();
+      if (retry && (target == null || target !== await fingerprint())) {
+        retryAllowed = false;
+        throw new Error('El archivo guardado cambió o no se pudo verificar. Revisalo antes de elegir un reemplazo.');
+      }
       const extension = file.name.split('.').at(-1)?.toLowerCase();
       const mime = file.type && file.type !== 'application/octet-stream' ? file.type
         : extension === 'pdf' ? 'application/pdf' : extension === 'png' ? 'image/png'
         : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : '';
-      const upload = () => fetch(url, {
-        method: 'PUT',
-        headers: { ...authorization, 'Content-Type': kind === 'contract' ? 'application/pdf' : mime,
-          'If-Match': '"' + revisionRef.current + '"' },
-        body: file,
-        signal: controller.signal,
+      const upload = () => new Promise<Response>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const signal = controller.signal;
+        if (signal.aborted) { reject(signal.reason); return; }
+        xhr.open('PUT', url);
+        xhr.setRequestHeader('Authorization', authorization.Authorization);
+        xhr.setRequestHeader('Content-Type', kind === 'contract' ? 'application/pdf' : mime);
+        xhr.setRequestHeader('If-Match', '"' + revisionRef.current + '"');
+        const abort = () => xhr.abort();
+        const clearAbort = () => signal.removeEventListener('abort', abort);
+        signal.addEventListener('abort', abort, { once: true });
+        xhr.upload.onprogress = event => setUploadPhase('uploading',
+          event.lengthComputable && event.total ? Math.round(100 * event.loaded / event.total) : undefined);
+        xhr.upload.onload = () => setUploadPhase('processing');
+        xhr.onload = () => {
+          clearAbort();
+          resolve(new Response(xhr.responseText, { status: xhr.status }));
+        };
+        xhr.onerror = () => { clearAbort(); reject(new Error('No se pudo confirmar la carga. Revisá la conexión y reintentá.')); };
+        xhr.onabort = () => { clearAbort(); reject(signal.reason); };
+        try { xhr.send(file); }
+        catch (error) { clearAbort(); reject(error); }
       });
       let response = await upload();
       if (response.status === 409) {
         await refreshRevision(controller.signal);
         // Only retry an empty slot. A concurrent replacement must be reviewed explicitly.
-        if ((await readTarget()).status !== 404) {
+        if (target !== 'missing' || (await readTarget()).status !== 404) {
+          retryAllowed = false;
           throw new Error('Hay un archivo guardado. Revisalo antes de volver a elegir un reemplazo.');
         }
         response = await upload();
@@ -331,10 +371,10 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         const { message } = await response.json().catch(() => ({}));
         throw new Error(message || 'No se pudo procesar el archivo.');
       }
-      setUploads(previous => ({ ...previous, [kind]: { phase: 'processing' } }));
       const { revision } = await response.json();
       if (controller.signal.aborted) return;
       acceptRevision(revision);
+      failedFiles.current.delete(kind);
       if (kind === 'contract') {
         setFrontSaved(true);
         void readContractIdentity(true);
@@ -347,8 +387,12 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     } catch (error) {
       if (mounted.current && !controller.signal.aborted) {
         const message = error instanceof Error ? error.message : 'Error al recuperar el documento.';
-        if (file) setUploads(previous => ({ ...previous, [kind]: { phase: 'error', message } }));
-        else setFeedback(message);
+        if (file) {
+          const canRetry = retryAllowed && target != null && !blocked.current;
+          if (canRetry && target != null) failedFiles.current.set(kind, { file, target });
+          else failedFiles.current.delete(kind);
+          setUploads(previous => ({ ...previous, [kind]: { phase: 'error', message, retry: canRetry } }));
+        } else setFeedback(message);
       }
     } finally {
       if (file) inFlight.current = null;
@@ -479,6 +523,10 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         <span className="text-slate-300">{required.length - missing.length} de {required.length} requisitos aplicables cargados</span>
         <progress aria-label="Progreso documental" className={'h-3 min-w-24 flex-1 ' + (progress === 100 ? 'accent-emerald-500' : 'accent-blue-500')} max={100} value={progress} />
         <strong>{progress}%</strong>
+        <span>{queuedFiles} archivos en cola · {activeFiles} en procesamiento</span>
+        <span className={progress === 100 && readinessKnown ? 'text-emerald-300' : 'text-slate-300'}>
+          {progress === 100 && readinessKnown ? 'Documentación completa' : 'Podés continuar completando el expediente'}
+        </span>
         {pending > 0 && <span role="status">{pending} {pending === 1 ? 'escritura pendiente' : 'escrituras pendientes'}</span>}
       </> : <span role="status">{documents.error || 'Consultando archivos guardados…'}</span>}
       <span className={confirmed || ready ? 'rounded-full bg-emerald-950 px-3 py-1 text-emerald-200' : 'rounded-full bg-blue-950 px-3 py-1 text-blue-200'}>{status}</span>
@@ -641,10 +689,22 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
               <div className="min-w-32 flex-1">
                 <p className="font-medium">{label}</p>
                 {loaded && isContract && <small className="text-slate-400">Primera página guardada</small>}
-                {busy && upload?.phase !== 'queued' && <progress aria-label={'Procesando ' + label} className="block h-2 w-full accent-blue-500" />}
+                {busy && upload?.phase !== 'queued' && <progress aria-label={(upload?.phase === 'processing' ? 'Procesando ' : 'Cargando ') + label} value={upload?.percent} max={100} className="block h-2 w-full accent-blue-500" />}
                 {error && <p role="alert" className="mt-1 break-words text-xs text-rose-300">{error}</p>}
               </div>
-              <span className={'rounded-full px-2 py-1 text-xs ' + (error ? 'bg-rose-950 text-rose-200' : status === 'Cargado' ? 'bg-emerald-950 text-emerald-200' : status === 'No aplica' ? 'bg-slate-800 text-slate-300' : 'bg-amber-950 text-amber-200')}>{status}</span>
+              <span className={'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs ' + (
+                error ? 'bg-rose-950 text-rose-200' : status === 'Cargado' ? 'bg-emerald-950 text-emerald-200'
+                  : upload?.phase === 'queued' || status === 'No aplica' ? 'bg-slate-800 text-slate-300'
+                  : busy ? 'bg-blue-950 text-blue-200' : 'bg-amber-950 text-amber-200')}>
+                {upload?.phase === 'queued' && <Clock size={12} />} {status}
+                {upload?.percent !== undefined && ' ' + upload.percent + '%'}
+              </span>
+              {upload?.retry && !locked && !confirmed && <button type="button" aria-label={'Reintentar ' + label}
+                className="rounded-md border border-blue-500 px-2 py-1 text-blue-200"
+                onClick={() => {
+                  const failure = failedFiles.current.get(kind);
+                  if (failure) queueDocument(failure.file, kind, true);
+                }}>Reintentar</button>}
               {loaded && <button type="button" aria-label={'Ver ' + label}
                 onClick={() => void handleFront(undefined, kind)}
                 className="flex items-center gap-1 rounded-md border border-slate-600 px-2 py-1"><Download size={14} /> Ver</button>}

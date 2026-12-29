@@ -49,10 +49,12 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [issuedNow, setIssuedNow] = useState<string[]>([]);
+  const [downloadNotice, setDownloadNotice] = useState('');
   const status = useSaleRead<{ confirmed: boolean; issued: string[]; history?: { kind: 'cash' | 'administrative'; version: number }[] }>(endpoint + '/dossier?' + new URLSearchParams({ id, view: 'status' }), token);
   async function download(kind: 'administrative' | 'cash', version?: number) {
     setBusy(true);
     setError('');
+    setDownloadNotice('');
     try {
       const params = new URLSearchParams({ id, kind });
       if (version !== undefined) params.set('version', String(version));
@@ -62,8 +64,10 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
       if (version === undefined) setIssuedNow(previous => [...new Set([...previous, kind])]);
       const link = document.createElement('a');
       link.href = url;
-      link.download = kind === 'cash' ? 'expediente-caja.pdf' : 'expediente-administrativo.pdf';
-      if (version !== undefined) link.download = link.download.replace('.pdf', '-version-' + (version + 1) + '.pdf');
+      const zip = kind === 'cash' && response.headers.get('Content-Type')?.startsWith('application/zip');
+      link.download = zip ? 'expediente-caja.zip' : kind === 'cash' ? 'expediente-caja.pdf' : 'expediente-administrativo.pdf';
+      if (version !== undefined) link.download = link.download.replace(/\.(pdf|zip)$/, '-version-' + (version + 1) + '.$1');
+      if (zip) setDownloadNotice('El ZIP incluye el expediente de Caja, los comprobantes originales y una copia del expediente con esos comprobantes como adjuntos internos.');
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
@@ -91,6 +95,7 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
         Descargar {item.kind === 'cash' ? 'Caja' : 'Administrativo'} · versión {item.version + 1}
       </button>)}
     </details>}
+    {downloadNotice && <p role="status" className="text-slate-300">{downloadNotice}</p>}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
   </div>;
 }

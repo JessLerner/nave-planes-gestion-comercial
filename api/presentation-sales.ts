@@ -450,8 +450,10 @@ export async function presentationDocument(request: Request): Promise<Response> 
     const { loadDossierPdf, dossierPdfError, UnreadableDossierPdf } = await import('./lib/presentation-dossiers');
     try { await loadDossierPdf(content); }
     catch (error) {
-      if (error instanceof UnreadableDossierPdf) return reply(422, { message: dossierPdfError('Adjunto', error) });
-      throw error;
+      if (!(error instanceof UnreadableDossierPdf)) throw error;
+      if (error.reason !== 'protected' || !presentationReceiptKinds.includes(kind)) {
+        return reply(422, { message: dossierPdfError('Adjunto', error) });
+      }
     }
   }
   const result = await pool.query(`${draftCandidate}, target as (
@@ -735,25 +737,31 @@ export async function downloadPresentationPdf(
     const { rows: [issued] } = await withPrivateRole(() => db.query(
       'select content, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1 and kind=$2 and document_version=$3', [id, kind, version],
     ));
-    const pdfResponse = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: {
-      ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
-      'Content-Disposition': kind === 'cash' ? 'attachment; filename="expediente-caja.pdf"' : 'attachment; filename="expediente-administrativo.pdf"',
-    } });
+    const dossierResponse = (bytes: Uint8Array) => {
+      // Only internally generated dossiers reach this immutable store. ZIP starts with a local file header.
+      const zip = kind === 'cash' && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4;
+      const name = kind === 'cash' ? 'expediente-caja' + (zip ? '.zip' : '.pdf') : 'expediente-administrativo.pdf';
+      return new Response(new Uint8Array(bytes), { headers: {
+        ...headers, 'Content-Type': zip ? 'application/zip' : 'application/pdf', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'attachment; filename="' + name + '"',
+      } });
+    };
     if (issued) {
       await db.query('commit');
-      return pdfResponse(issued.content);
+      return dossierResponse(issued.content);
     }
     if (request.method === 'GET') return reject(404, 'El expediente todavía no fue emitido.');
     if (!draft.confirmed_operation) return reject(422, 'Confirmá la presentación antes de emitir el expediente.');
     const { postgresTemplateReader, templateVersion } = await import('./lib/presentation-template-postgres');
     const storage = postgresTemplateReader(db);
     async function issue(bytes: Uint8Array) {
+      if (bytes.byteLength > 64 * 1024 * 1024) return reject(422, 'El expediente supera el tamaño de descarga permitido. Los archivos siguen guardados.');
       await withPrivateRole(() => db.query(
         'insert into presentation_private.issued_dossiers (operation_id, kind, template_version, issued_by, content, document_version) values ($1,$2,$3,$4,$5,$6)',
         [id, kind, templateVersion, actor!.id, Buffer.from(bytes), version],
       ));
       await db.query('commit');
-      return pdfResponse(bytes);
+      return dossierResponse(bytes);
     }
     if (!draft.presenter_name) return reject(422, 'Falta acreditar quién confirmó la presentación.', ['presenter']);
     const documentFields = draft.sales_details?.documentFields ?? {};

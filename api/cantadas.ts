@@ -78,6 +78,18 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
        values ($1,$2,$3,$4,$5)`,[body.intent,sourceId,body.id,actor,revision]);
     await database.query('commit');
 
+    await database.query('begin');
+    await database.query('select pg_advisory_xact_lock(11024,10)');
+    const { rows: [lockedSale] } = await database.query(
+      "select o.cantada_source->>'revision' as revision from public.sales_operations o join public.profiles p on p.id=$2 and p.role='admin' where o.id=$1 for update of o for share of p",
+      [body.id, actor],
+    );
+    if (!lockedSale || lockedSale.revision !== revision) throw new Rejected(409,'La operación cambió. Revisá la revisión y el alcance.');
+    const { rows: [linked] } = await database.query(
+      'select 1 from public.presentation_drafts where operation_id=$1 union all select 1 from public.scoring_records where operation_id=$1 limit 1',
+      [body.id],
+    );
+    if (linked) throw new Rejected(409,'La operación tiene un expediente o Scoring vinculado y no puede eliminarse.');
     const response = await changeInSheet(process.env.APP_CONTROL_VENTAS_URL!,{
       action:'deleteCantada',token:process.env.NAVE_CANTADAS_DELETE_TOKEN!,idVenta:sourceId,revision,
     });
@@ -85,8 +97,6 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
       throw new Rejected(409,'No se confirmó la eliminación en ID Ventas. Reintentá el mismo intento; las ventas trasladadas necesitan revisión.');
     }
 
-    await database.query('begin');
-    await database.query('select pg_advisory_xact_lock(11024,10)');
     const retained = await database.query(
       'select completed_at from public.cantada_erasures where intent=$1 and actor_id=$2 for update',[body.intent,actor]);
     if (!retained.rowCount) throw Error('erase_intent_missing');

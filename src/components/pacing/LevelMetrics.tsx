@@ -107,7 +107,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
       <h3 className="font-semibold">Resultados</h3>
       {compactCards(results)}
       <p className="text-xs text-slate-400">
-        Scoring · período nominal {report.month} · {seller ? 'Sin desglose individual acreditado'
+        Scoring · mes nominal de la ficha {report.month} · {seller ? 'Sin desglose individual acreditado'
           : cut?.stale ? 'Último corte disponible, desactualizado'
           : scoringTotals?.hasRows ? 'Registros asociados visibles del corte' : 'Sin registros del corte para este alcance'}
         {cut?.refreshedAt && <> · <time dateTime={cut.refreshedAt}>{new Date(cut.refreshedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</time></>}

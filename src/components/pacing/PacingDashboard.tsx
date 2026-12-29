@@ -347,7 +347,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                           {team.supervisor}{team.manager && ` · ${team.manager}`}
                         </span>}
                       </th>
-                      <td className={cell}>{team.size}</td><td className={cell}>{team.sales || (goalControls && !report.sales_coverage_certified ? "—" : 0)}</td>
+                      <td className={cell}>{team.size}</td><td className={cell}>{team.sales || (goalControls && !period.open && !report.sales_coverage_certified ? "—" : 0)}</td>
                       <td className={cell}>{team.target ?? (team.suggested !== null ? `Sugerido: ${team.suggested}` : '—')}</td>
                       <td className={cell}>{period.open && elapsed > 0 && (!goalControls || team.sales > 0 || report.sales_coverage_certified)
                         ? (commercialIndicators(team.sales, team.target, elapsed, days.totalWorkingDays)?.projectedSales ?? '—') : '—'}</td>
@@ -392,14 +392,14 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                       const target = goalControls ? revision?.value : configuredTarget(seller.individual_target);
                       const canEdit = period.open && goalData?.targets.some(item =>
                         item.kind === 'assigned_seller' && item.editable && item.recipient_id === seller.id && item.team_id === seller.team_id);
-                      const measured = units ?? (report.sales_coverage_certified ? 0 : null);
+                      const measured = units ?? (period.open || report.sales_coverage_certified ? 0 : null);
                       return (
                       <tr key={sellerKey(seller)}>
                         <th scope="row" className="px-4 py-3 text-left font-medium">
                           {seller.name}
                           <span className="block text-xs text-slate-400">{teams.find(team => team.id === seller.team_id)?.name}</span>
                         </th>
-                        <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? (goalControls && !report.sales_coverage_certified ? "—" : 0)}</td>
+                        <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? (goalControls && !period.open && !report.sales_coverage_certified ? "—" : 0)}</td>
                         <td className={cell}>
                           {editingSeller === sellerKey(seller) && canEdit && token && officialPeriod
                             ? <SellerTotalEditor key={goalKey + sellerKey(seller)} token={token} periodId={officialPeriod.id}

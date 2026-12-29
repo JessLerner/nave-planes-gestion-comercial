@@ -36,7 +36,8 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const sum = (key: 'approved' | 'rejected') =>
     operations?.reduce((n, row) => n + Number(row[key]), 0);
   const format = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
-  const completeRoster = report.period.open && report.sales_coverage_certified === true && roster.size > 0;
+  const completeRoster = report.period.open && roster.size > 0
+    && (compact || report.sales_coverage_certified === true);
   const zeroPlans = sellersWithZeroPlans(completeRoster, roster, sales);
   const onePlan = roster.size && (completeRoster || total > 0)
     ? [...roster].filter(id => bySeller.get(id) === 1).length : null;
@@ -94,6 +95,10 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
       <h3 className="font-semibold">Alertas</h3>
       {compactCards(alerts)}
       {fox}
+      {completeRoster && <p className="text-xs text-slate-400">
+        Planes registrados en NAVE.Plan del {report.period.start} al {report.today < report.period.end ? report.today : report.period.end}
+        {' · Padrón elegible del filtro seleccionado.'}
+      </p>}
       <p className="text-xs text-slate-400">Señas registradas en OP Cantadas. Sin total cuando falta cobertura. Scoring requiere cobertura y vínculos SX verificables.</p>
     </section>
   </>;

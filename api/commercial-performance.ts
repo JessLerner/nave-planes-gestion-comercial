@@ -211,7 +211,7 @@ export const commercialPerformanceQuery = `
                  count(*) filter (where o.status <> 'caido' and o.scoring_status = 'approved') as approved,
                  count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected,
                  count(*) filter (where o.status <> 'caido' and o.cantada_state is null
-                   and lower(trim(coalesce(o.cantada_source #>> '{fields,condition}', (
+                   and lower(trim(coalesce(nullif(trim(o.cantada_source #>> '{fields,condition}'),''), (
                      select receipt.payload->>'senaOCompleta' from public.parte_diario_submissions receipt
                      where receipt.operation_id = o.id and receipt.confirmed_at is not null
                    )))) = 'seña')::integer as observed_deposits

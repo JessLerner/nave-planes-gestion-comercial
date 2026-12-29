@@ -32,6 +32,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const { authorized, ...report } = await readCommercialGoals(identity.id, id ?? null) as CommercialGoalsReport & { authorized: boolean };
       if (!authorized) return res.status(403).json({ message: 'Sin acceso a objetivos comerciales.' });
       if (id && !report.periodId) return res.status(404).json({ message: 'Período inexistente.' });
+      if (req.query?.view === 'seller-total') {
+        return res.status(200).json({
+          ...report,
+          history: report.history.filter(row => row.kind === 'assigned_seller' && String(row.brand) === '__seller_total__'),
+          targets: report.targets.filter(row => row.kind === 'assigned_seller'),
+        });
+      }
+      report.history = report.history.filter(row => String(row.brand) !== '__seller_total__');
       const period = report.periods.find(item => item.id === report.periodId);
       if (period) report.stages = await readCommercialGoalStages(identity.id, period, report.history.map(row => row.id));
       return res.status(200).json(report);

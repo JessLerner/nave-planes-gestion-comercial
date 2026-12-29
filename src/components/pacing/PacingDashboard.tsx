@@ -208,6 +208,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const { period, today } = report;
   const [editingSeller, setEditingSeller] = useState('');
   const [goalRefresh, refreshGoals] = useState(0);
+  const [goalNotice, setGoalNotice] = useState('');
   const token = useAuth().session?.access_token;
   const [goals, setGoals] = useState<{ key: string; token: string; data: CommercialGoalsReport }>();
   const officialPeriod = report.periods.find(item => item.start === period.start && item.end === period.end);
@@ -215,16 +216,19 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   useEffect(() => {
     if (!goalControls || !officialPeriod || !token) return;
     const controller = new AbortController();
-    fetch('/api/commercial-goals?period=' + encodeURIComponent(officialPeriod.id), {
+    fetch('/api/commercial-goals?view=seller-total&period=' + encodeURIComponent(officialPeriod.id), {
       headers: { Authorization: 'Bearer ' + token }, signal: controller.signal, cache: 'no-store',
     }).then(async response => {
       if (!response.ok) return;
       const data = await response.json() as CommercialGoalsReport;
-      if (!controller.signal.aborted) setGoals({ key: goalKey, token, data });
+      if (!controller.signal.aborted) {
+        setGoals({ key: goalKey, token, data });
+        setGoalNotice(notice => notice ? 'Meta guardada y actualizada.' : '');
+      }
     }).catch(() => {});
     return () => controller.abort();
   }, [goalControls, goalKey, officialPeriod?.id, token]);
-  const goalData = goals?.key === goalKey && goals?.token === token ? goals?.data : undefined;
+  const goalData = goals?.data.periodId === officialPeriod?.id && goals?.token === token ? goals?.data : undefined;
   const revisions = new Map<string, CommercialGoalsReport['history'][number]>();
   for (const row of goalData?.history ?? []) {
     const key = row.team_id + '/' + row.recipient_id;
@@ -309,6 +313,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
           </p>}
           <section className={section} aria-labelledby="commercial-teams">
             <h3 id="commercial-teams" className="p-4 font-semibold">Equipos</h3>
+            {goalNotice && <p role="status" className="px-4 text-sm text-emerald-300">{goalNotice}</p>}
 
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -399,7 +404,11 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                           {editingSeller === sellerKey(seller) && canEdit && token && officialPeriod
                             ? <SellerTotalEditor key={goalKey + sellerKey(seller)} token={token} periodId={officialPeriod.id}
                                 sellerId={seller.id} revision={revision?.id ?? null} value={revision?.value}
-                                onClose={() => setEditingSeller('')} onSaved={() => { setEditingSeller(''); refreshGoals(value => value + 1); }} />
+                                onClose={() => setEditingSeller('')} onSaved={() => {
+                                  setEditingSeller('');
+                                  setGoalNotice('Meta guardada. Actualizando el total.');
+                                  refreshGoals(value => value + 1);
+                                }} />
                             : <>{target ?? '—'} {goalControls && canEdit && <button type="button"
                                 aria-label="Editar meta" onClick={() => setEditingSeller(sellerKey(seller))}>✎</button>}</>}
                         </td>

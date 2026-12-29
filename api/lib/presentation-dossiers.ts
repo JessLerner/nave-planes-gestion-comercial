@@ -1,4 +1,24 @@
-import { PDFDocument, PDFName } from 'pdf-lib';
+import { EncryptedPDFError, PDFDocument, PDFName } from 'pdf-lib';
+
+export class UnreadableDossierPdf extends Error {
+  constructor(readonly reason: 'protected' | 'invalid') { super(reason); }
+}
+
+export async function loadDossierPdf(bytes: Uint8Array) {
+  try {
+    const document = await PDFDocument.load(bytes, { updateMetadata: false });
+    if (!document.getPageCount()) throw new Error('PDF vacío.');
+    return document;
+  } catch (error) {
+    throw new UnreadableDossierPdf(error instanceof EncryptedPDFError || (error instanceof Error && error.message.startsWith('Input document to `PDFDocument.load` is encrypted.')) ? 'protected' : 'invalid');
+  }
+}
+
+export function dossierPdfError(label: string, error: UnreadableDossierPdf) {
+  return error.reason === 'protected'
+    ? label + ': el PDF está protegido. Usá una copia sin protección provista por el emisor.'
+    : label + ': el PDF no se puede leer. Usá un PDF válido, JPG o PNG.';
+}
 
 type MediaType = 'application/pdf' | 'image/jpeg' | 'image/png';
 
@@ -21,7 +41,7 @@ async function append(
   firstPageOnly = false,
 ) {
   if (file.type === 'application/pdf') {
-    const source = await PDFDocument.load(file.bytes, { updateMetadata: false });
+    const source = await loadDossierPdf(file.bytes);
     const pages = firstPageOnly ? [0] : source.getPageIndices();
     if (!pages.length) throw new Error('El PDF no contiene páginas.');
     for (const index of pages) source.getPage(index).node.delete(PDFName.of('Annots'));

@@ -1,5 +1,5 @@
 import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../src/types/presentation-document-fields';
-import { presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
+import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationPaymentLine, presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
@@ -172,7 +172,7 @@ function parseSalesDetails(value: unknown) {
   const paymentMethod = String(input.paymentMethod);
   if (alternatePhone.length > 40 || groupOrder.length > 40 ||
       !['', 'subite', 'reencauce', 'volver_ahorro', 'no_aplica'].includes(contractPlan) ||
-      !['', 'efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago'].includes(paymentMethod) ||
+      !['', 'efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago', 'multiple'].includes(paymentMethod) ||
       !['', 'chequera', 'patentamiento_8', 'sin_bonificaciones'].includes(bonus) ||
       ((!contractPlan || contractPlan === 'no_aplica') && groupOrder)) return null;
   const cashPayments = input.cashPayments === undefined ? undefined : parseCashPayments(input.cashPayments);
@@ -193,15 +193,20 @@ function parseSalesDetails(value: unknown) {
 export function parseCashPayments(value: unknown) {
   if (value === null) return null;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const input = value as { amounts?: unknown; reviewedTotal?: unknown; mercadoPagoFunding?: unknown };
-  if (!Object.keys(input).every(key => ['amounts', 'reviewedTotal', 'mercadoPagoFunding'].includes(key)) ||
+  const input = value as { amounts?: unknown; reviewedTotal?: unknown; mercadoPagoFunding?: unknown; lines?: unknown };
+  if (!Object.keys(input).every(key => ['amounts', 'reviewedTotal', 'mercadoPagoFunding', 'lines'].includes(key)) ||
       !Array.isArray(input.amounts) || input.amounts.length !== 4 ||
       !input.amounts.every(amount => amount === null || (Number.isSafeInteger(amount) && amount > 0)) ||
       typeof input.reviewedTotal !== 'number' || !Number.isSafeInteger(input.reviewedTotal) || input.reviewedTotal <= 0 ||
       input.amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0) !== input.reviewedTotal) return false;
+  const { lines } = input;
+  if (lines !== undefined && (!Array.isArray(lines) || lines.length < 2 || lines.length > maxPresentationPayments ||
+      !lines.every(line => line && typeof line === 'object' && Object.keys(line).length === 2 &&
+        presentationPaymentMethods.includes(line.method) && Number.isSafeInteger(line.amount) && line.amount > 0) ||
+      aggregatePresentationPayments(lines).some((amount, index) => amount !== (input.amounts as unknown[])[index]))) return false;
   const funding = input.mercadoPagoFunding;
   if (funding !== undefined && (!input.amounts[3] || (funding !== 'card' && funding !== 'without_card'))) return false;
-  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, mercadoPagoFunding: funding === 'card' || funding === 'without_card' ? funding : undefined };
+  return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, lines: lines as PresentationPaymentLine[] | undefined, mercadoPagoFunding: funding === 'card' || funding === 'without_card' ? funding : undefined };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -237,6 +242,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   ))) return res.status(400).json({ success: false });
   try {
     if (saving) {
+      if (details?.cashPayments !== undefined) {
+        const { rows: [prior] } = await pool.query(
+          'select detail.sales_details, array(select doc.kind from public.presentation_draft_documents doc where doc.operation_id=detail.id) as document_kinds from (' + freshDetailSale + ') detail',
+          [actor.id, id],
+        );
+        const former = parseCashPayments(prior?.sales_details?.cashPayments);
+        if (former && former.lines && prior.document_kinds.some((kind: string) => presentationReceiptKinds.includes(kind))) {
+          const next = details.cashPayments && details.cashPayments.lines;
+          if (!next || former.lines.some((line, index) => line.method !== next[index]?.method)) {
+            return res.status(422).json({ success: false, message: 'Conservá el orden y los medios de pago de los comprobantes guardados.' });
+          }
+        }
+      }
       const { rows: [minute] } = await pool.query(updateMinute, [actor.id, id, salesMethod, revision, details ? JSON.stringify(details) : null]);
       if (!minute) return res.status(404).json({ success: false });
       if (minute.sales_minute_revision === null) return res.status(409).json({ success: false });
@@ -339,7 +357,7 @@ export async function contractFront(request: Request): Promise<Response> {
 
 
 const requiredDocuments = ['dni_front', 'dni_back', 'secured_delivery', 'email_confirmation'];
-const documentKinds = new Set([...requiredDocuments, 'debit_authorization', 'payment_card', 'payment_receipt', 'debit_holder_front', 'debit_holder_back',
+const documentKinds = new Set([...requiredDocuments, ...presentationReceiptKinds, 'debit_authorization', 'payment_card', 'debit_holder_front', 'debit_holder_back',
   'debit_payment_proof', 'used_car_registration', 'cash_holder_front', 'cash_holder_back']);
 const documentExtensions: Record<string, string> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
 
@@ -401,6 +419,14 @@ export async function presentationDocument(request: Request): Promise<Response> 
   const signatures: Record<string, string> = { 'application/pdf': '255044462d', 'image/jpeg': 'ffd8ff', 'image/png': '89504e470d0a1a0a' };
   if (!content.subarray(0, 8).toString('hex').startsWith(signatures[mime])) {
     return reply(415, { message: 'El contenido no coincide con el tipo de archivo.' });
+  }
+  if (mime === 'application/pdf') {
+    const { loadDossierPdf, dossierPdfError, UnreadableDossierPdf } = await import('./lib/presentation-dossiers');
+    try { await loadDossierPdf(content); }
+    catch (error) {
+      if (error instanceof UnreadableDossierPdf) return reply(422, { message: dossierPdfError('Adjunto', error) });
+      throw error;
+    }
   }
   const result = await pool.query(`${draftCandidate}, target as (
     select draft.operation_id
@@ -464,7 +490,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     const uploaded = new Set(documents.map(document => document.kind));
     const debit = String(draft.debit ?? '').trim().toLowerCase().normalize('NFD').replace(/\p{Mark}/gu, '');
     const payment = draft.sales_details?.paymentMethod;
-    if (!['si', 'no'].includes(debit) || !['efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago'].includes(payment)) {
+    if (!['si', 'no'].includes(debit) || !['efectivo', 'otro', 'lapos', 'transferencia', 'mercado_pago', 'multiple'].includes(payment)) {
       return reply(422, { message: 'Falta confirmar el medio de pago o la adhesión al débito.' });
     }
     const details = draft.sales_details;
@@ -478,6 +504,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     if (debit === 'si' && !['Sí', 'No'].includes(fields.debitHolderDiffers)) {
       return reply(422, { message: 'Indicá si el titular del débito automático difiere del titular del contrato.' });
     }
+    if ((payment === 'multiple') !== Boolean(cash.lines)) return reply(422, { message: 'Revisá los medios e importes de todos los comprobantes de pago.' });
     const paymentIndex = ['lapos', 'efectivo', 'transferencia', 'mercado_pago'].indexOf(payment);
     if (paymentIndex >= 0 && cash.amounts.some((amount, index) => Boolean(amount) !== (index === paymentIndex))) {
       return reply(422, { message: 'El importe debe corresponder al medio de pago seleccionado.' });
@@ -486,7 +513,7 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     const required = [...requiredDocuments,
       ...debitRequiredDocuments(debit, fields.debitHolderDiffers),
       ...(fields.usedCar === 'Sí' ? ['used_car_registration'] : []),
-      ...cashRequiredDocuments(cash.amounts, cash.mercadoPagoFunding, fields.paymentHolderDiffers === 'Sí')];
+      ...cashRequiredDocuments(cash.amounts, cash.mercadoPagoFunding, fields.paymentHolderDiffers === 'Sí', cash.lines)];
     const missing = required.filter(kind => !uploaded.has(kind));
     if (missing.length) return reply(422, { message: 'Falta documentación obligatoria.', missing });
     const { rows: [original] } = await db.query(
@@ -574,7 +601,8 @@ export async function downloadPresentationPdf(
   const url = new URL(request.url);
   const id = url.searchParams.get('id');
   const kind = url.searchParams.get('kind');
-  if (!id || !operationIdPattern.test(id) || (kind !== 'administrative' && kind !== 'cash')) {
+  const statusOnly = request.method === 'GET' && url.searchParams.get('view') === 'status';
+  if (!id || !operationIdPattern.test(id) || (!statusOnly && kind !== 'administrative' && kind !== 'cash')) {
     return reject(400, 'Venta o expediente inválido.');
   }
   const selection = role === 'supervisor'
@@ -605,8 +633,15 @@ export async function downloadPresentationPdf(
       await db.query('set local role none');
       return result;
     }
+    if (statusOnly) {
+      const { rows } = await withPrivateRole(() => db.query(
+        'select kind, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1', [id],
+      ));
+      await db.query('commit');
+      return Response.json({ confirmed: Boolean(draft.confirmed_operation), issued: rows.map(row => row.kind) }, { headers });
+    }
     const { rows: [issued] } = await withPrivateRole(() => db.query(
-      'select content from presentation_private.issued_dossiers where operation_id=$1 and kind=$2', [id, kind],
+      'select content, now() as observed_at from presentation_private.issued_dossiers where operation_id=$1 and kind=$2', [id, kind],
     ));
     const pdfResponse = (bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: {
       ...headers, 'Content-Type': 'application/pdf', 'X-Content-Type-Options': 'nosniff',
@@ -641,7 +676,7 @@ export async function downloadPresentationPdf(
       const renderer = await import('./presentation-pdf-download');
       const { MissingPresentationFields } = await import('./lib/presentation-template-pdf');
       try {
-        const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding, manual.paymentHolderDiffers === 'Sí');
+        const kinds = renderer.cashRequiredDocuments(payments.amounts, payments.mercadoPagoFunding, manual.paymentHolderDiffers === 'Sí', payments.lines);
         const { rows } = await db.query(
           'select kind,content_type,content,now() as observed_at from public.presentation_draft_documents where operation_id=$1 and kind=any($2::text[])',
           [id, kinds],
@@ -656,7 +691,7 @@ export async function downloadPresentationPdf(
         const companies = Object.fromEntries(presentationPaymentCompanyFields.map((key, index) =>
           [key, payments.amounts[index] ? presentationPaymentCompany(draft.brand, presentationPaymentMethods[index]) : null]));
         const result = await renderer.renderCash({
-          amounts: payments.amounts, mercadoPagoFunding: payments.mercadoPagoFunding,
+          amounts: payments.amounts, lines: payments.lines, mercadoPagoFunding: payments.mercadoPagoFunding,
           differentPaymentHolder: manual.paymentHolderDiffers === 'Sí', contractFront: new Uint8Array(draft.contract_front_pdf), documents,
           values: {
             ...manual, ...companies, supervisor: draft.presenter_name, saleDate: [day, month, year].join('/'), seller: draft.seller_name ? 'Vendedor: ' + draft.seller_name : null,

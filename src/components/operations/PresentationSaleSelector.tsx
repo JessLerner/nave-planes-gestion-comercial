@@ -1,13 +1,13 @@
 import { ArrowLeft, Check, ClipboardList, Clock, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
-import { presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
+import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type ContractIdentityField = 'contractHolder' | 'contractNumber';
 type SalesDetails = { alternatePhone: string; contractPlan: string; groupOrder: string; bonus: string; paymentMethod: string; contractHolder: string; contractNumber: string; cashPayments: CashPayments | null; documentFields?: PresentationManualFields; contractManual?: ContractIdentityField[] };
-type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; mercadoPagoFunding?: 'card' | 'without_card' };
+type CashPayments = { amounts: (number | null)[]; reviewedTotal: number; lines?: PresentationPaymentLine[]; mercadoPagoFunding?: 'card' | 'without_card' };
 const cashMethods = presentationPaymentLabels;
 const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const centsFromInput = (value: string) => /^\d{1,11}(?:[.,]\d{1,2})?$/.test(value.trim()) ? Math.round(Number(value.replace(',', '.')) * 100) : null;
@@ -49,14 +49,17 @@ const draftErrors: Record<number, string> = {
 function DossierDownloads({ id, token }: { id: string; token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [issuedNow, setIssuedNow] = useState<string[]>([]);
+  const status = useSaleRead<{ confirmed: boolean; issued: string[] }>(endpoint + '/dossier?' + new URLSearchParams({ id, view: 'status' }), token);
   async function download(kind: 'administrative' | 'cash') {
     setBusy(true);
     setError('');
     try {
       const params = new URLSearchParams({ id, kind });
-      const response = await fetch(endpoint + '/dossier?' + params, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+      const response = await fetch(endpoint + '/dossier?' + params, { method: status.data?.issued.includes(kind) || issuedNow.includes(kind) ? 'GET' : 'POST', headers: { Authorization: 'Bearer ' + token } });
       if (!response.ok) throw new Error((await response.json()).message || 'No se pudo generar el expediente.');
       const url = URL.createObjectURL(await response.blob());
+      setIssuedNow(previous => [...new Set([...previous, kind])]);
       const link = document.createElement('a');
       link.href = url;
       link.download = kind === 'cash' ? 'expediente-caja.pdf' : 'expediente-administrativo.pdf';
@@ -69,10 +72,17 @@ function DossierDownloads({ id, token }: { id: string; token: string }) {
     }
   }
   return <div className="mt-2 space-y-2">
-    <div className="flex flex-wrap gap-2">
-      <button type="button" disabled={busy} onClick={() => void download('administrative')} className="rounded border border-slate-600 px-2 py-1">Descargar Administrativo</button>
-      <button type="button" disabled={busy} onClick={() => void download('cash')} className="rounded border border-slate-600 px-2 py-1">Descargar Caja</button>
-    </div>
+    {(['administrative', 'cash'] as const).map(kind => {
+      const name = kind === 'cash' ? 'Caja' : 'Administrativo';
+      const issued = issuedNow.includes(kind) || Boolean(status.data?.issued.includes(kind));
+      const canIssue = status.data?.confirmed;
+      return <div key={kind} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 py-2">
+        <span>{name}</span>
+        {issued || canIssue ? <button type="button" disabled={busy} onClick={() => void download(kind)} className="rounded border border-slate-600 px-2 py-1">
+          {issued ? 'Descargar' : 'Generar y descargar'} {name}
+        </button> : <span className="text-slate-400">{status.data ? 'Pendiente de confirmación' : status.error || 'Consultando disponibilidad…'}</span>}
+      </div>;
+    })}
     {error && <p role="alert" className="text-amber-200">{error}</p>}
   </div>;
 }
@@ -85,7 +95,7 @@ function DocumentFields({ fields, values, disabled, showDebitHolder = false, onC
   onChange: (key: keyof PresentationManualFields, value: string) => void;
 }) {
   return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
-    {Object.entries(fields).filter(([key]) => key !== 'paidAmount' && (key !== 'debitHolderDiffers' || showDebitHolder) && (!key.startsWith('trade') || values?.usedCar === 'Sí') && !presentationPaymentCompanyFields.some(field => field === key)).map(([key, label]) => {
+    {Object.entries(fields).filter(([key]) => !['paidAmount', 'cashTransferAmount', 'cashInitialSubscription'].includes(key) && (key !== 'debitHolderDiffers' || showDebitHolder) && (!key.startsWith('trade') || values?.usedCar === 'Sí') && !presentationPaymentCompanyFields.some(field => field === key)).map(([key, label]) => {
       const field = key as keyof PresentationManualFields;
       const choices = presentationFieldChoices[key];
       return <label key={key}>{label}
@@ -120,6 +130,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     const value = initial.sales_details?.cashPayments?.amounts[index];
     return value == null ? '' : (value / 100).toFixed(2);
   }));
+  const [multiplePayments, setMultiplePayments] = useState(Boolean(initial.sales_details?.cashPayments?.lines?.length));
+  const [paymentLines, setPaymentLines] = useState<{ method: string; amount: string }[]>(() =>
+    initial.sales_details?.cashPayments?.lines?.map(line => ({ method: line.method, amount: (line.amount / 100).toFixed(2) })) ?? []);
   const initialPaymentIndex = presentationPaymentMethods.findIndex(method => method === details.paymentMethod);
   const inferredPayment = cashAmounts.filter(Boolean).length === 1 ? cashAmounts.findIndex(Boolean) : -1;
   const selectedPayment = initialPaymentIndex >= 0 ? initialPaymentIndex : inferredPayment;
@@ -130,9 +143,18 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   );
 
   function reviewCashPayments() {
-    const amounts = cashAmounts.map(centsFromInput);
+    const lines = multiplePayments ? paymentLines.flatMap(line => {
+      const method = presentationPaymentMethods.find(option => option === line.method);
+      const amount = centsFromInput(line.amount);
+      return method && amount ? [{ method, amount }] : [];
+    }) : undefined;
+    if (lines && (lines.length < 2 || lines.length !== paymentLines.length)) {
+      setCashProblem('Completá el medio y el importe acreditado de cada pago.');
+      return;
+    }
+    const amounts = lines ? aggregatePresentationPayments(lines) : cashAmounts.map(centsFromInput);
     const total = amounts.reduce<number>((sum, amount) => sum + (amount ?? 0), 0);
-    if (selectedPayment < 0 || !total || cashAmounts.some((value, index) => value.trim() && !amounts[index])) {
+    if (!Number.isSafeInteger(total) || !total || (!lines && (selectedPayment < 0 || cashAmounts.some((value, index) => value.trim() && !amounts[index])))) {
       setCashProblem('Elegí el medio y completá el importe según el comprobante revisado.');
       return;
     }
@@ -142,8 +164,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     }
     setCashDirty(false);
     setCashProblem('Importe acreditado. Guardá el borrador para conservarlo.');
-    setDetails(previous => ({ ...previous, paymentMethod: presentationPaymentMethods[selectedPayment], cashPayments: {
-      amounts, reviewedTotal: total,
+    setDetails(previous => ({ ...previous, paymentMethod: lines ? 'multiple' : presentationPaymentMethods[selectedPayment], cashPayments: {
+      amounts, reviewedTotal: total, ...(lines ? { lines } : {}),
       ...(amounts[3] && mercadoPagoFunding ? { mercadoPagoFunding } : {}),
     } }));
   }
@@ -235,8 +257,12 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
     { kind: 'cash_holder_front', label: 'DNI frente del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
     { kind: 'cash_holder_back', label: 'DNI dorso del titular del medio de pago', applicable: details.documentFields?.paymentHolderDiffers === 'Sí' ? true : false },
     { kind: 'email_confirmation', label: 'Confirmación del mail', applicable: true },
-    { kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null },
+    ...(details.cashPayments?.lines ? details.cashPayments.lines.filter(line => line.method !== 'efectivo').map((line, index) => ({
+      kind: presentationReceiptKinds[index], label: 'Comprobante ' + (index + 1) + ' · ' + cashMethods[presentationPaymentMethods.indexOf(line.method)], applicable: true,
+    })) : [{ kind: 'payment_receipt', label: 'Comprobante de pago o transferencia', applicable: details.paymentMethod === 'efectivo' ? false : details.paymentMethod ? true : null }]),
   ];
+  const receiptMappingLocked = Boolean(saved.sales_details?.cashPayments?.lines &&
+    presentationReceiptKinds.some(kind => documents.data?.kinds.includes(kind) || storedUploads.includes(kind) || activeSlots.current.has(kind)));
   const stored = (kind: string) => kind === 'contract' ? frontSaved : (storedUploads.includes(kind) || Boolean(documents.data?.kinds?.includes(kind)));
   const queuedFiles = Object.values(uploads).filter(upload => upload.phase === 'queued').length;
   const activeFiles = Object.values(uploads).filter(upload => upload.phase === 'uploading' || upload.phase === 'processing').length;
@@ -452,7 +478,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         ? 'Renault requiere completar los datos del contrato manualmente.'
         : data.condicionIva && !consumer ? 'La condición fiscal del frente no coincide con las opciones de la minuta. Revisala manualmente antes de guardar.'
           : recognized ? 'Revisá las sugerencias del frente y guardá el borrador. Los campos sin sugerencia se completan manualmente.'
-          : 'El formato o la capa de texto del frente no se reconoció. Completá los campos manualmente.');
+          : result.estado === 'sin_capa_texto' ? 'El frente no tiene texto digital legible. Completá los campos manualmente.'
+            : result.estado === 'formato_no_soportado' ? 'La marca todavía no tiene un formato de extracción configurado. Completá los campos manualmente.'
+              : 'El frente tiene texto, pero su diseño no coincide con un formato validado. Completá los campos manualmente.');
     } catch {
       if (!controller.signal.aborted) setFeedback('No se pudo extraer la identidad del frente. Completala manualmente.');
     } finally {
@@ -504,7 +532,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
         }
         if (!response.ok) {
           if ([401, 403, 404].includes(response.status)) lock();
-          throw new Error(draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
+          const { message } = await response.json().catch(() => ({}));
+          throw new Error(message || draftErrors[response.status] || 'No se pudo guardar la minuta. Volvé a intentar.');
         }
         const { data }: { data: Minute } = await response.json();
         if (controller.signal.aborted) return;
@@ -560,7 +589,48 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
           </dl>
           <fieldset disabled={confirmed} className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 font-semibold">Importes de comprobantes revisados</legend>
-            <label>Medio de pago
+            <label className="flex items-center gap-2 sm:col-span-2">
+              <input type="checkbox" checked={multiplePayments} disabled={receiptMappingLocked} onChange={event => {
+                const checked = event.target.checked;
+                setMultiplePayments(checked);
+                if (checked && !paymentLines.length) setPaymentLines([
+                  { method: selectedPayment >= 0 ? presentationPaymentMethods[selectedPayment] : '', amount: cashAmounts[selectedPayment] ?? '' },
+                  { method: '', amount: '' },
+                ]);
+                setCashDirty(true);
+                setCashProblem('');
+              }} /> Tengo más de un comprobante de pago
+            </label>
+            {multiplePayments && <div className="space-y-2 sm:col-span-2">
+              {receiptMappingLocked && <p className="text-sm text-slate-300">Los medios ya asociados a comprobantes se conservan. Podés corregir sus importes o agregar otro pago.</p>}
+              {paymentLines.map((line, index) => <div key={index} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <label>Medio de pago {index + 1}
+                  <select value={line.method} disabled={receiptMappingLocked && index < (saved.sales_details?.cashPayments?.lines?.length ?? 0)} className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2" onChange={event => {
+                    const method = event.target.value;
+                    setPaymentLines(previous => previous.map((item, row) => row === index ? { ...item, method } : item));
+                    setCashDirty(true);
+                  }}><option value="">Seleccionar</option>
+                    {cashMethods.map((label, methodIndex) => <option key={label} value={presentationPaymentMethods[methodIndex]}>{label}</option>)}
+                  </select>
+                </label>
+                <label>Importe acreditado {index + 1}
+                  <input inputMode="decimal" value={line.amount} className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2" onChange={event => {
+                    const amount = event.target.value;
+                    setPaymentLines(previous => previous.map((item, row) => row === index ? { ...item, amount } : item));
+                    setCashDirty(true);
+                  }} />
+                </label>
+                {paymentLines.length > 2 && (!receiptMappingLocked || index >= (saved.sales_details?.cashPayments?.lines?.length ?? 0)) && <button type="button" className="self-end rounded border border-slate-600 p-2" onClick={() => {
+                  setPaymentLines(previous => previous.filter((_, row) => row !== index));
+                  setCashDirty(true);
+                }}>Quitar pago {index + 1}</button>}
+              </div>)}
+              {paymentLines.length < maxPresentationPayments && <button type="button" className="rounded border border-slate-600 p-2" onClick={() => {
+                setPaymentLines(previous => [...previous, { method: '', amount: '' }]);
+                setCashDirty(true);
+              }}>Agregar otro pago</button>}
+            </div>}
+            {!multiplePayments && <label>Medio de pago
               <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={selectedPayment < 0 ? '' : presentationPaymentMethods[selectedPayment]} onChange={event => {
                   const index = presentationPaymentMethods.findIndex(value => value === event.target.value);
@@ -573,9 +643,9 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                 <option value="">Seleccionar</option>
                 {cashMethods.map((name, index) => <option key={name} value={presentationPaymentMethods[index]}>{name}</option>)}
               </select>
-            </label>
-            {selectedPayment >= 0 && <p>Empresa de pago: {presentationPaymentCompany(sale.brand, presentationPaymentMethods[selectedPayment]) ?? 'Pendiente'}</p>}
-            {cashMethods.map((name, index) => index === selectedPayment && <label key={name}>Importe acreditado · {name}
+            </label>}
+            {!multiplePayments && selectedPayment >= 0 && <p>Empresa de pago: {presentationPaymentCompany(sale.brand, presentationPaymentMethods[selectedPayment]) ?? 'Pendiente'}</p>}
+            {cashMethods.map((name, index) => !multiplePayments && index === selectedPayment && <label key={name}>Importe acreditado · {name}
               <input type="text" inputMode="decimal" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={cashAmounts[index]} onChange={event => {
                   const value = event.target.value;
@@ -585,7 +655,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
                   setCashProblem('');
                 }} />
             </label>)}
-            {Boolean(centsFromInput(cashAmounts[3])) && <label>Mercado Pago según el comprobante revisado
+            {(multiplePayments ? paymentLines.some(line => line.method === 'mercado_pago' && centsFromInput(line.amount)) : Boolean(centsFromInput(cashAmounts[3]))) && <label>Mercado Pago según el comprobante revisado
               <select className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2"
                 value={mercadoPagoFunding} onChange={event => {
                   const value = event.target.value;
@@ -740,12 +810,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       </section>
       <section className="rounded-lg border border-slate-700 p-3">
         <h4 className="font-semibold">Expedientes</h4>
-        <dl className="mt-2 divide-y divide-slate-800">
-          {['Administrativo', 'Caja'].map(name => <div key={name} className="flex justify-between gap-3 py-2">
-            <dt>{name}</dt><dd className="text-slate-400">PDF aún no disponible</dd>
-          </div>)}
-        </dl>
-        <DossierDownloads id={sale.id} token={token} />
+        <DossierDownloads key={sale.id + ':' + confirmed} id={sale.id} token={token} />
       </section>
       <div className="flex flex-col gap-2">
         <button type="submit" disabled={saving || locked || confirmed || !method || !changed}

@@ -1,4 +1,5 @@
-import { composeAdministrativeDossier, composeCashDossier, type RenderedAttachment } from './lib/presentation-dossiers';
+import { composeAdministrativeDossier, composeCashDossier, dossierPdfError, loadDossierPdf, UnreadableDossierPdf, type RenderedAttachment } from './lib/presentation-dossiers';
+import { presentationReceiptKinds, type PresentationPaymentLine } from '../src/types/presentation-payments';
 import { cashTotalInCents, fillTemplate, MissingPresentationFields, type PresentationTemplate } from './lib/presentation-template-pdf';
 
 export type PrivatePresentationTemplates = {
@@ -86,11 +87,12 @@ export async function readCashTemplate(storage: PrivatePresentationTemplates): P
   return { pdf: new Uint8Array(await pdf.arrayBuffer()), fields: value.fields };
 }
 
-export function cashRequiredDocuments(amounts: readonly (number | null)[], mercadoPagoFunding?: 'card' | 'without_card', differentPaymentHolder = false) {
+export function cashRequiredDocuments(amounts: readonly (number | null)[], mercadoPagoFunding?: 'card' | 'without_card', differentPaymentHolder = false, lines?: readonly PresentationPaymentLine[]) {
   const [lapos, , transfer, mercadoPago] = amounts;
   if (mercadoPago && !mercadoPagoFunding) throw new MissingPresentationFields(['Acreditar si Mercado Pago se abonó con tarjeta según el comprobante revisado']);
   return [
-    ...(lapos || transfer || mercadoPago ? ['payment_receipt'] : []),
+    ...(lines ? presentationReceiptKinds.slice(0, lines.filter(line => line.method !== 'efectivo').length)
+      : lapos || transfer || mercadoPago ? ['payment_receipt'] : []),
     ...(lapos || (mercadoPago && mercadoPagoFunding === 'card') ? ['payment_card'] : []),
     ...(differentPaymentHolder ? ['cash_holder_front', 'cash_holder_back'] : []),
   ];
@@ -101,13 +103,25 @@ export async function renderCash(snapshot: {
   documents: ReadonlyMap<string, RenderedAttachment>;
   values: Record<string, string | null>;
   amounts: readonly (number | null)[];
+  lines?: readonly PresentationPaymentLine[];
   differentPaymentHolder: boolean;
   mercadoPagoFunding?: 'card' | 'without_card';
 }, template: PresentationTemplate) {
-  const kinds = cashRequiredDocuments(snapshot.amounts, snapshot.mercadoPagoFunding, snapshot.differentPaymentHolder);
+  const kinds = cashRequiredDocuments(snapshot.amounts, snapshot.mercadoPagoFunding, snapshot.differentPaymentHolder, snapshot.lines);
   const missing = kinds.filter(kind => !snapshot.documents.has(kind));
   if (!snapshot.contractFront.length) missing.unshift('contractFront');
   if (missing.length) throw new MissingPresentationFields(missing);
+  for (const kind of kinds) {
+    const file = snapshot.documents.get(kind);
+    if (file?.type !== 'application/pdf') continue;
+    try { await loadDossierPdf(file.bytes); }
+    catch (error) {
+      if (!(error instanceof UnreadableDossierPdf)) throw error;
+      const label = kind.startsWith('payment_receipt') ? 'Comprobante de pago'
+        : kind === 'payment_card' ? 'Tarjeta con la que pagó' : 'DNI del titular del medio de pago';
+      throw new MissingPresentationFields([dossierPdfError(label, error)]);
+    }
+  }
   const paymentRows = [...snapshot.amounts, null];
   const number = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const form = await fillTemplate(template, {

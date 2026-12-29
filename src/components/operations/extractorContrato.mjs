@@ -69,6 +69,7 @@ export async function extraerContrato(marca, bytes, getDocument) {
       const [x,y]=v.convertToViewportPoint(i.transform[4],i.transform[5]);
       return {texto:i.str,x:x/v.width,y:y/v.height};
     });
+    if (!items.length) return {estado:'sin_capa_texto',datos:{}};
     return extraerCampos(marca,items);
   } finally { await tarea.destroy(); }
 }

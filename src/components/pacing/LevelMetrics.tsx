@@ -2,8 +2,8 @@ import { sellersWithZeroPlans } from '../../utils/administrativeOverview';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import type { Report } from './PacingDashboard';
 
-export function LevelMetrics({ report, manager, team, seller, compact = false, fox }: {
-  report: Report; manager: string; team: string; seller: string; compact?: boolean; fox?: React.ReactNode;
+export function LevelMetrics({ report, manager, team, seller, compact = false, fox, goalOverride }: {
+  report: Report; manager: string; team: string; seller: string; compact?: boolean; fox?: React.ReactNode; goalOverride?: number | null;
 }) {
   const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
   const ids = new Set(teams.map(t => t.id));
@@ -30,7 +30,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const declared = teams.filter(t => t.id !== 'exception' && t.target_override != null);
   const roster = new Set((report.period.open ? report.sellers : report.current_roster)
     .filter(s => ids.has(s.team_id) && (!seller || s.id === seller)).map(s => s.id));
-  const goal = seller ? report.sellers.find(s => s.id === seller)?.individual_target
+  const goal = compact ? goalOverride : seller ? report.sellers.find(s => s.id === seller)?.individual_target
     : declared.length ? declared.reduce((sum, t) => sum + (t.target_override ?? 0), 0) : null;
   const days = calculateWorkingDays(report.period.start, report.period.end, report.today);
   const sum = (key: 'approved' | 'rejected') =>
@@ -71,7 +71,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const alerts = [
     ['Vendedores con 0 o 1 plan', compact && zeroPlans != null && onePlan != null
       ? `${zeroPlans} sin planes · ${onePlan} con un plan` : null],
-    ['Con seña', null],
+    ['Con seña registrada', operations?.reduce((count, row) => count + (row.observed_deposits ?? 0), 0) || null],
     ['Anuladas', null],
     ['Vencidas reemplazables', null],
   ] as const;
@@ -94,7 +94,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
       <h3 className="font-semibold">Alertas</h3>
       {compactCards(alerts)}
       {fox}
-      <p className="text-xs text-slate-400">Señas sin fuente certificada. Scoring requiere cobertura y vínculos SX verificables.</p>
+      <p className="text-xs text-slate-400">Señas registradas en OP Cantadas. Sin total cuando falta cobertura. Scoring requiere cobertura y vínculos SX verificables.</p>
     </section>
   </>;
   return <section aria-label="Indicadores del nivel seleccionado" className="space-y-4">

@@ -71,6 +71,15 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     };
     await denied(() => write(supervisor,'assigned_seller',dualSeller,8,legacy), '42501');
     await denied(() => write(manager,'suggested_seller',dualSeller,8), '42501');
+    await db.query(await readFile(new URL('../../supabase/migrations/20261229120000_commercial_seller_total.sql', import.meta.url), 'utf8'));
+    const writeTotal = (actor: string, revision: string | null = null) => db.query(
+      "select naveplan_private.write_commercial_goal($1,$2,'assigned_seller','__seller_total__',$3,6,$4)::text as id",
+      [actor, period, seller, revision]);
+    await denied(() => writeTotal(manager), '42501');
+    const totalId = (await writeTotal(supervisor)).rows[0].id;
+    assert.equal((await writeTotal(supervisor, totalId)).rows[0].id, totalId);
+    const managerTotal = (await db.query(commercialGoalReadQuery, [manager, period])).rows[0].history;
+    assert.ok(managerTotal.some((row: { id: string; value: number }) => row.id === totalId && row.value === 6));
     const official = await write(admin,'official_brand',uuid(0),35);
     await write(director,'official_brand',uuid(0),40,official);
     await write(manager,'ideal_team',team,10);
@@ -90,7 +99,7 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     await denied(() => write(supervisor,'assigned_seller',seller,2,null,closedPeriod), '55000');
 
     const history = (await db.query(`select value, previous_value, actor_id, manager_staff_id, changed_at is not null as dated
-      from naveplan_private.commercial_goal_revisions where kind='assigned_seller' and recipient_id=$1 order by id`,[seller])).rows;
+      from naveplan_private.commercial_goal_revisions where kind='assigned_seller' and brand='Fiat' and recipient_id=$1 order by id`,[seller])).rows;
     assert.deepEqual(history, [
       {value:0, previous_value:null, actor_id:supervisor, manager_staff_id:managerStaff, dated:true},
       {value:4, previous_value:0, actor_id:supervisor, manager_staff_id:managerStaff, dated:true},

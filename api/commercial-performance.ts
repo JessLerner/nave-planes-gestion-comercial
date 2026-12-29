@@ -143,7 +143,7 @@ export const commercialPerformanceQuery = `
                  then seller.team_id
                  else o.team_id
                end as team_id,
-               o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status,
+               o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status, o.id, o.cantada_source, to_jsonb(o)->>'cantada_state' as cantada_state,
                ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
         left join public.sellers historical_seller on historical_seller.id = o.seller_id
@@ -156,7 +156,7 @@ export const commercialPerformanceQuery = `
             or (staff.id is not null and visible.id is not null)
             or (inactive_staff.id is not null and o.team_id is not null))
       ), scoped_operations as (
-        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status
+        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status, a.id, a.cantada_source, a.cantada_state
         from attributed_sales a
         left join scoped_teams t on t.id = a.team_id
           and not exists (
@@ -209,7 +209,12 @@ export const commercialPerformanceQuery = `
              coalesce((select jsonb_agg(row_to_json(m)) from (
                select o.team_id, s.id as seller_id, o.brand,
                  count(*) filter (where o.status <> 'caido' and o.scoring_status = 'approved') as approved,
-                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected
+                 count(*) filter (where o.status <> 'caido' and o.scoring_status = 'rejected') as rejected,
+                 count(*) filter (where o.status <> 'caido' and o.cantada_state is null
+                   and lower(trim(coalesce(o.cantada_source #>> '{fields,condition}', (
+                     select receipt.payload->>'senaOCompleta' from public.parte_diario_submissions receipt
+                     where receipt.operation_id = o.id and receipt.confirmed_at is not null
+                   )))) = 'seña')::integer as observed_deposits
                from scoped_operations o left join report_sellers s on s.id=o.seller_id and s.team_id=o.team_id
                group by o.team_id,s.id,o.brand
              ) m), '[]') as operations_metrics,

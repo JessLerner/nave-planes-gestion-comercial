@@ -48,7 +48,7 @@ export function FoxCommercialCutPanel({ teamIds, sellerId, managerId, month, cur
             + ' · Fecha nominal ' + formatOperationalDate(cut.date)
           : 'Cierre del ' + formatOperationalDate(cut.date)} · Equipos vinculados en tu alcance</p>}
       </div>
-      {month === currentMonth && <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>Abrir Fox CRM</button>}
+      {month === currentMonth && <button type="button" className="text-sm text-blue-300 hover:underline" onClick={onOpenFox}>{alertsOnly ? "Ir al módulo CRM" : "Abrir Fox CRM"}</button>}
     </div>
     {cut ? <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
       {rows.filter(([label]) => !alertsOnly || label === 'Sin gestión').map(([label, count]) => <div key={label}>

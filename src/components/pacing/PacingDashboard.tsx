@@ -1,5 +1,5 @@
-import { SellerGoals } from './SellerGoals';
-import { TotalGoalControls, type TotalGoalSnapshot } from './TotalGoalControls';
+import { SellerTotalEditor } from './SellerTotalEditor';
+import type { CommercialGoalsReport } from '../../utils/commercialGoals';
 import { LevelMetrics } from './LevelMetrics';
 import { AdministrativeOverview } from './AdministrativeOverview';
 import { selectCommercialPeriod } from '../../utils/commercialPeriod';
@@ -9,14 +9,14 @@ import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
 import { calculateTeamTarget, calculateWorkingDays } from '../../utils/businessLogic';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
-import { configuredCommercialTarget, commercialIndicators } from '../../utils/commercialIndicators';
+import { configuredCommercialTarget, commercialIndicators, salesTeamTarget } from '../../utils/commercialIndicators';
 
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
 type Seller = { id: string; team_id: string; name: string; individual_target: number | null };
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
   sales_coverage_certified?: boolean;
-  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number}[];
+  operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; observed_deposits?:number}[];
   overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];
   sellers: Seller[];
@@ -40,7 +40,7 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
   const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = user?.role === 'admin' || user?.role === 'direccion';
   const goalsPage = canSeeGoals && showGoals;
-  const [goalSnapshot, setGoalSnapshot] = useState<TotalGoalSnapshot | null>(null);
+  const compactRole = user?.role === 'supervisor' || user?.role === 'gerente';
   const token = session?.access_token;
   const { today, version, selected: goalPeriod } = useOperationalCalendar();
   const [monthChoice, setMonthChoice] = useState('');
@@ -121,7 +121,7 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
         <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
       </nav>}
       {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} onOpenCalendar={onOpenCalendar} /> : <>
-      <div className={`${section} flex flex-wrap items-end justify-between gap-4 p-4 sm:p-5`}>
+      <div className={`${section} flex flex-wrap items-end justify-between ${compactRole ? "gap-2 p-3" : "gap-4 p-4 sm:p-5"}`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
           <p className="text-sm text-slate-400">Ventas registradas en Operaciones, excluidas las caídas</p>
@@ -198,20 +198,38 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
       {report && user?.role !== 'supervisor' && user?.role !== 'gerente' && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
       {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox}
         expandTeams={user?.role === 'gerente'}
-        goalControls={user?.role === 'supervisor' || user?.role === 'gerente'
-          ? <TotalGoalControls report={{ ...report, teams: report.teams.filter(team =>
-              (!selectedManager || team.manager_id === selectedManager) && (!selectedTeam || team.id === selectedTeam)) }}
-              snapshot={goalSnapshot} setSnapshot={setGoalSnapshot}
-              sectionLabel="Metas de equipo" onSaved={() => setRefresh(value => value + 1)} /> : undefined} />}
+        goalControls={user?.role === 'supervisor' || user?.role === 'gerente'} />}
       </>}
     </div>
   );
 }
 
-function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox, goalControls, expandTeams }: { expandTeams: boolean; goalControls?: React.ReactNode; foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
+function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox, goalControls, expandTeams }: { expandTeams: boolean; goalControls?: boolean; foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {
   const { period, today } = report;
   const [editingSeller, setEditingSeller] = useState('');
+  const [goalRefresh, refreshGoals] = useState(0);
+  const token = useAuth().session?.access_token;
+  const [goals, setGoals] = useState<{ key: string; token: string; data: CommercialGoalsReport }>();
   const officialPeriod = report.periods.find(item => item.start === period.start && item.end === period.end);
+  const goalKey = officialPeriod ? officialPeriod.id + '/' + goalRefresh : '';
+  useEffect(() => {
+    if (!goalControls || !officialPeriod || !token) return;
+    const controller = new AbortController();
+    fetch('/api/commercial-goals?period=' + encodeURIComponent(officialPeriod.id), {
+      headers: { Authorization: 'Bearer ' + token }, signal: controller.signal, cache: 'no-store',
+    }).then(async response => {
+      if (!response.ok) return;
+      const data = await response.json() as CommercialGoalsReport;
+      if (!controller.signal.aborted) setGoals({ key: goalKey, token, data });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [goalControls, goalKey, officialPeriod?.id, token]);
+  const goalData = goals?.key === goalKey && goals?.token === token ? goals?.data : undefined;
+  const revisions = new Map<string, CommercialGoalsReport['history'][number]>();
+  for (const row of goalData?.history ?? []) {
+    const key = row.team_id + '/' + row.recipient_id;
+    if (row.kind === 'assigned_seller' && String(row.brand) === '__seller_total__' && !revisions.has(key)) revisions.set(key, row);
+  }
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
   const sellers = report.sellers.filter(seller => teamIds.has(seller.team_id) && (!sellerId || seller.id === sellerId));
@@ -227,13 +245,16 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
     (a.manager ?? '').localeCompare(b.manager ?? '', 'es') || a.name.localeCompare(b.name, 'es'));
   const teamRows = orderedTeams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
-    const target = sellerId ? null : configuredTarget(team.target_override);
-    const suggested = !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
+    const target = sellerId ? null : goalControls
+      ? (goalData && period.open && team.id !== 'exception' ? salesTeamTarget(report.sellers.filter(seller => seller.team_id === team.id)
+        .map(seller => revisions.get(team.id + '/' + seller.id)?.value)) : null)
+      : configuredTarget(team.target_override);
+    const suggested = !goalControls && !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
       ? calculateTeamTarget(period.target, size) : null;
     return { ...team, size, target, suggested, sales: count(sales.filter(sale => sale.team_id === team.id)) };
   });
   const target = sellerId
-    ? configuredTarget(sellers[0]?.individual_target)
+    ? (goalControls ? revisions.get(sellers[0]?.team_id + '/' + sellerId)?.value ?? null : configuredTarget(sellers[0]?.individual_target))
     : teamRows.some(row => row.target !== null) ? teamRows.reduce((sum, row) => sum + (row.target ?? 0), 0) : null;
   const totalSales = count(sales);
   const pace = period.open && elapsed > 0
@@ -270,7 +291,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
         <p className={`${section} p-3`}>Presentadas · {report.confirmations ? "Confirmaciones vigentes por fecha de confirmación" : "No disponible"}</p>
         <p className={`${section} p-3`}>Scoring · Observaciones fuera del conteo de ventas</p>
       </section>
-      {goalControls ? <LevelMetrics compact report={report} manager={managerId} team={teamId} seller={sellerId}
+      {goalControls ? <LevelMetrics compact goalOverride={target} report={report} manager={managerId} team={teamId} seller={sellerId}
         fox={<FoxCommercialCutPanel alertsOnly month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
           teamIds={foxScopeAvailable ? [...new Set(foxTeams)] : []} sellerId={sellerId} onOpenFox={onOpenFox} />} />
         : <FoxCommercialCutPanel month={report.month} currentMonth={today.slice(0, 7)} managerId={managerId}
@@ -288,7 +309,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
           </p>}
           <section className={section} aria-labelledby="commercial-teams">
             <h3 id="commercial-teams" className="p-4 font-semibold">Equipos</h3>
-            {goalControls}
+
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="bg-slate-800 text-slate-300">
@@ -312,15 +333,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                               {sellers.filter(seller => seller.team_id === team.id).map(seller =>
                                 <li key={seller.id}>{seller.name} · {salesBySeller.get(sellerKey(seller))
                                   ?? (report.sales_coverage_certified ? 0 : 'Sin dato')}
-                                  {officialPeriod && team.id !== 'exception' && <details onToggle={event => {
-                                    if (event.currentTarget.open) setEditingSeller(sellerKey(seller));
-                                    else setEditingSeller(value => value === sellerKey(seller) ? '' : value);
-                                  }}>
-                                    <summary className="cursor-pointer text-blue-300">Metas por marca</summary>
-                                    {editingSeller === sellerKey(seller) && <SellerGoals key={officialPeriod.id}
-                                      periodId={officialPeriod.id} sellerId={seller.id} teamId={team.id} coverageCertified={report.sales_coverage_certified === true}
-                                      sales={sales.filter(row => row.seller_id === seller.id && row.team_id === team.id)} />}
-                                  </details>}
+                                  {revisions.has(team.id + '/' + seller.id) && ' · Meta ' + revisions.get(team.id + '/' + seller.id)?.value}
                                 </li>)}
                             </ul>
                           </div>
@@ -365,12 +378,15 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-800 text-slate-300">
-                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>{goalControls ? "Meta base de Legajos" : "Meta individual"}</th>{goalControls && <th scope="col" className={cell}>Avance sobre meta base</th>}</tr>
+                    <tr><th scope="col" className="px-4 py-3 text-left">Vendedor</th><th scope="col" className={cell}>Ventas de Operaciones</th><th scope="col" className={cell}>{goalControls ? "Meta del período" : "Meta individual"}</th>{goalControls && <th scope="col" className={cell}>Cumplimiento</th>}</tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {sellers.map(seller => {
                       const units = salesBySeller.get(sellerKey(seller));
-                      const target = configuredTarget(seller.individual_target);
+                      const revision = revisions.get(sellerKey(seller));
+                      const target = goalControls ? revision?.value : configuredTarget(seller.individual_target);
+                      const canEdit = period.open && goalData?.targets.some(item =>
+                        item.kind === 'assigned_seller' && item.editable && item.recipient_id === seller.id && item.team_id === seller.team_id);
                       const measured = units ?? (report.sales_coverage_certified ? 0 : null);
                       return (
                       <tr key={sellerKey(seller)}>
@@ -380,18 +396,12 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
                         </th>
                         <td className={cell}>{salesBySeller.get(sellerKey(seller)) ?? (goalControls && !report.sales_coverage_certified ? "—" : 0)}</td>
                         <td className={cell}>
-                          {configuredTarget(seller.individual_target) ?? '—'}
-                          {goalControls && officialPeriod && seller.team_id !== 'exception' && <details
-                            open={editingSeller === sellerKey(seller)}
-                            onToggle={event => {
-                              if (event.currentTarget.open) setEditingSeller(sellerKey(seller));
-                              else setEditingSeller(value => value === sellerKey(seller) ? '' : value);
-                            }}>
-                            <summary className="cursor-pointer text-blue-300">Metas por marca</summary>
-                            {editingSeller === sellerKey(seller) && <SellerGoals key={officialPeriod.id}
-                              periodId={officialPeriod.id} sellerId={seller.id} teamId={seller.team_id} coverageCertified={report.sales_coverage_certified === true}
-                              sales={sales.filter(row => row.seller_id === seller.id && row.team_id === seller.team_id)} />}
-                          </details>}
+                          {editingSeller === sellerKey(seller) && canEdit && token && officialPeriod
+                            ? <SellerTotalEditor key={goalKey + sellerKey(seller)} token={token} periodId={officialPeriod.id}
+                                sellerId={seller.id} revision={revision?.id ?? null} value={revision?.value}
+                                onClose={() => setEditingSeller('')} onSaved={() => { setEditingSeller(''); refreshGoals(value => value + 1); }} />
+                            : <>{target ?? '—'} {goalControls && canEdit && <button type="button"
+                                aria-label="Editar meta" onClick={() => setEditingSeller(sellerKey(seller))}>✎</button>}</>}
                         </td>
                         {goalControls && <td className={cell}>
                           {target != null && target > 0 && measured != null

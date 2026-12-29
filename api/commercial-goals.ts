@@ -54,7 +54,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
     if (!body || !uuid(body.periodId) || !uuid(body.recipientId)
       || typeof body.kind !== 'string' || !Object.hasOwn(COMMERCIAL_GOAL_LABELS, body.kind)
-      || !COMMERCIAL_GOAL_BRANDS.some(brand => brand === body.brand)
+      || !(COMMERCIAL_GOAL_BRANDS.some(brand => brand === body.brand)
+        || (body.kind === 'assigned_seller' && body.brand === '__seller_total__'))
       || typeof body.value !== 'number' || !Number.isInteger(body.value) || body.value < 0 || body.value > 2147483647
       || (body.expectedRevision !== null && (typeof body.expectedRevision !== 'string'
         || !/^[1-9][0-9]{0,18}$/.test(body.expectedRevision)

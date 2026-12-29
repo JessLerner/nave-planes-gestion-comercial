@@ -16,3 +16,7 @@ export function commercialIndicators(
     requiredDailyPace: target !== null && elapsed < workingDays ? pace.requiredDailyPace : null,
   };
 }
+
+export function salesTeamTarget(sellerGoals: readonly (number | null | undefined)[]) {
+  return Math.max(15, sellerGoals.reduce<number>((total, goal) => total + (goal ?? 0), 0));
+}

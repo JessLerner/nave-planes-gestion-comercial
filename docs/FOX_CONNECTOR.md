@@ -121,3 +121,11 @@ Exigir salida 0 y cinco líneas PASS. Primer perfil con legacy-seeded 0.2.2 y le
 Todo pendiente sin confirmationProtocol numérico 2 permanece bloqueado, incluso con extracción, mes, hora y versión coincidentes. El recibo local puede pertenecer a otro perfil. La coincidencia sólo orienta la revisión y no autoriza retiro. El protocolo 2 distingue intentos nuevos y no certifica identidad por sí mismo.
 
 Administración debe conservar el estado, no reenviar ni borrar, y solicitar el comprobante del intento original con una referencia única compartida y verificable en el registro autorizado de la corrida. El ID del último éxito aislado y las fechas no bastan. Si no existe tal vínculo, mantener el bloqueo y escalar a Dirección. Este candidato no habilita retiro manual ni automático de heredados.
+### Conector por lotes
+
+Antes de empaquetar el conector, ejecutar `npm run build:fox-connector` e incluir
+`extension/fox-connector/report-parser.js`. El conector procesa el XLS en Chrome y
+envía hasta 100 filas por solicitud autenticada. El Worker guarda los lotes en
+Supabase por dispositivo e intento. Sólo la solicitud de publicación completa
+cambia la cartera visible, dentro de la transacción de importación de Fox.
+La instalación requiere el esquema de lotes y la API compatibles en ese orden.

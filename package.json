@@ -12,6 +12,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test src/**/*.test.ts",
+    "build:fox-connector": "esbuild src/services/fox/parseFoxLeadReport.ts --bundle --platform=browser --format=iife --global-name=FoxReportParser --minify --outfile=extension/fox-connector/report-parser.js",
     "cf:dev": "wrangler dev",
     "cf:deploy": "npm run build:cloudflare && wrangler deploy"
   },

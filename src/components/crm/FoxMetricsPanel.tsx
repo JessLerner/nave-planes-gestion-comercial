@@ -13,7 +13,7 @@ type CloseReason = { reason: string; total: number };
 type Sync = { status: 'success' | 'pending'; lastSuccessfulRun: { snapshot_date: string; period_start: string; period_end: string; created_at: string; extracted_at: string | null } | null };
 
 const CONNECTOR_ID = 'bldpnblpnalnocbbkppfdcjaodcjejdg';
-type ConnectorReply = {ready?: boolean; success?: boolean; message?: string};
+type ConnectorReply = {ready?: boolean; success?: boolean; message?: string; progress?: string | null};
 type ConnectorRuntime = {
   lastError?: unknown;
   sendMessage: (id: string, message: {type: string}, callback: (reply?: ConnectorReply) => void) => void;
@@ -22,7 +22,7 @@ async function sendConnectorMessage(type: string): Promise<ConnectorReply | unde
   const runtime = (globalThis as unknown as {chrome?: {runtime?: ConnectorRuntime}}).chrome?.runtime;
   if (!runtime?.sendMessage) return;
   return new Promise(resolve => {
-    const timeout = setTimeout(() => resolve(undefined), type === 'navefox:device-ready' ? 5000 : 120000);
+    const timeout = setTimeout(() => resolve(undefined), type === 'navefox:device-sync' ? 300000 : 5000);
     try {
       runtime.sendMessage(CONNECTOR_ID,{type},reply => {
         clearTimeout(timeout);
@@ -53,6 +53,7 @@ export const FoxMetricsPanel: React.FC = () => {
 
   const [connectorReady, setConnectorReady] = useState(false);
   const [updatingFox, setUpdatingFox] = useState(false);
+  const [foxProgress, setFoxProgress] = useState('');
   const [foxUpdateMessage, setFoxUpdateMessage] = useState('');
   const canImportManually = currentUser.role === 'admin' || currentUser.role === 'direccion';
   useEffect(() => {
@@ -87,7 +88,17 @@ export const FoxMetricsPanel: React.FC = () => {
   }, [session, selectedTeamId, scope, view]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!updatingFox) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      const result = await sendConnectorMessage('navefox:device-progress');
+      if (active && result?.progress) setFoxProgress(result.progress);
+    }, 1000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [updatingFox]);
   const updateFox = async () => {
+    setFoxProgress('Iniciando actualización…');
     setUpdatingFox(true);
     setFoxUpdateMessage('');
     try {
@@ -122,7 +133,12 @@ export const FoxMetricsPanel: React.FC = () => {
       <div className="flex items-center gap-3"><button type="button" onClick={() => view === 'history' ? setHistoryRefresh(n => n+1) : void load()} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200">Consultar de nuevo</button>{session && view === 'current' && (canImportManually || connectorReady) && <button type="button" onClick={() => void updateFox()} disabled={updatingFox} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200"><RefreshCw className={'h-3.5 w-3.5 ' + (updatingFox ? 'animate-spin' : '')} /> Actualizar</button>}<a href="https://foxcrm.net/app/reporte_cartera_leads.php" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-lg border border-orange-500/30 bg-orange-500/10 px-3 py-2 text-xs font-semibold text-orange-200 hover:bg-orange-500/20"><ExternalLink className="h-3.5 w-3.5" /> Ir a Fox CRM</a></div>
     </section>
 
-    {foxUpdateMessage && <p role="status" className="text-sm text-slate-200">{foxUpdateMessage}</p>}
+    {(updatingFox || foxUpdateMessage) && <p role="status" className="text-sm text-slate-200">{updatingFox ? foxProgress : foxUpdateMessage}</p>}
+    {view === 'current' && loadedScope === scope && <p className="text-xs text-slate-400">
+      Última sincronización exitosa: {sync?.lastSuccessfulRun
+        ? new Intl.DateTimeFormat('es-AR', {dateStyle:'short',timeStyle:'medium',timeZone:'America/Argentina/Buenos_Aires'}).format(new Date(sync.lastSuccessfulRun.created_at)) + ' ART'
+        : 'Sin confirmación registrada'}
+    </p>}
     <nav aria-label="Vistas Fox" className="flex gap-2"><button type="button" aria-pressed={view==='current'} onClick={()=>setView('current')} className="rounded border border-slate-700 px-3 py-2 text-xs text-slate-200">Cartera vigente</button><button type="button" aria-pressed={view==='history'} onClick={()=>setView('history')} className="rounded border border-slate-700 px-3 py-2 text-xs text-slate-200">Historial mensual</button></nav>
     {view === 'history' ? <FoxMonthlyHistory key={scope + historyRefresh} accessToken={session?.access_token} teamId={selectedTeamId} /> : <>
     {message && <section className="rounded-xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400"><BarChart3 className="mx-auto mb-3 h-8 w-8 text-slate-600" />{message}</section>}

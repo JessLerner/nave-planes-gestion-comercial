@@ -1,4 +1,4 @@
-importScripts('period.js', 'secure-channel.js', 'direct-import.js', 'sync-core.js');
+importScripts('period.js', 'secure-channel.js', 'direct-import.js', 'report-parser.js', 'sync-core.js');
 
 const alarmName = 'navefox-daily';
 const dayKey = date => argentinaDay(date);
@@ -107,13 +107,13 @@ chrome.runtime.onMessage.addListener((message,_sender,respond) => {
     return true;
   }
   if (message?.type === 'navefox:reschedule') { schedule().then(() => respond({ok:true})); return true; }
-  if (message?.type === 'navefox:verify-pending') { resolvePendingImport().then(respond); return true; }
 });
 
 chrome.runtime.onMessageExternal?.addListener((message,sender,respond) => {
   if (sender.origin !== 'https://gestioncomercial.naveplan.workers.dev' ||
-      !['navefox:device-ready','navefox:device-sync'].includes(message?.type)) return;
+      !['navefox:device-ready','navefox:device-sync','navefox:device-progress'].includes(message?.type)) return;
   (async () => {
+    if (message.type === 'navefox:device-progress') return {progress:foxSyncProgress};
     if (message.type === 'navefox:device-sync') return syncFoxNow('device-manual');
     const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
     return {ready:(await foxConnectorRequest(connectorCredential)).success === true};

@@ -25,6 +25,11 @@ async function foxConnectorRequest(credential, { receipt, legacyReceipt, report 
     credentials:'omit',
     redirect:'error',
   });
-  const result = await response.json();
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    return {success:false,message:'NAVE.Plan devolvió una respuesta inválida (HTTP ' + response.status + ').'};
+  }
   return {...result,rejected:result.success === false && [400,401,403,409].includes(response.status)};
 }

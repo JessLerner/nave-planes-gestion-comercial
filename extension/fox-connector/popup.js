@@ -140,16 +140,10 @@ document.getElementById('sync').addEventListener('click', async () => {
     await chrome.storage.local.set({periodMode:periodMode.value,start:start.value,end:end.value});
     status.textContent = 'Sincronizando con Fox y NAVE.Plan…';
     const result = await chrome.runtime.sendMessage({type:'navefox:sync-now'});
-    status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros. Corrida ${result.runId}.` : result?.message || 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
+    status.textContent = result?.success ? `Importación confirmada: ${result.stored} registros. Corrida ${result.runId}.` : result?.message || 'No se confirmó la importación. Podés intentar una extracción nueva.';
   } catch {
-    status.textContent = 'No se confirmó la importación. Verificá el último corte antes de reintentar.';
+    status.textContent = 'No se confirmó la importación. Podés intentar una extracción nueva.';
   } finally { await refreshManualAvailability(); }
-});
-
-document.getElementById('clear-pending').addEventListener('click', async () => {
-  const result = await chrome.runtime.sendMessage({type:'navefox:verify-pending'});
-  await refreshManualAvailability();
-  status.textContent = result?.message || 'No se pudo comprobar el corte pendiente.';
 });
 
 function showAutomaticHistory(history) {

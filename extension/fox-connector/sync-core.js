@@ -15,6 +15,30 @@ function automaticEvidence(previous, attempt, confirmedAt) {
   return {automaticHistory: {first: previous?.first ?? record, last: record}};
 }
 let foxSyncRunning = false;
+let foxSyncProgress = null;
+async function sendFoxBatches(credential, report, metadata) {
+  foxSyncProgress = 'Leyendo el archivo de Fox…';
+  const bytes = Uint8Array.from(atob(report.base64), character => character.charCodeAt(0));
+  let preview;
+  try { preview = await FoxReportParser.parseFoxLeadReport(new File([bytes], 'reporte-fox.xls')); }
+  catch { return {success:false,message:'No se pudo leer el reporte de Fox.'}; }
+  const {rows, invalidRows, sha256} = preview;
+  if (invalidRows || !rows.length || rows.length > 20000) return {success:false,message:'El reporte Fox contiene filas inválidas o supera el máximo permitido.'};
+  const batchSize = 100;
+  const batches = Math.ceil(rows.length / batchSize);
+  for (let batch = 0; batch < batches; batch++) {
+    foxSyncProgress = `Enviando lote ${batch + 1} de ${batches}…`;
+    const result = await foxConnectorRequest(credential,{report:{
+      action:'batch', attemptId:metadata.attemptId, batch, leads:rows.slice(batch * batchSize, (batch + 1) * batchSize),
+    }});
+    if (!result?.success) return result;
+  }
+  foxSyncProgress = 'Publicando la cartera completa…';
+  return foxConnectorRequest(credential,{report:{
+    action:'publish', ...metadata, periodStart:report.periodStart, periodEnd:report.periodEnd,
+    extractedAt:report.extractedAt, fileHash:sha256, rows:rows.length, batches,
+  }});
+}
 async function reloadFoxTab(tabId) {
   let listener, timer;
   const loaded = new Promise((resolve,reject) => {
@@ -76,6 +100,7 @@ async function waitForFoxReport(tabId) {
 async function syncFoxNow(mode = 'manual', scheduledDay = null, slot = null) {
   if (foxSyncRunning) return {success:false, message:'Ya hay una sincronización en curso.'};
   foxSyncRunning = true;
+  foxSyncProgress = 'Abriendo el reporte de Fox…';
   try {
     const settings = await chrome.storage.local.get(['start','end','periodMode','pendingImport','automaticHistory','connectorCredential','unconfirmedImports']);
     const direct = mode !== 'manual';
@@ -112,6 +137,7 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null, slot = null) {
     if (!(await waitForFoxReport(tabId))) {
       return {success:false,message:'Sesión Fox vencida o reporte no disponible. Iniciá sesión en Fox.'};
     }
+    foxSyncProgress = 'Extrayendo el reporte de Fox…';
     const capture = await chrome.tabs.sendMessage(tabId,{type:'capture-current-report',start:period.start,end:period.end});
     if (!capture?.report?.base64) return {success:false, message:capture?.message || 'No se pudo capturar el reporte.'};
     // Persist only attempt metadata. The next run archives an unresolved attempt and extracts a fresh report.
@@ -125,7 +151,7 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null, slot = null) {
     if (direct) {
       const attemptId = crypto.randomUUID();
       await chrome.storage.local.set({pendingImport:{...attempt,attemptId,confirmationProtocol:3}});
-      result = await foxConnectorRequest(settings.connectorCredential,{report:{...report,attemptId,...(mode === 'scheduled' ? {autoDay:scheduledDay,...(slot ? {slot} : {})} : {manual:true})}});
+      result = await sendFoxBatches(settings.connectorCredential,report,{attemptId,...(mode === 'scheduled' ? {autoDay:scheduledDay,...(slot ? {slot} : {})} : {manual:true})});
       // Only an explicit rejection proves this request did not write a cut.
       if (result.rejected) await chrome.storage.local.remove('pendingImport');
     } else {
@@ -141,58 +167,5 @@ async function syncFoxNow(mode = 'manual', scheduledDay = null, slot = null) {
     return {success:true,stored:result.stored,runId:result.runId};
   } catch {
     return {success:false, message:'No se confirmó la importación. La próxima corrida usará un reporte nuevo.'};
-  } finally { foxSyncRunning = false; }
-}
-// Los pendientes heredados no comparten un identificador de intento con el recibo.
-// Dos perfiles pueden tener la misma extracción. La coincidencia sólo orienta al operador.
-function legacyReview({pendingImport: pending, automaticHistory, lastSuccess}) {
-  const last = automaticHistory?.last;
-  const similar = last && lastSuccess?.runId && pending.mode === 'scheduled' &&
-    lastSuccess.mode === 'scheduled' && last.confirmedAt === lastSuccess.at &&
-    last.extractedAt === pending.extractedAt && last.start === pending.periodStart &&
-    last.end === pending.periodEnd && last.version === pending.connectorVersion;
-  const hint = similar ? 'Hay un recibo local parecido, sin vínculo verificable.' :
-    'No hay un identificador compartido que confirme este intento.';
-  return {success:false, message:hint +
-    ' Se conserva el pendiente. Pedí a Administración verificar el intento original sin borrar ni reenviar.'};
-}
-async function resolvePendingImport() {
-  if (foxSyncRunning) return {success:false,message:'Sincronización en curso.'};
-  foxSyncRunning = true;
-  try {
-    const state = await chrome.storage.local.get(['pendingImport','automaticHistory','lastSuccess']);
-    const {pendingImport, automaticHistory} = state;
-    if (!pendingImport) return {success:true, message:'No hay importaciones pendientes.'};
-    if (pendingImport.confirmationProtocol === 3) {
-      const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
-      const receipt = await foxConnectorRequest(connectorCredential,{receipt:pendingImport});
-      if (!receipt?.found || !receipt.runId || !Number.isInteger(receipt.stored) || receipt.stored <= 0 ||
-          !Number.isFinite(Date.parse(receipt.importedAt))) {
-        return {success:false,message:receipt?.message || 'Todavía no hay un comprobante verificable. Se conserva el pendiente.'};
-      }
-      await chrome.storage.local.set({
-        pendingImport:null, pendingScheduledDay:null, lastScheduledSuccess:pendingImport.scheduledDay,
-        ...(receipt.alreadyCovered ? {} : automaticEvidence(automaticHistory,pendingImport,receipt.importedAt)),
-        lastSuccess:{at:receipt.importedAt,stored:receipt.stored,runId:receipt.runId,mode:receipt.alreadyCovered?'covered':pendingImport.mode},
-      });
-      await chrome.storage.local.remove('pendingImport');
-      return {success:true, message:'Se verificó la corrida automática.'};
-    }
-    if (pendingImport.confirmationProtocol !== 2) return legacyReview(state);
-    const {connectorCredential} = await chrome.storage.local.get('connectorCredential');
-    let result = connectorCredential
-      ? await foxConnectorRequest(connectorCredential,{legacyReceipt:pendingImport}).catch(()=>null)
-      : null;
-    if (!result?.found) {
-      if (!hasNaveConnection() || !(await checkNaveSession())?.ready) {
-        return {success:false,message:'No hay un comprobante exacto del corte anterior. Se conserva el pendiente.'};
-      }
-      const {confirmationProtocol, ...metadata} = pendingImport;
-      result = await checkPersistedReport(metadata);
-    }
-    if (!result?.found || !Number.isInteger(result.stored) || result.stored <= 0 || !Number.isFinite(Date.parse(result.importedAt))) return {success:false, message:'No se pudo verificar la importación. Consultá la corrida persistida antes de cualquier reintento.'};
-    await chrome.storage.local.set({pendingImport:null,...automaticEvidence(automaticHistory, pendingImport, result.importedAt),lastSuccess:{at:result.importedAt,stored:result.stored,mode:pendingImport.mode,verifiedBy:'cut-metadata',...(result.runId ? {runId:result.runId} : {})},...(pendingImport.scheduledDay ? {lastScheduledSuccess:pendingImport.scheduledDay,pendingScheduledDay:pendingImport.scheduledDay === argentinaDay() ? null : argentinaDay()} : {})});
-    await chrome.storage.local.remove('pendingImport');
-    return {success:true, message:'El último corte coincide con la extracción pendiente; no se enviará de nuevo.'};
-  } finally { foxSyncRunning = false; }
+  } finally { foxSyncRunning = false; foxSyncProgress = null; }
 }

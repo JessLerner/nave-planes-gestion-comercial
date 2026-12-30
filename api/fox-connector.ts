@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { parseFoxLeadReport } from '../src/services/fox/parseFoxLeadReport';
-import { importFoxReport } from './fox-leads-import';
+import { cleanLead, importFoxReport } from './fox-leads-import';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
 const attemptIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -77,10 +77,40 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
   if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Método no permitido.' });
 
-  const { base64, attemptId, autoDay, slot, manual, periodStart, periodEnd, extractedAt } = (req.body ?? {}) as Record<string, unknown>;
+  const { base64, attemptId, autoDay, slot, manual, periodStart, periodEnd, extractedAt, action, batch, batches, rows, leads, fileHash } = (req.body ?? {}) as Record<string, unknown>;
+  if (action === 'batch') {
+    if (typeof attemptId !== 'string' || !attemptIdPattern.test(attemptId) ||
+        typeof batch !== 'number' || !Number.isInteger(batch) || batch < 0 || batch >= 200 ||
+        !Array.isArray(leads) || leads.length < 1 || leads.length > 100) {
+      return res.status(400).json({success:false,message:'Lote Fox inválido.'});
+    }
+    const normalized = leads.map(row => row && typeof row === 'object' ? cleanLead(row) : null);
+    if (normalized.some(row => !row)) return res.status(400).json({success:false,message:'El lote Fox contiene filas inválidas.'});
+    if (batch === 0) await pool.query(`
+      delete from public.fox_connector_batches
+      where (device_id, attempt_id, batch_number) in (
+        select device_id, attempt_id, batch_number from public.fox_connector_batches
+        where created_at < now() - interval '1 day' order by created_at limit 200
+      )
+    `);
+    const accepted = await pool.query(`
+      insert into public.fox_connector_batches as b (device_id,attempt_id,batch_number,row_count,leads)
+      values ($1,$2,$3,$4,$5::jsonb)
+      on conflict (device_id,attempt_id,batch_number) do update set leads=b.leads
+        where b.leads=excluded.leads
+      returning batch_number
+    `,[deviceId,attemptId,batch,normalized.length,JSON.stringify(normalized)]);
+    return accepted.rowCount
+      ? res.status(200).json({success:true})
+      : res.status(409).json({success:false,message:'Ya se recibió un lote distinto con el mismo número.'});
+  }
+  const staged = action === 'publish';
   if (typeof attemptId !== 'string' || !attemptIdPattern.test(attemptId) ||
       (manual === true ? autoDay !== undefined || slot !== undefined : typeof autoDay !== 'string' || !dayPattern.test(autoDay)) ||
-      typeof base64 !== 'string' || !base64.length || base64.length > MAX_BASE64_LENGTH) {
+      (staged
+        ? typeof batches !== 'number' || !Number.isInteger(batches) || batches < 1 || batches > 200 ||
+          typeof rows !== 'number' || !Number.isInteger(rows) || rows < 1 || rows > 20_000
+        : typeof base64 !== 'string' || !base64.length || base64.length > MAX_BASE64_LENGTH)) {
     return res.status(400).json({ success: false, message: 'Reporte o identificador de intento inválido.' });
   }
 
@@ -93,6 +123,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const capturedSlot = captured.slice(0,3) + (captured.slice(3) < '30' ? '00' : '30');
     if (capturedSlot !== slot) return res.status(409).json({success:false,message:'Cambió el turno durante la extracción.'});
   }
+  if (staged) return importFoxReport({ ...req, body: {
+    snapshotDate: periodEnd, periodStart, periodEnd, extractedAt,
+    fileName: 'reporte-fox.xls', fileHash, autoDay, reportMode: 'official_month',
+  } }, res, { deviceId, attemptId, slot: typeof slot === 'string' ? slot : undefined,
+    manual: manual === true, batches: batches as number, rows: rows as number });
+  if (typeof base64 !== 'string') return res.status(400).json({success:false,message:'Reporte Fox inválido.'});
   let preview: Awaited<ReturnType<typeof parseFoxLeadReport>>;
   const fileName = 'reporte-fox.xls';
   try {

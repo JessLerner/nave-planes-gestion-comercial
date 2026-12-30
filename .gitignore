@@ -17,3 +17,6 @@ coverage/
 .aistudio/
 /.local-supabase/
 /tmp/
+
+# Generated bundle for the unpacked Fox extension
+/extension/fox-connector/report-parser.js

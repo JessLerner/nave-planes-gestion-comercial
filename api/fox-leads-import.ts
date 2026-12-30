@@ -58,7 +58,7 @@ async function verifySupabaseAccessToken(req: ApiRequest) {
   return user.id ?? null;
 }
 
-function cleanLead(row: ImportedLead) {
+export function cleanLead(row: ImportedLead) {
   const leadId = text(row.leadId, 80);
   if (!leadId || !/^[#A-Za-z0-9_-]+$/.test(leadId)) return null;
   const foxUserName = text(row.foxUserName);
@@ -107,7 +107,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   return importFoxReport(req, res, { userId });
 }
 
-type FoxImporter = { userId: string } | { deviceId: string; attemptId: string; slot?: string; manual?: boolean };
+type FoxImporter = { userId: string } | { deviceId: string; attemptId: string; slot?: string; manual?: boolean; batches?: number; rows?: number };
 
 export async function importFoxReport(req: ApiRequest, res: ApiResponse, importer: FoxImporter) {
   if (!rawConnectionString) return res.status(503).json({ success: false, message: 'La base operativa no está configurada.' });
@@ -119,8 +119,11 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
   const fileName = text(body?.fileName, 240);
   const fileHash = text(body?.fileHash, 64);
   const extractedAt = timestamp(body?.extractedAt);
-  const sourceRows = Array.isArray(body?.leads) ? body?.leads : null;
-  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !extractedAt || Date.parse(extractedAt) > Date.now() + 60_000 || !sourceRows || sourceRows.length === 0 || sourceRows.length > MAX_ROWS) {
+  const device = 'deviceId' in importer ? importer : null;
+  const staged = device?.batches !== undefined;
+  const sourceRows = Array.isArray(body?.leads) ? body.leads : [];
+  const receivedRows = staged ? device.rows! : sourceRows.length;
+  if (!snapshotDate || !periodStart || !periodEnd || !fileName || !fileHash || !extractedAt || Date.parse(extractedAt) > Date.now() + 60_000 || receivedRows < 1 || receivedRows > MAX_ROWS) {
     return res.status(400).json({ success: false, message: 'El reporte no tiene un formato o tamaño válido.' });
   }
   if (periodStart > periodEnd || snapshotDate < periodStart || snapshotDate > periodEnd || !/^[a-f0-9]{64}$/i.test(fileHash)) {
@@ -132,7 +135,6 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
 
   // No marker means manual or legacy. Never infer automatic coverage from a file or its time.
   const autoDay = body?.autoDay;
-  const device = 'deviceId' in importer ? importer : null;
   if (device && officialMonth !== argentinaDate(Date.now()).slice(0,7) + '-01') {
     return res.status(400).json({success:false,message:'El conector requiere el mes vigente en Argentina.'});
   }
@@ -150,7 +152,7 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
     rowsByLeadId.set(lead.lead_id, lead);
   }
   const leads = [...rowsByLeadId.values()];
-  if (leads.length === 0) return res.status(400).json({ success: false, message: 'No se encontraron IDs de Fox válidos.' });
+  if (!staged && leads.length === 0) return res.status(400).json({ success: false, message: 'No se encontraron IDs de Fox válidos.' });
 
   const db = await pool.connect();
   try {
@@ -165,6 +167,29 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
     // All full-report publications serialize, including replacements of the
     // same day. The delete and inserts remain invisible until commit.
     await db.query("select pg_advisory_xact_lock(hashtext('nave:fox:full-report'))");
+    if (staged) {
+      const receipt = await db.query(`
+        select id as "runId", stored_rows as stored from public.fox_import_runs
+        where status='completed' and stored_rows>0
+          and summary->>'connectorDevice'=$1 and summary->>'connectorAttempt'=$2
+        limit 1
+      `, [device.deviceId, device.attemptId]);
+      if (receipt.rows[0]) {
+        await db.query('rollback');
+        return res.status(200).json({success:true, ...receipt.rows[0]});
+      }
+      const batches = await db.query(`
+        select count(*)::int as batches, coalesce(sum(row_count),0)::int as rows,
+          max(batch_number) as last
+        from public.fox_connector_batches where device_id=$1 and attempt_id=$2
+      `, [device.deviceId, device.attemptId]);
+      const counts = batches.rows[0];
+      if (counts.batches !== device.batches || counts.rows !== receivedRows || counts.last !== device.batches! - 1) {
+        await db.query('rollback');
+        return res.status(409).json({success:false,message:'Faltan lotes del reporte Fox.'});
+      }
+    }
+
     if (typeof autoDay === 'string') {
       if (!automaticWindow(autoDay, extractedAt)) {
         await db.query('rollback');
@@ -219,38 +244,33 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
       insert into public.fox_import_runs (
         snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, created_at
       ) values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) returning id
-    `, [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
+    `, [snapshotDate, periodStart, periodEnd, fileName, fileHash, receivedRows, userId]);
     const runId = run.rows[0].id as string;
 
-    const mappingResult = await db.query(`
-      select m.fox_user_key, m.seller_id, coalesce(s.team_id, null) as team_id
-      from public.fox_user_mappings m
-      left join public.sellers s on s.id = m.seller_id
-    `);
-    const mappings = new Map<string, { sellerId: string | null; teamId: string | null }>();
-    for (const row of mappingResult.rows) mappings.set(row.fox_user_key, { sellerId: row.seller_id, teamId: row.team_id });
-    const unmappedNames = new Set<string>();
-    const enriched = leads.map(lead => {
-      const assignment = lead.fox_user_key
-        ? mappings.get(lead.fox_user_key)
-        : undefined;
-      if (lead.fox_user_name && !assignment) unmappedNames.add(lead.fox_user_name);
-      return { ...lead, seller_id: assignment?.sellerId ?? null, team_id: assignment?.teamId ?? null };
-    });
-    const serialized = JSON.stringify(enriched);
+    const input = staged
+      ? `select distinct on (lead->>'lead_id') lead
+         from public.fox_connector_batches b
+         cross join lateral jsonb_array_elements(b.leads) with ordinality as l(lead, position)
+         where b.device_id=$3 and b.attempt_id=$4 and b.batch_number < $5
+         order by lead->>'lead_id', b.batch_number desc, position desc`
+      : `select lead from jsonb_array_elements($3::jsonb) lead`;
 
     await db.query(`
+      with incoming as (${input})
       insert into public.fox_lead_daily_snapshots (
         snapshot_date, fox_lead_id, entry_date, managed_at, closed_at, fox_user_name, fox_user_key, fox_supervisor_name, fox_supervisor_key,
         seller_id, team_id, lead_status, lead_source, channel, branch, brand, close_reason, sold, import_run_id
       )
-      select $1, lead_id, entry_date::date, managed_at::timestamptz, closed_at::timestamptz, fox_user_name, fox_user_key,
-        fox_supervisor_name, fox_supervisor_key, seller_id::uuid, team_id::uuid, lead_status, lead_source, channel, branch, brand, close_reason, sold, $2::uuid
-      from jsonb_to_recordset($3::jsonb) as r(
+      select $1, r.lead_id, r.entry_date::date, r.managed_at::timestamptz, r.closed_at::timestamptz, r.fox_user_name, r.fox_user_key,
+        r.fox_supervisor_name, r.fox_supervisor_key, m.seller_id, s.team_id, r.lead_status, r.lead_source, r.channel, r.branch, r.brand, r.close_reason, r.sold, $2::uuid
+      from incoming
+      cross join lateral jsonb_to_record(incoming.lead) as r(
         lead_id text, entry_date text, managed_at text, closed_at text, fox_user_name text, fox_user_key text, fox_supervisor_name text, fox_supervisor_key text,
-        seller_id text, team_id text, lead_status text, lead_source text, channel text, branch text, brand text,
+        lead_status text, lead_source text, channel text, branch text, brand text,
         close_reason text, sold boolean
       )
+      left join public.fox_user_mappings m on m.fox_user_key=r.fox_user_key
+      left join public.sellers s on s.id=m.seller_id
       on conflict (snapshot_date, fox_lead_id) do update set
         entry_date = excluded.entry_date, managed_at = excluded.managed_at, closed_at = excluded.closed_at,
         fox_user_name = excluded.fox_user_name, fox_user_key = excluded.fox_user_key, fox_supervisor_name = excluded.fox_supervisor_name, fox_supervisor_key = excluded.fox_supervisor_key,
@@ -258,7 +278,7 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
         lead_source = excluded.lead_source, channel = excluded.channel, branch = excluded.branch,
         brand = excluded.brand, close_reason = excluded.close_reason, sold = excluded.sold,
         import_run_id = excluded.import_run_id, imported_at = now()
-    `, [snapshotDate, runId, serialized]);
+    `, staged ? [snapshotDate, runId, device.deviceId, device.attemptId, device.batches] : [snapshotDate, runId, JSON.stringify(leads)]);
 
     await db.query(`
       insert into public.fox_leads as current_leads (
@@ -279,10 +299,18 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
       where excluded.last_snapshot_date >= current_leads.last_snapshot_date
     `, [snapshotDate, runId]);
 
+    const storedResult = await db.query(`
+      select count(*)::int as stored, count(*) filter (where seller_id is null)::int as unmapped,
+        coalesce(array_agg(distinct fox_user_name order by fox_user_name)
+          filter (where seller_id is null and fox_user_name is not null), '{}') as names
+      from public.fox_lead_daily_snapshots where snapshot_date=$1 and import_run_id=$2
+    `, [snapshotDate, runId]);
+    const {stored, unmapped, names} = storedResult.rows[0];
+    if (staged) await db.query('delete from public.fox_connector_batches where device_id=$1 and attempt_id=$2', [device.deviceId, device.attemptId]);
     const summary = {
       ...('deviceId' in importer ? { connectorDevice: importer.deviceId, connectorAttempt: importer.attemptId, ...(importer.slot ? {autoSlot:importer.slot} : {}) } : {}),
-      via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored: enriched.length, unmappedRows: enriched.filter(row => !row.seller_id).length, unmappedFoxUsers: [...unmappedNames].sort() };
-    await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, enriched.length, summary.unmappedRows, JSON.stringify(summary)]);
+      via: 'full_report', ...(autoDay === undefined ? {} : {autoDay}), extractedAt: new Date(extractedAt).toISOString(), stored, unmappedRows: unmapped, unmappedFoxUsers: names };
+    await db.query(`update public.fox_import_runs set stored_rows = $2, unmapped_rows = $3, summary = $4::jsonb where id = $1`, [runId, stored, summary.unmappedRows, JSON.stringify(summary)]);
     if (officialMonth) {
       await db.query(`
         insert into public.fox_monthly_runs (month_start,period_start,period_end,extracted_at,imported_at,import_run_id)
@@ -317,7 +345,7 @@ export async function importFoxReport(req: ApiRequest, res: ApiResponse, importe
       await db.query(`insert into public.fox_import_runs
         (snapshot_date, period_start, period_end, source_file_name, source_file_sha256, received_rows, imported_by, status, summary)
         values ($1,$2,$3,$4,$5,$6,$7,'failed', '{"code":"IMPORT_FAILED"}'::jsonb)`,
-      [snapshotDate, periodStart, periodEnd, fileName, fileHash, sourceRows.length, userId]);
+      [snapshotDate, periodStart, periodEnd, fileName, fileHash, receivedRows, userId]);
     } catch {
       console.error('Fox import failure could not be recorded');
     }

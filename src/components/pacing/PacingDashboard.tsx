@@ -36,7 +36,7 @@ const cell = 'px-4 py-3 text-right tabular-nums';
 const formatDate = (date: string) => date.split('-').reverse().join('/');
 const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 
-export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () => void; onOpenCalendar: () => void }) {
+export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active: boolean; onOpenFox: () => void; onOpenCalendar: () => void }) {
   const { session, user } = useAuth();
   const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = user?.role === 'admin' || user?.role === 'direccion';
@@ -74,21 +74,41 @@ export function PacingDashboard({ onOpenFox, onOpenCalendar }: { onOpenFox: () =
     const controller = new AbortController();
     const params = new URLSearchParams({ month: reportMonth });
     if (reportPeriod) params.set('period', reportPeriod);
-    fetch(`/api/commercial-performance?${params}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-      cache: 'no-store',
-    }).then(async response => {
-      const payload = await response.json();
-      if (controller.signal.aborted) return;
-      setResult(response.ok
-        ? { requestKey, token, report: payload as Report }
-        : { requestKey, token, error: payload.message || 'No se pudo cargar el tablero.' });
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult({ requestKey, token, error: 'No se pudo cargar el tablero.' });
-    });
-    return () => controller.abort();
-  }, [reportMonth, reportPeriod, requestKey, token]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    const automatic = compactRole && active;
+    async function loadReport(initial = false) {
+      if (running || controller.signal.aborted) return;
+      clearTimeout(timer);
+      try {
+        if (!initial && document.visibilityState !== 'visible') return;
+        running = true;
+        const response = await fetch(`/api/commercial-performance?${params}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        const payload = await response.json();
+        if (controller.signal.aborted) return;
+        setResult(response.ok
+          ? { requestKey, token: token!, report: payload as Report }
+          : { requestKey, token: token!, error: payload.message || 'No se pudo cargar el tablero.' });
+      } catch {
+        if (!controller.signal.aborted) setResult({ requestKey, token: token!, error: 'No se pudo cargar el tablero.' });
+      } finally {
+        running = false;
+        if (automatic && !controller.signal.aborted) timer = setTimeout(loadReport, 5 * 60_000);
+      }
+    }
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadReport(); };
+    if (automatic) document.addEventListener('visibilitychange', onVisible);
+    if (!compactRole || active) void loadReport(true);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      if (automatic) document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [active, compactRole, reportMonth, reportPeriod, requestKey, token]);
 
   const current = token && result?.token === token && result.requestKey === requestKey ? result : undefined;
   const report = current && 'report' in current ? current.report : undefined;

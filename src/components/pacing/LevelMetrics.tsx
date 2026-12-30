@@ -14,31 +14,10 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   useEffect(() => {
     if (!compact || seller) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false;
-    async function refresh() {
-      if (running || controller.signal.aborted) return;
-      clearTimeout(timer);
-      try {
-        if (document.visibilityState !== 'visible') return;
-        running = true;
-        const cut = await readScoring(controller.signal);
-        if (!controller.signal.aborted) setScoring(cut.unconfigured ? undefined : { ...cut, reader: readScoring });
-      } catch {
-        if (!controller.signal.aborted) setScoring(undefined);
-      } finally {
-        running = false;
-        if (!controller.signal.aborted) timer = setTimeout(refresh, 5 * 60_000);
-      }
-    }
-    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
-    document.addEventListener('visibilitychange', onVisible);
-    void refresh();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
+    readScoring(controller.signal).then(cut => {
+      if (!controller.signal.aborted) setScoring(cut.unconfigured ? undefined : { ...cut, reader: readScoring });
+    }).catch(() => { if (!controller.signal.aborted) setScoring(undefined); });
+    return () => controller.abort();
   }, [compact, seller, readScoring, report]);
   const teams = report.teams.filter(t => (!manager || t.manager_id === manager) && (!team || t.id === team));
   const ids = new Set(teams.map(t => t.id));

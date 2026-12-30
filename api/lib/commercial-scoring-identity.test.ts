@@ -8,7 +8,7 @@ const sale = { operationId: 'one', brand: 'CITROEN', givenNames: 'Maria Jose', s
 
 test('requires four compatible fields and keeps unknown effective dates unknown', () => {
   assert.deepEqual(resolveScoringOperation(evidence, [sale]),
-    { status: 'matched', method: 'four-of-six', operationId: 'one', effectiveAt: null });
+    { status: 'matched', linkMethod: 'four_fields', matchedFields: ['brand', 'givenNames', 'surnames', 'model'], operationId: 'one', effectiveAt: null });
   assert.equal(resolveScoringOperation(evidence, [{ ...sale, surnames: undefined }]).status, 'pending');
   assert.deepEqual(resolveScoringOperation(evidence, [sale, { ...sale, operationId: 'two' }]),
     { status: 'pending', reason: 'ambiguous' });

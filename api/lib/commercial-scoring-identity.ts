@@ -25,16 +25,17 @@ export function resolveScoringOperation(
   operations: readonly ScopedOperationV1[],
 ) {
   const compare = (operation: ScopedOperationV1) => {
-    const pairs = dimensions.map(key => [normalized(evidence[key]), normalized(operation[key])]);
+    const pairs = dimensions.map(key => ({ key, expected: normalized(evidence[key]), actual: normalized(operation[key]) }));
     return {
-      matches: pairs.filter(([a, b]) => a && b && a === b).length,
-      contradiction: pairs.some(([a, b]) => a && b && a !== b),
+      matchedFields: pairs.filter(({ expected, actual }) => expected && actual && expected === actual).map(({ key }) => key),
+      contradiction: pairs.some(({ expected, actual }) => expected && actual && expected !== actual),
     };
   };
-  const resolve = (rows: readonly ScopedOperationV1[], method: 'explicit' | 'brand-sx' | 'four-of-six') => {
+  const resolve = (rows: readonly ScopedOperationV1[], method: 'explicit' | 'brand_sx' | 'four_fields') => {
     if (rows.length !== 1) return { status: 'pending', reason: rows.length ? 'ambiguous' : 'unmatched' } as const;
-    if (compare(rows[0]).contradiction) return { status: 'pending', reason: 'contradiction' } as const;
-    return { status: 'matched', method, operationId: rows[0].operationId, effectiveAt: evidence.effectiveAt } as const;
+    const comparison = compare(rows[0]);
+    if (comparison.contradiction) return { status: 'pending', reason: 'contradiction' } as const;
+    return { status: 'matched', linkMethod: method, matchedFields: comparison.matchedFields, operationId: rows[0].operationId, effectiveAt: evidence.effectiveAt } as const;
   };
   if (evidence.explicitOperationId) {
     return resolve(operations.filter(row => row.operationId === evidence.explicitOperationId), 'explicit');
@@ -42,9 +43,9 @@ export function resolveScoringOperation(
   const brand = normalized(evidence.brand);
   const sx = normalized(evidence.sx);
   const exact = operations.filter(row => brand && sx && normalized(row.brand) === brand && normalized(row.sx) === sx);
-  if (exact.length) return resolve(exact, 'brand-sx');
+  if (exact.length) return resolve(exact, 'brand_sx');
   return resolve(operations.filter(row => {
     const comparison = compare(row);
-    return comparison.matches >= 4 && !comparison.contradiction;
-  }), 'four-of-six');
+    return comparison.matchedFields.length >= 4 && !comparison.contradiction;
+  }), 'four_fields');
 }

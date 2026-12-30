@@ -103,7 +103,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
       ? `${goal} · ${format.format(100 * total / goal)}%` : goal],
     cards[2],
     ['Presentadas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
-    ['Presentadas externas sin fecha · fuera del período', !seller && report.externalPresentations ? report.externalPresentations.externalUndated.filter(row => ids.has(row.team_id)).reduce((n, row) => n + row.count, 0) : null],
+    ['Presentadas externas sin fecha · cartera vigente', !seller && report.externalPresentations ? report.externalPresentations.externalUndated.filter(row => manager || team ? ids.has(row.team_id) : true).reduce((n, row) => n + row.count, 0) : null],
     ['Scoring OK · fichas', scoringTotals?.hasRows ? scoringTotals.approved : null],
     ['Rechazos · fichas', scoringTotals?.hasRows ? scoringTotals.rejected : null],
   ] as const;

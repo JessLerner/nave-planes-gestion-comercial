@@ -12,6 +12,7 @@ test('keeps undated external evidence separate and counts an operation once acro
     { operationId: 'a', teamId: 'own', brand: 'Fiat', sx: 'A', internalConfirmedAt: null },
     { operationId: 'b', teamId: 'own', brand: 'Fiat', sx: 'B', internalConfirmedAt: '2027-01-01T03:00:00Z' },
   ]);
+  assert.deepEqual(result.links.map(row => row.operationId), ['a', 'b']);
   assert.deepEqual(result.externalUndated, [{ team_id: 'own', count: 1 }]);
   assert.deepEqual(result.pending, { ambiguous: 0, contradiction: 0, unmatched: 0, unlinked: 0 });
 });

@@ -5,6 +5,7 @@ export type PresentationCandidate = ScopedOperationV1 & { teamId: string; intern
 
 export function reconcileScoringPresentations(rows: readonly ScoringSourceRow[], candidates: readonly PresentationCandidate[]) {
   const seen = new Set<string>();
+  const links: { operationId: string; teamId: string; linkMethod: string; internalConfirmedAt: string | null; externalPresentedAt: null }[] = [];
   const externalUndated: { team_id: string; count: number }[] = [];
   const counts = new Map<string, number>();
   const pending = { unmatched: 0, ambiguous: 0, contradiction: 0, unlinked: 0 };
@@ -33,10 +34,12 @@ export function reconcileScoringPresentations(rows: readonly ScoringSourceRow[],
     if (seen.has(result.operationId)) continue;
     seen.add(result.operationId);
     const operation = byId.get(result.operationId);
+    if (operation) links.push({ operationId: operation.operationId, teamId: operation.teamId,
+      linkMethod: result.linkMethod, internalConfirmedAt: operation.internalConfirmedAt, externalPresentedAt: null });
     if (operation && !operation.internalConfirmedAt) {
       counts.set(operation.teamId, (counts.get(operation.teamId) ?? 0) + 1);
     }
   }
   for (const [team_id, count] of counts) externalUndated.push({ team_id, count });
-  return { externalUndated, pending };
+  return { externalUndated, pending, links };
 }

@@ -85,16 +85,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         if (source.status !== 'available') return null;
         const scoped = await scoringScope(pool, source.rows, { id: profileId, role, staff_member_id: actor.staffMemberId });
         if (!scoped.rows) return null;
-        const teams = report.teams.filter((team: { id: string }) => team.id !== 'exception')
-          .map((team: { id: string }) => team.id);
-        const { rows } = await pool.query<PresentationCandidate>(`
-          select o.id as "operationId", o.team_id as "teamId", o.brand, o.subscription_number as sx,
-                 o.model, c.confirmed_at::text as "internalConfirmedAt"
-          from public.sales_operations o
-          left join presentation_private.effective_confirmations c on c.operation_id = o.id
-          where o.team_id = any($1::uuid[]) and now() is not null
-        `, [teams]);
-        return reconcileScoringPresentations(scoped.rows, rows);
+        const { rows: active } = await pool.query<{ start: string }>(`
+          select start_date::text as start from public.monthly_config
+          where $1::date between start_date and end_date
+        `, [today]);
+        if (active.length !== 1) return null;
+        const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
+          context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, active[0].start, today, true, false,
+        ]);
+        const { externalUndated, pending } = reconcileScoringPresentations(scoped.rows, rows);
+        return { externalUndated, pending };
       })().catch(() => null);
     }
     return res.status(200).json({ ...report, confirmations, externalPresentations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
@@ -103,7 +103,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
   }
 }
 
-export const commercialPerformanceQuery = `
+const commercialPerformanceScope = `
       with scoped_teams as (
         select t.id, t.name,
                case when $7::boolean then supervisor.full_name end as supervisor,
@@ -216,6 +216,18 @@ export const commercialPerformanceQuery = `
         where exists (select 1 from report_sellers where team_id = 'exception')
           or exists (select 1 from sales where team_id = 'exception')
       )
+`;
+
+export const externalPresentationCandidatesQuery = `${commercialPerformanceScope}
+      select o.id as "operationId", o.team_id as "teamId", o.brand, sale.subscription_number as sx,
+             sale.model, c.confirmed_at::text as "internalConfirmedAt"
+      from scoped_operations o
+      join public.sales_operations sale on sale.id = o.id
+      left join presentation_private.effective_confirmations c on c.operation_id = o.id
+      where o.status <> 'caido' and o.team_id <> 'exception' and not $8::boolean
+`;
+
+export const commercialPerformanceQuery = `${commercialPerformanceScope}
       select case when $2::text in ('admin','direccion') then (
                select jsonb_build_object(
                  'roster', (select jsonb_build_object(

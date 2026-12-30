@@ -17,6 +17,7 @@
     "cf:deploy": "npm run build:cloudflare && wrangler deploy"
   },
   "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "@google/genai": "^2.4.0",
     "@supabase/supabase-js": "^2.49.1",
     "@tailwindcss/vite": "^4.3.3",

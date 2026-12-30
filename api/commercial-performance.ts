@@ -1,6 +1,5 @@
-import { reconcileScoringPresentations, type PresentationCandidate } from './lib/commercial-scoring-presentations';
-import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
-import { scoringScope } from './lib/scoring-scope';
+import { readScoringPresentationEvidence, type PresentationCandidate } from './lib/commercial-scoring-presentations';
+import type { ScoringSnapshotStore } from './lib/scoring-snapshot';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { organizationalAccessContextSelf } from './lib/organizational-access';
@@ -80,18 +79,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
     if (scoringStore && actor.profileId && (actor.role === 'supervisor' || actor.role === 'gerente')) {
       const profileId = actor.profileId;
       const role = actor.role;
-      externalPresentations = await (async () => {
-        const source = await readScoringSnapshot(scoringStore);
-        if (source.status !== 'available') return null;
-        const scoped = await scoringScope(pool, source.rows, { id: profileId, role, staff_member_id: actor.staffMemberId });
-        if (!scoped.rows) return null;
-        const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
-          context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, period.start,
-          period.end < today ? period.end : today, period.open, false,
-        ]);
-        const { externalUndated, pending } = reconcileScoringPresentations(scoped.rows, rows);
-        return { externalUndated, pending };
-      })().catch(() => null);
+      const evidence = await readScoringPresentationEvidence(
+        pool, scoringStore, { id: profileId, role, staff_member_id: actor.staffMemberId }, async () => {
+          const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
+            context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, period.start,
+            period.end < today ? period.end : today, period.open, false,
+          ]);
+          return rows;
+        });
+      if (evidence.status === 'available') {
+        const { externalUndated, pending } = evidence;
+        externalPresentations = { externalUndated, pending };
+      }
     }
     return res.status(200).json({ ...report, confirmations, externalPresentations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
   } catch {

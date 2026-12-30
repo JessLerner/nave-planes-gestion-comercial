@@ -242,7 +242,7 @@ export default {
       }
       const { default: handler } = await loader();
       return await runLegacyHandler(request, handler as LegacyHandler,
-        path === '/api/operational-data' ? environment.SCORING_SNAPSHOT_KV : undefined);
+        (path === '/api/operational-data' || path === '/api/commercial-performance') ? environment.SCORING_SNAPSHOT_KV : undefined);
     } catch (error) {
       console.error(`Cloudflare API error at ${path}`, error);
       return Response.json({ success: false, message: 'No se pudo procesar la operación.' }, { status: 500 });

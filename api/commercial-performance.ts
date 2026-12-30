@@ -1,3 +1,6 @@
+import { reconcileScoringPresentations, type PresentationCandidate } from './lib/commercial-scoring-presentations';
+import { readScoringSnapshot, type ScoringSnapshotStore } from './lib/scoring-snapshot';
+import { scoringScope } from './lib/scoring-scope';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { organizationalAccessContextSelf } from './lib/organizational-access';
@@ -5,7 +8,7 @@ import { argentinaDate, commercialMonthBounds, resolveCommercialPeriod, type Con
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
+export default async function handler(req: ApiRequest, res: ApiResponse, scoringStore?: ScoringSnapshotStore) {
   if (req.method !== 'GET') return res.status(405).json({ message: 'Método no permitido.' });
   const authorization = req.headers?.authorization;
   if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) {
@@ -72,7 +75,29 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           seller_id: visibleSellerTeams.has(row.team_id + "/" + row.seller_id) ? row.seller_id : null,
         }))).catch(() => null)
       : undefined;
-    return res.status(200).json({ ...report, confirmations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
+    let externalPresentations = null;
+    const { actor } = context;
+    if (scoringStore && actor.profileId && (actor.role === 'supervisor' || actor.role === 'gerente')) {
+      const profileId = actor.profileId;
+      const role = actor.role;
+      externalPresentations = await (async () => {
+        const source = await readScoringSnapshot(scoringStore);
+        if (source.status !== 'available') return null;
+        const scoped = await scoringScope(pool, source.rows, { id: profileId, role, staff_member_id: actor.staffMemberId });
+        if (!scoped.rows) return null;
+        const teams = report.teams.filter((team: { id: string }) => team.id !== 'exception')
+          .map((team: { id: string }) => team.id);
+        const { rows } = await pool.query<PresentationCandidate>(`
+          select o.id as "operationId", o.team_id as "teamId", o.brand, o.subscription_number as sx,
+                 o.model, c.confirmed_at::text as "internalConfirmedAt"
+          from public.sales_operations o
+          left join presentation_private.effective_confirmations c on c.operation_id = o.id
+          where o.team_id = any($1::uuid[]) and now() is not null
+        `, [teams]);
+        return reconcileScoringPresentations(scoped.rows, rows);
+      })().catch(() => null);
+    }
+    return res.status(200).json({ ...report, confirmations, externalPresentations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
   } catch {
     return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
   }

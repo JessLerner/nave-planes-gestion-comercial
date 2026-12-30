@@ -23,6 +23,7 @@ export type Report = {
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
   sales: Sale[];
   confirmations?: Sale[] | null;
+  externalPresentations?: { externalUndated: { team_id: string; count: number }[]; pending: Record<string, number> } | null;
   today: string;
   month: string;
   periods: { id: string; start: string; end: string }[];

@@ -47,46 +47,61 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       left join public.staff_members staff on staff.id=mapping.staff_member_id
       cross join (${latest}) latest where s.import_run_id = latest.id and ${scope.sql}${requestedTeamFilter}`;
 
-    const [summaryResult, lastSuccessfulRun, sellerResult, reasonResult] = await Promise.all([
-      pool.query(`
-        select max(s.snapshot_date) as snapshot_date,
-          count(*)::int as total_leads,
-          count(*) filter (where ${normalizedStatus} = 'sin gestion')::int as sin_gestion,
-          count(*) filter (where ${normalizedStatus} <> 'sin gestion')::int as con_gestion,
-          count(*) filter (where ${normalizedStatus} = 'cerrado')::int as cerrados,
-          count(*) filter (where ${normalizedStatus} <> 'cerrado')::int as abiertos,
-          count(*) filter (where s.sold is true)::int as vendidos
-        ${base}
-      `, metricParams),
-      pool.query(`
-        select snapshot_date, period_start, period_end, created_at, summary->>'extractedAt' as extracted_at
-        from public.fox_import_runs
-        where status = 'completed' and stored_rows > 0 and summary->>'via' = 'full_report'
-        order by created_at desc, id desc
-        limit 1
-      `),
-      pool.query(`
-        select case when staff.id is null then s.seller_id end as seller_id, s.team_id,
-          case when staff.id is not null then staff.full_name
-            when v.full_name = 'RECURSOS CON BAJA — histórico Fox'
-            then coalesce(s.fox_user_name, 'Usuario Fox') || ' — RECURSO CON BAJA'
-            else coalesce(v.full_name, s.fox_user_name, 'Sin asignar') end as seller_name,
-          count(*)::int as total_leads,
-          count(*) filter (where ${normalizedStatus} = 'sin gestion')::int as sin_gestion,
-          count(*) filter (where ${normalizedStatus} <> 'sin gestion')::int as con_gestion,
-          count(*) filter (where ${normalizedStatus} = 'cerrado')::int as cerrados,
-          count(*) filter (where ${normalizedStatus} <> 'cerrado')::int as abiertos,
-          count(*) filter (where s.sold is true)::int as vendidos
-        ${sellerBase}
-        group by 1, 2, 3
-        order by total_leads desc, seller_name
-      `, metricParams),
-      pool.query(`
-        select s.close_reason as reason, count(*)::int as total
-        ${base} and ${normalizedStatus} = 'cerrado' and s.close_reason is not null
-        group by s.close_reason order by total desc, reason asc limit 12
-      `, metricParams),
-    ]);
+    // Read the cut and all of its metrics in the same PostgreSQL snapshot.
+    // Hyperdrive does not serve cached results inside this transaction.
+    const db = await pool.connect();
+    const [summaryResult, lastSuccessfulRun, sellerResult, reasonResult] = await (async () => {
+      try {
+        await db.query('begin isolation level repeatable read read only');
+        const metrics = await Promise.all([
+          db.query(`
+            select max(s.snapshot_date) as snapshot_date,
+              count(*)::int as total_leads,
+              count(*) filter (where ${normalizedStatus} = 'sin gestion')::int as sin_gestion,
+              count(*) filter (where ${normalizedStatus} <> 'sin gestion')::int as con_gestion,
+              count(*) filter (where ${normalizedStatus} = 'cerrado')::int as cerrados,
+              count(*) filter (where ${normalizedStatus} <> 'cerrado')::int as abiertos,
+              count(*) filter (where s.sold is true)::int as vendidos
+            ${base}
+          `, metricParams),
+          db.query(`
+            select snapshot_date, period_start, period_end, created_at, summary->>'extractedAt' as extracted_at
+            from public.fox_import_runs
+            where status = 'completed' and stored_rows > 0 and summary->>'via' = 'full_report'
+            order by created_at desc, id desc
+            limit 1
+          `),
+          db.query(`
+            select case when staff.id is null then s.seller_id end as seller_id, s.team_id,
+              case when staff.id is not null then staff.full_name
+                when v.full_name = 'RECURSOS CON BAJA — histórico Fox'
+                then coalesce(s.fox_user_name, 'Usuario Fox') || ' — RECURSO CON BAJA'
+                else coalesce(v.full_name, s.fox_user_name, 'Sin asignar') end as seller_name,
+              count(*)::int as total_leads,
+              count(*) filter (where ${normalizedStatus} = 'sin gestion')::int as sin_gestion,
+              count(*) filter (where ${normalizedStatus} <> 'sin gestion')::int as con_gestion,
+              count(*) filter (where ${normalizedStatus} = 'cerrado')::int as cerrados,
+              count(*) filter (where ${normalizedStatus} <> 'cerrado')::int as abiertos,
+              count(*) filter (where s.sold is true)::int as vendidos
+            ${sellerBase}
+            group by 1, 2, 3
+            order by total_leads desc, seller_name
+          `, metricParams),
+          db.query(`
+            select s.close_reason as reason, count(*)::int as total
+            ${base} and ${normalizedStatus} = 'cerrado' and s.close_reason is not null
+            group by s.close_reason order by total desc, reason asc limit 12
+          `, metricParams),
+        ]);
+        await db.query('commit');
+        return metrics;
+      } catch (error) {
+        await db.query('rollback');
+        throw error;
+      } finally {
+        db.release();
+      }
+    })();
 
     return res.status(200).json({
       success: true,

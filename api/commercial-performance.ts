@@ -85,13 +85,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         if (source.status !== 'available') return null;
         const scoped = await scoringScope(pool, source.rows, { id: profileId, role, staff_member_id: actor.staffMemberId });
         if (!scoped.rows) return null;
-        const { rows: active } = await pool.query<{ start: string }>(`
-          select start_date::text as start from public.monthly_config
-          where $1::date between start_date and end_date
-        `, [today]);
-        if (active.length !== 1) return null;
         const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
-          context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, active[0].start, today, true, false,
+          context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, period.start,
+          period.end < today ? period.end : today, period.open, false,
         ]);
         const { externalUndated, pending } = reconcileScoringPresentations(scoped.rows, rows);
         return { externalUndated, pending };

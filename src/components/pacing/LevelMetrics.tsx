@@ -83,7 +83,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const results = [
     ['Cantadas registradas', production],
     ['Presentadas efectivas', report.confirmations?.filter(visible).reduce((sum, row) => sum + row.count, 0)],
- 
+    ['Cantadas del período con ficha Scoring · fecha de presentación desconocida', !seller && report.externalPresentations ? report.externalPresentations.externalUndated.filter(row => ids.has(row.team_id)).reduce((n, row) => n + row.count, 0) : null],
     ['Meta del período', goal],
     ['Cumplimiento', goal != null && goal > 0 && production != null ? format.format(100 * production / goal) + '%' : null],
     ['Faltante', goal != null && production != null ? Math.max(0, goal - production) : null],

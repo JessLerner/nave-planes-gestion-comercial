@@ -72,9 +72,14 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
     await denied(() => write(supervisor,'assigned_seller',dualSeller,8,legacy), '42501');
     await denied(() => write(manager,'suggested_seller',dualSeller,8), '42501');
     await db.query(await readFile(new URL('../../supabase/migrations/20261229120000_commercial_seller_total.sql', import.meta.url), 'utf8'));
-    const writeTotal = (actor: string, revision: string | null = null) => db.query(
+    const futurePeriod = uuid(18);
+    await db.query(`insert into monthly_config(id,start_date,end_date) values
+      ($1, (now() at time zone 'America/Argentina/Buenos_Aires')::date+3,
+           (now() at time zone 'America/Argentina/Buenos_Aires')::date+30)`,[futurePeriod]);
+    const writeTotal = (actor: string, revision: string | null = null, goalPeriod = period) => db.query(
       "select naveplan_private.write_commercial_goal($1,$2,'assigned_seller','__seller_total__',$3,6,$4)::text as id",
-      [actor, period, seller, revision]);
+      [actor, goalPeriod, seller, revision]);
+    await denied(() => writeTotal(supervisor, null, futurePeriod), '55000');
     await denied(() => writeTotal(manager), '42501');
     const totalId = (await writeTotal(supervisor)).rows[0].id;
     assert.equal((await writeTotal(supervisor, totalId)).rows[0].id, totalId);

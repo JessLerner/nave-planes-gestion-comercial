@@ -350,7 +350,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <table className="w-full text-sm">
                 <thead className="bg-slate-800 text-slate-300">
                   <tr><th scope="col" className="px-4 py-3 text-left">{period.open ? 'Equipo y responsables' : 'Equipo registrado'}</th>
-                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', goalControls ? 'Cantadas' : 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
+                    {[period.open || period.start > today ? 'Vendedores activos' : 'Vendedores con evidencia histórica', goalControls ? 'Cantadas' : 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {teamRows.map(team => (
@@ -405,7 +405,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
             </section>
           )}
           {!expandTeams && <section className={section} aria-labelledby="commercial-sellers">
-            <h3 id="commercial-sellers" className="p-4 font-semibold">{period.open ? "Vendedores activos" : "Vendedores con ventas atribuidas"}</h3>
+            <h3 id="commercial-sellers" className="p-4 font-semibold">{period.open || period.start > today ? "Vendedores activos" : "Vendedores con evidencia histórica"}</h3>
             {!goalControls && period.open && sellers.length > 0 && (
               <p className="px-4 pb-3 text-sm text-slate-300">
                 {report.sales_coverage_certified === true ? productivity[0] + ' sin ventas · ' : ''} {productivity[1]} con 1 venta · {productivity[2]} con 2 o más

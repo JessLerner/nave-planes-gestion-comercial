@@ -61,9 +61,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
 
     const { actor } = context;
     const through = period.end < today ? period.end : today;
+    const rosterMode = official && !period.open ? (period.start > today ? 'future' : 'historical') : null;
     const [result, totalGoals, globalCantadas] = await Promise.all([
       pool.query(commercialPerformanceQuery, [context.scope.teamIds, actor.role, actor.staffMemberId,
-        context.scope.staffIds, period.start, through, period.open, selection === 'calendar' && month === today.slice(0, 7)]),
+        context.scope.staffIds, period.start, through, period.open, selection === 'calendar' && month === today.slice(0, 7), rosterMode]),
       period.id && actor.profileId && ['admin', 'direccion', 'gerente', 'supervisor'].includes(actor.role ?? '')
         ? pool.query('select * from naveplan_private.read_commercial_total_goals($1,$2) where now() is not null',
           [actor.profileId, period.id]).then(result => result.rows).catch(() => undefined)
@@ -101,7 +102,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         pool, scoringStore, { id: profileId, role, staff_member_id: actor.staffMemberId }, async () => {
           const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
             context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, period.start,
-            through, period.open, false,
+            through, period.open, false, rosterMode,
           ]);
           return rows;
         });
@@ -238,8 +239,28 @@ const commercialPerformanceScope = `
         select team_id, seller_id, brand, count(*)::integer as count,
                count(distinct id) filter (where cantada and cantada_state is null)::integer as cantadas
         from scoped_operations where status <> 'caido' group by team_id, seller_id, brand
+      ), historical_supervision_sellers as (
+        select s.id, t.id::text as team_id, s.name, null::integer as individual_target
+        from visible_sellers s
+        join public.sellers seller on seller.id = s.id
+        join lateral (
+          select change.after_value as snapshot
+          from public.roster_change_log change
+          where change.entity_type = 'staff_member' and change.entity_id = seller.staff_member_id
+            and change.created_at < (($6::date + 1)::timestamp at time zone 'America/Argentina/Buenos_Aires')
+          order by change.created_at desc, change.id desc limit 1
+        ) audit on true
+        join scoped_teams t on t.id::text = audit.snapshot->>'team_id'
+        join public.hr_roles job on job.id::text = audit.snapshot->>'role_id'
+        where $2::text = 'supervisor' and $9::text = 'historical'
+          and audit.snapshot->>'supervisor_staff_id' = $3::uuid::text
+          and audit.snapshot->>'active' = 'true'
+          and audit.snapshot->'incomplete' = 'null'::jsonb
+          and job.creates_seller_record and job.app_role_mapping::text is distinct from 'supervisor'
       ), report_sellers as (
-        select * from current_sellers where $7::boolean
+        select * from current_sellers where $7::boolean or ($2::text = 'supervisor' and $9::text = 'future')
+        union
+        select * from historical_supervision_sellers
         union all
         select distinct s.id, sales.team_id, s.name, null::integer as individual_target
         from sales

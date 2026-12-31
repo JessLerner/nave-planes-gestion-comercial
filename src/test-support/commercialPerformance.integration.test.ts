@@ -50,12 +50,31 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       ($1,null,'Fiat','2026-11-12','pending_scoring')`, [teamA, sellerA, sellerB]);
 
     await db.query(`alter table sales_operations add external_id text, add cantada_source jsonb, add id uuid default gen_random_uuid();
+      create temporary table roster_change_log(id integer generated always as identity, entity_type text, entity_id uuid, after_value jsonb, created_at timestamptz);
       create temporary table monthly_config(start_date date,end_date date);
       create temporary table parte_diario_submissions(sale_id uuid, operation_id uuid, confirmed_at timestamptz, team_id uuid, seller_id uuid, payload jsonb);
     `);
     const query = commercialPerformanceQuery.replaceAll('public.', 'pg_temp.');
-    const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false) =>
-      (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open, currentRoster])).rows[0];
+    const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false, rosterMode: string | null = null) =>
+      (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open, currentRoster, rosterMode])).rows[0];
+
+    const zeroSeller = id(99);
+    const zeroStaff = id(98);
+    await db.query("insert into staff_members(id,role_id,full_name,active) values($1,3,'Sin ventas',true)",[zeroStaff]);
+    await db.query("insert into sellers values($1,$2,'Sin ventas',null,true,$3)",[zeroSeller,teamA,zeroStaff]);
+    await db.query(`
+      insert into roster_change_log(entity_type,entity_id,after_value,created_at)
+      values ('staff_member',$1,jsonb_build_object('team_id',$2::uuid,'supervisor_staff_id',$3::uuid,
+        'role_id',3,'active',true,'incomplete',null),'2026-11-20'),
+        ('staff_member',$1,jsonb_build_object('active',false),'2026-12-01 05:00:00+00')
+    `,[zeroStaff,teamA,supervisorA]);
+    for (const mode of ['future','historical']) {
+      const lookup = await read('supervisor',supervisorA,[teamA],[supervisorA,zeroStaff],false,false,mode);
+      assert.ok(lookup.sellers.some((row: { id: string }) => row.id === zeroSeller));
+      assert.ok(!lookup.sales.some((row: { seller_id: string }) => row.seller_id === zeroSeller));
+      const foreign = await read('supervisor',supervisorB,[teamB],[supervisorB,zeroStaff],false,false,mode);
+      assert.ok(!foreign.sellers.some((row: { id: string }) => row.id === zeroSeller));
+    }
 
     const fromA = await read('gerente', managerA, [teamA], [supervisorA], true);
     assert.deepEqual(fromA.sales, []);

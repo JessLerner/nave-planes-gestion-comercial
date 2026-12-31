@@ -24,7 +24,7 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const ids = new Set(teams.map(t => t.id));
   const visible = (row: { team_id: string; seller_id: string | null }) =>
     ids.has(row.team_id) && (!seller || row.seller_id === seller);
-  const sales = report.sales.filter(visible);
+  const sales = (compact ? report.cantadas ?? [] : report.sales).filter(visible);
   const operations = report.operations_metrics?.filter(visible);
   const byBrand = new Map<string, { sales: number; approved: number }>();
   const bySeller = new Map<string, number>();
@@ -45,9 +45,9 @@ export function LevelMetrics({ report, manager, team, seller, compact = false, f
   const declared = teams.filter(t => t.id !== 'exception' && t.target_override != null);
   const roster = new Set((report.period.open ? report.sellers : report.current_roster)
     .filter(s => ids.has(s.team_id) && (!seller || s.id === seller)).map(s => s.id));
-  const goal = compact ? goalOverride : seller ? report.sellers.find(s => s.id === seller)?.individual_target
+  const goal = goalOverride !== undefined || compact ? goalOverride : seller ? report.sellers.find(s => s.id === seller)?.individual_target
     : declared.length ? declared.reduce((sum, t) => sum + (t.target_override ?? 0), 0) : null;
-  const days = calculateWorkingDays(report.period.start, report.period.end, report.today);
+  const days = calculateWorkingDays(report.period.start, report.period.end, report.today, report.period.exclusions);
   const sum = (key: 'approved' | 'rejected') =>
     operations?.reduce((n, row) => n + Number(row[key]), 0);
   const format = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });

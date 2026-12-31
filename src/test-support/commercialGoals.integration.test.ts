@@ -21,7 +21,7 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
   try {
     await db.query(`begin;
       create role anon; create role authenticated; create role service_role;
-      create table public.monthly_config (id uuid primary key, start_date date, end_date date);
+      create table public.monthly_config (id uuid primary key, start_date date, end_date date, commercial_closed_at timestamptz);
       create table public.profiles (id uuid primary key, role text, staff_member_id uuid, team_id uuid, full_name text);
       create table public.hr_roles (id integer primary key, app_role_mapping text);
       create table public.staff_members (id uuid primary key, role_id integer, active boolean,
@@ -121,6 +121,13 @@ test('objetivos persistentes: permisos, revisiones, concurrencia optimista y cie
       has_table_privilege('anon','naveplan_private.commercial_goal_revisions','select') as anonymous_read`)).rows[0];
     assert.deepEqual(permissions, {client_write:false, anonymous_read:false});
 
+    await db.query('update monthly_config set commercial_closed_at=now() where id=$1',[period]);
+    const explicitClosure = await read(supervisor);
+    assert.equal(explicitClosure.periods.find((row: { id: string }) => row.id === period).open,false);
+    assert.ok(!explicitClosure.targets.some((row: { editable: boolean }) => row.editable));
+    assert.ok(explicitClosure.history.some((row: { id: string; value: number }) => row.id===second && row.value===4));
+    const withoutActive = (await db.query(commercialGoalReadQuery,[supervisor,null])).rows[0];
+    assert.equal(withoutActive.periodId,null);
     await db.query(`update monthly_config set end_date=(now() at time zone 'America/Argentina/Buenos_Aires')::date-1 where id=$1`,[period]);
     await db.query('update staff_members set effective_manager_staff_id=$1 where id=$2',[otherStaff,teammate]);
     await denied(() => write(supervisor,'assigned_seller',seller,9,second),'55000');

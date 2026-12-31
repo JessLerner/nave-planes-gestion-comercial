@@ -1,6 +1,6 @@
 import { commercialMonthBounds } from './commercialPeriod';
 
-export type OperationalPeriod = { id: string; start: string; end: string; exclusions?: string[] };
+export type OperationalPeriod = { id: string; start: string; end: string; closed?: boolean; exclusions?: string[]; advanceDeadline?: string };
 
 export const formatOperationalDate = (date: string) => date.split('-').reverse().join('/');
 
@@ -10,8 +10,8 @@ export function isOperationalDate(value: unknown): value is string {
   return Boolean(month && value >= month.start && value <= month.end);
 }
 
-export function periodState(period: Pick<OperationalPeriod, 'start' | 'end'>, today: string) {
-  return today < period.start ? 'future' : today > period.end ? 'closed' : 'open';
+export function periodState(period: Pick<OperationalPeriod, 'start' | 'end' | 'closed'>, today: string) {
+  return period.closed || today > period.end ? 'closed' : today < period.start ? 'future' : 'open';
 }
 
 export function calendarDays(month: string) {

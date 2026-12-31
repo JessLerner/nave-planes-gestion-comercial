@@ -3,6 +3,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationReplacementFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
 import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments as CashPayments, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
+import { periodState } from '../../utils/operationalCalendar';
 import type { ExternalPresentationRow } from '../../types/external-presentations';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
@@ -15,25 +17,26 @@ const emptyDetails: SalesDetails = { alternatePhone: '', contractPlan: '', group
 type Minute = { sales_details?: Partial<SalesDetails> | null; sales_method: string | null; sales_minute_revision: number };
 type Detail = Sale & Partial<Minute> & { client_name: string; model: string | null; subscription_number: string | null; cash_seller_name?: string | null; has_contract_front?: boolean; confirmed_at?: string | null; document_version?: number; prior_subscription?: string | null; debit?: string | null; draft_status: 'available' | 'linked' | 'unavailable' | 'conflict' };
 
-function useSaleRead<T>(url: string, token: string) {
-  const [result, setResult] = useState<{ data?: T; error?: string }>({});
+function useSaleRead<T>(url: string | null, token: string): { data?: T; error?: string } {
+  const [result, setResult] = useState<{ url: string; token: string; data?: T; error?: string }>();
   useEffect(() => {
+    if (!url) return;
+    const route = url;
     const controller = new AbortController();
-    setResult({});
     async function read() {
       try {
-        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+        const response = await fetch(route, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, cache: 'no-store' });
         const payload = await response.json();
         if (!response.ok) throw new Error(response.status === 404 ? 'Venta no disponible.' : payload.message || 'No se pudo consultar la selección.');
-        if (!controller.signal.aborted) setResult({ data: payload.data ?? payload });
+        if (!controller.signal.aborted) setResult({ url: route, token, data: 'data' in payload ? payload.data : payload });
       } catch (error) {
-        if (!controller.signal.aborted) setResult({ error: error instanceof Error ? error.message : 'Error de consulta.' });
+        if (!controller.signal.aborted) setResult({ url: route, token, error: error instanceof Error ? error.message : 'Error de consulta.' });
       }
     }
     void read();
     return () => controller.abort();
   }, [url, token]);
-  return result;
+  return result?.url === url && result.token === token ? result : {};
 }
 
 const endpoint = '/api/presentation-sales';
@@ -137,6 +140,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
   const [extracting, setExtracting] = useState(false);
   const [locked, setLocked] = useState(false);
   const [confirmed, setConfirmed] = useState(Boolean(sale.confirmed_at));
+  const { activePeriod } = useOperationalCalendar();
   const [frontSaved, setFrontSaved] = useState(Boolean(sale.has_contract_front));
   const [uploads, setUploads] = useState<Record<string, { phase: 'queued' | 'uploading' | 'processing' | 'error'; message?: string; percent?: number; retry?: boolean }>>({});
   const [storedUploads, setStoredUploads] = useState<string[]>([]);
@@ -856,7 +860,8 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
       <div className="flex flex-col gap-2">
         <button type="submit" disabled={saving || locked || confirmed || !method || !changed}
           className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50">Guardar borrador</button>
-        <button type="button" disabled={pending > 0 || saving || locked || confirmed || !ready} onClick={() => void confirm()}
+        {!activePeriod && !confirmed && <p role="status" className="text-slate-300">No hay un período comercial vigente para confirmar.</p>}
+        <button type="button" disabled={!activePeriod || pending > 0 || saving || locked || confirmed || !ready} onClick={() => void confirm()}
           className="flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-4 py-2 text-white disabled:opacity-50"><Check size={16} /> Confirmar en NAVE.Plan</button>
       </div>
       <p role="status" className="lg:col-span-3">{feedback || (saved.sales_minute_revision > 0 ? 'Revisión guardada.' : '')}</p>
@@ -955,25 +960,33 @@ export function SaleOptions({ rows, search, select }: { rows: Sale[]; search: st
 
 function Selector({ token, initialId, onBack }: { token: string; initialId?: string; onBack?: () => void }) {
   const [refresh, setRefresh] = useState(0);
-  const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts&v=' + refresh, token);
-  const confirmed = useSaleRead<Array<Sale & { confirmed_at: string; sales_minute_revision: number }>>(endpoint + '?view=confirmed&v=' + refresh, token);
-  const external = useSaleRead<ExternalPresentationRow[] | null>(endpoint + '?view=external&v=' + refresh, token);
+  const { selected, today, version, loading, error: calendarError } = useOperationalCalendar();
+  const period = selected?.id;
+  const editablePeriod = selected && periodState(selected, today) === 'open';
+  const datedUrl = (view: string) => period ? endpoint + '?' + new URLSearchParams({ view, period,
+    v: `${selected.start}/${selected.end}/${version}/${refresh}` }) : null;
+  const { data, error } = useSaleRead<Sale[]>(period ? endpoint + '?view=drafts&v=' + refresh : null, token);
+  const confirmed = useSaleRead<Array<{ id: string; client_name: string; brand: string; confirmed_at: string; sales_minute_revision: number; supervisor_can_open: boolean }>>(datedUrl('confirmed'), token);
+  const external = useSaleRead<ExternalPresentationRow[] | null>(datedUrl('external'), token);
   const [search, setSearch] = useState('');
-  const [id, setId] = useState(initialId ?? '');
-  const [replace, setReplace] = useState<{ id: string; sales_minute_revision: number }>();
+  const [target, setTarget] = useState<{ id: string; period?: string }>({ id: initialId ?? '' });
+  const id = !target.period || target.period === period ? target.id : '';
+  const setId = (id: string) => setTarget({ id });
+  const [replace, setReplace] = useState<{ id: string; sales_minute_revision: number; period: string }>();
+  const replacingCurrentPeriod = editablePeriod && replace?.period === period ? replace : undefined;
   const [replacementError, setReplacementError] = useState('');
   const [replacing, setReplacing] = useState(false);
   async function startReplacement() {
-    if (!replace || replacing) return;
+    if (!replacingCurrentPeriod || replacing) return;
     setReplacing(true);
     setReplacementError('');
     try {
       const response = await fetch(endpoint + '/replacement', { method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationId: replace.id, revision: replace.sales_minute_revision }),
+        body: JSON.stringify({ operationId: replacingCurrentPeriod.id, revision: replacingCurrentPeriod.sales_minute_revision }),
       });
       if (!response.ok) throw new Error((await response.json()).message || 'No se pudo iniciar el reemplazo.');
-      setId(replace.id);
+      setId(replacingCurrentPeriod.id);
       setReplace(undefined);
       setRefresh(value => value + 1);
     } catch (error) {
@@ -987,28 +1000,36 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
       <ArrowLeft size={16} /> Volver a operaciones
     </button>}
     </header>
-    <details open={!initialId} className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
-    <summary className="cursor-pointer font-semibold">Borradores de Presentaciones</summary>
+    {!period && <p role="status">{loading ? 'Consultando períodos comerciales…' : calendarError || 'No hay un período comercial vigente. Elegí uno en Calendario operativo.'}</p>}
+    {period && <details open={!initialId} className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+    <summary className="cursor-pointer font-semibold">Borradores pendientes · todos los períodos</summary>
     <label className="block">Buscar por cliente, marca o fecha
       <input type="search" value={search} onChange={event => { setSearch(event.target.value); setId(''); }}
         className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2" />
     </label>
     {data ? <SaleOptions rows={data} search={search} select={setId} /> : <p role="status">{error || 'Cargando ventas…'}</p>}
-    </details>
-    <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+    </details>}
+    {period && <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
       <summary className="cursor-pointer font-semibold">Confirmadas en NAVE.Plan</summary>
       {confirmed.error && <p role="status">{confirmed.error}</p>}
-      {confirmed.data?.length === 0 && <p>Todavía no hay presentaciones confirmadas en tu equipo.</p>}
+      {!confirmed.data && !confirmed.error && <p role="status">Consultando confirmadas…</p>}
+      {confirmed.data?.length === 0 && <p>No hay presentaciones confirmadas para este período en tu equipo.</p>}
       {confirmed.data && <ul className="max-h-72 overflow-y-auto divide-y divide-slate-700">
-        {confirmed.data.map(sale => <li key={sale.id} className="flex items-center gap-3 py-2">
-          <button type="button" className="w-full text-left hover:text-blue-200" onClick={() => setId(sale.id)}>{clientLabel(sale)} · {sale.brand} · {new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</button>
-          <button type="button" className="rounded border border-slate-600 px-3 py-1" onClick={() => { setReplacementError(''); setReplace(sale); }}>Reemplazar</button>
-        </li>)}
+        {confirmed.data.map(sale => {
+          const label = `${sale.client_name} · ${sale.brand} · ${new Date(sale.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}`;
+          return <li key={sale.id} className="flex items-center gap-3 py-2">
+            {sale.supervisor_can_open ? <button type="button" className="w-full text-left hover:text-blue-200"
+              onClick={() => setTarget({ id: sale.id, period })}>{label}</button> : <span>{label}</span>}
+            {editablePeriod && sale.supervisor_can_open && <button type="button" className="rounded border border-slate-600 px-3 py-1"
+              onClick={() => { setReplacementError(''); setReplace({ ...sale, period }); }}>Reemplazar</button>}
+          </li>;
+        })}
       </ul>}
-    </details>
+    </details>}
     {external.data && <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
       <summary className="cursor-pointer font-semibold">Presentadas externas</summary>
-      {!external.data.length && <p>No hay presentaciones externas acreditadas en tu equipo.</p>}
+      {!external.data.length && <p>No hay presentaciones externas para este período en tu equipo.</p>}
+      {external.data.some(row => !row.external_presented_at) && <p className="text-slate-300">Las externas sin fecha se muestran para seguimiento y quedan fuera de los resultados del período.</p>}
       <ul className="divide-y divide-slate-700">
         {external.data.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
           <div>
@@ -1018,7 +1039,7 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
         </li>)}
       </ul>
     </details>}
-    {replace && <section className="space-y-2 rounded border border-slate-600 p-3" aria-label="Confirmar reemplazo documental">
+    {replacingCurrentPeriod && <section className="space-y-2 rounded border border-slate-600 p-3" aria-label="Confirmar reemplazo documental">
       <p>Se abrirá una versión editable de la misma operación. Los archivos emitidos de la versión anterior quedarán en el historial.</p>
       <div className="flex gap-2">
         <button type="button" disabled={replacing} onClick={() => setReplace(undefined)}>Cancelar</button>
@@ -1059,7 +1080,8 @@ function ManagementPresentationList({ token }: { token: string }) {
   const [returnError, setReturnError] = useState('');
   const [returnNotice, setReturnNotice] = useState('');
   const returnInFlight = useRef(false);
-  const params = new URLSearchParams({ view: 'management-confirmed', q: query, page: String(page), refresh: String(refresh) });
+  const { selected, today } = useOperationalCalendar();
+  const params = new URLSearchParams({ view: 'management-confirmed', period: selected?.id ?? '', q: query, page: String(page), refresh: String(refresh) });
   const { data, error } = useSaleRead<{ rows: ManagementRow[]; more: boolean; canReturn?: boolean }>(endpoint + '?' + params, token);
 
   async function returnToDraft(row: ManagementRow) {
@@ -1133,7 +1155,7 @@ function ManagementPresentationList({ token }: { token: string }) {
           <td className="p-3">{new Date(row.confirmed_at).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</td>
           <td className="p-3">
             <DossierDownloads id={row.id} token={token} />
-            {data?.canReturn && !row.replacement_pending && <button type="button" disabled={returnBusy || Boolean(returning)}
+            {data?.canReturn && selected && periodState(selected, today) === 'open' && !row.replacement_pending && <button type="button" disabled={returnBusy || Boolean(returning)}
               className="mt-2 rounded border border-amber-700 px-2 py-1 text-amber-200 disabled:opacity-50"
               onClick={() => { setReturning(row); setReturnError(''); setReturnNotice(''); }}>
               Quitar de Presentadas / Volver a Cantadas
@@ -1152,5 +1174,10 @@ function ManagementPresentationList({ token }: { token: string }) {
 
 export function PresentationManagementList() {
   const { session } = useAuth();
-  return session ? <ManagementPresentationList key={session.user.id} token={session.access_token} /> : null;
+  const { selected, loading, error, version } = useOperationalCalendar();
+  if (!session) return null;
+  if (!selected) return <p role="status" className="text-sm text-slate-300">
+    {loading ? 'Consultando períodos comerciales…' : error || 'No hay un período comercial vigente. Elegí uno en Calendario operativo.'}
+  </p>;
+  return <ManagementPresentationList key={`${session.user.id}/${selected.id}/${selected.start}/${selected.end}/${version}`} token={session.access_token} />;
 }

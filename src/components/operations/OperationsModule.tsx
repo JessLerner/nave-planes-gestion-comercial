@@ -6,6 +6,8 @@ import { SellerSourceReview } from './SellerSourceReview';
 import { PresentationManagementList, PresentationSaleSelector } from './PresentationSaleSelector';
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
+import { formatOperationalDate, periodState } from '../../utils/operationalCalendar';
 import {
   FileCheck2,
   PlusCircle,
@@ -55,6 +57,9 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     addOperation,
   } = useApp();
 
+  const calendar = useOperationalCalendar();
+  const [scoringMode, setScoringMode] = useState<'commercial' | 'nominal'>('commercial');
+  const nominalScoring = view === 'scoring' && scoringMode === 'nominal';
   const [showSellerReview, setShowSellerReview] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBrand, setFilterBrand] = useState<string>('all');
@@ -100,7 +105,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     choices?: {target:string;name:string}[];
   }>();
   React.useEffect(() => {
-    if (view !== 'scoring') return;
+    if (!nominalScoring) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
@@ -120,7 +125,7 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     };
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [view, readScoring, scoringQuery]);
+  }, [nominalScoring, readScoring, scoringQuery]);
   const currentScoring = scoringResult?.reader === readScoring ? scoringResult : undefined;
   const canLink = currentUser.role === 'admin';
   const { rows: scoringSourceRows, canFilterPending } = scoringTeamSelection(
@@ -300,11 +305,32 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
         </div>
       )}
 
-      {/* 2. Search & Filter Bar */}
-      <div className={view === 'scoring'
+      {view === 'scoring' && <section aria-label="Consultas de Scoring"
+        className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-3 text-sm text-slate-200">
+        <h2 className="font-semibold text-white">Scoring</h2>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" aria-pressed={!nominalScoring}
+            className="rounded-lg border border-slate-700 px-3 py-2 aria-pressed:bg-slate-700"
+            onClick={() => setScoringMode('commercial')}>Aprobaciones efectivas</button>
+          <button type="button" aria-pressed={nominalScoring}
+            className="rounded-lg border border-slate-700 px-3 py-2 aria-pressed:bg-slate-700"
+            onClick={() => setScoringMode('nominal')}>Consulta nominal</button>
+        </div>
+        {!nominalScoring && <div role="status" className="space-y-1">
+          {calendar.loading ? <p>Consultando calendario comercial…</p>
+            : calendar.error ? <p>{calendar.error}</p>
+              : calendar.selected ? <>
+                <p>{formatOperationalDate(calendar.selected.start)} al {formatOperationalDate(calendar.selected.end)}
+                  {periodState(calendar.selected, calendar.today) === 'closed' && ' · Cerrado'}</p>
+                <p>El total de aprobaciones efectivas está pendiente. La fuente de Scoring registra el estado informado de cada ficha sin una fecha acreditada de aprobación.</p>
+              </> : <p>Sin período comercial vigente. Podés elegir un período cerrado desde el calendario.</p>}
+        </div>}
+      </section>}
+
+      {(view !== 'scoring' || nominalScoring) && <div className={view === 'scoring'
         ? 'flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-2 text-xs'
         : 'bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs'}>
-        {view === 'scoring' && <h2 className="px-1 text-sm font-semibold text-white">Scoring</h2>}
+
         <div className={view === 'scoring' ? 'relative min-w-40 flex-1' : 'relative flex-1 max-w-sm'}>
           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
           <input
@@ -350,10 +376,10 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
             <option value="pending">Pendientes de Calidad</option>
             <option value="rejected">Rechazados (Bloqueados)</option>
           </select>}
-          {view === 'scoring' && <select aria-label="Período" value={scoringPeriod}
+          {view === 'scoring' && <select aria-label="Mes nominal de Scoring" value={scoringPeriod}
             onChange={event => setPeriodSelection({ reader: readScoring, period: event.target.value })}
             className="rounded-lg border border-slate-800 bg-slate-950 px-2 py-2 text-slate-300">
-            <option value="">Todos los períodos</option>
+            <option value="">Todos los meses nominales</option>
             {[...new Set(scoringSourceRows.flatMap(row => row.period ? [row.period] : []))].sort().reverse()
               .map(period => <option key={period}>{period}</option>)}
           </select>}
@@ -395,9 +421,9 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
           {currentScoring?.failed && <span role="alert" className="w-full px-1 text-amber-300">Scoring no disponible. Volvé a intentar.</span>}
           {canLink && linkMessage && <span role="status" className="text-slate-200">{linkMessage}</span>}
         </>}
-      </div>
+      </div>}
 
-      {view === 'scoring' && <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+      {nominalScoring && <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="overflow-auto max-h-[calc(100dvh-15rem)] md:max-h-[calc(100dvh-12rem)] min-h-40">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-slate-950/95 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[10px]">

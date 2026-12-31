@@ -49,7 +49,10 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       ($1,$3,'Fiat','2026-10-31','pending_scoring'),
       ($1,null,'Fiat','2026-11-12','pending_scoring')`, [teamA, sellerA, sellerB]);
 
-    await db.query('alter table sales_operations add external_id text, add cantada_source jsonb; create temporary table monthly_config(start_date date,end_date date)');
+    await db.query(`alter table sales_operations add external_id text, add cantada_source jsonb, add id uuid default gen_random_uuid();
+      create temporary table monthly_config(start_date date,end_date date);
+      create temporary table parte_diario_submissions(sale_id uuid, operation_id uuid, confirmed_at timestamptz, team_id uuid, seller_id uuid, payload jsonb);
+    `);
     const query = commercialPerformanceQuery.replaceAll('public.', 'pg_temp.');
     const read = async (role: string, actor: string | null, teams: string[], staff: string[], open: boolean, currentRoster = false) =>
       (await db.query(query, [teams, role, actor, staff, '2026-11-01', '2026-11-30', open, currentRoster])).rows[0];
@@ -122,6 +125,17 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     assert.ok(!otherTeam.sales.some((sale: {team_id:string})=>sale.team_id===teamB));
     await db.query("insert into monthly_config values ('2026-11-01','2026-11-30')");
     assert.equal(total((await read('admin',null,[teamA,teamB],staff,false)).sales),total(closed.sales));
+    const destination = (open: boolean) => read('supervisor',supervisorB,[teamB],[supervisorB,transferred],open);
+    const destinationBefore = new Map(await Promise.all([true,false].map(async open => [open,total((await destination(open)).cantadas)] as const)));
+    const nativeSale=id(20), nativeOperation=id(21);
+    await db.query("insert into sales_operations(id,team_id,seller_id,brand,operation_date,status,external_id) values ($1,$2,$3,'Fiat','2026-11-18','pending_scoring','app_control_operaciones:id_ventas:' || $4::text)",
+      [nativeOperation,teamA,sellerA,nativeSale]);
+    await db.query('insert into parte_diario_submissions values($1,$2,now(),$3,$4,null)',[nativeSale,nativeOperation,teamA,sellerA]);
+    for (const open of [true,false]) {
+      const origin = await read('supervisor',supervisorA,[teamA],[supervisorA,exception],open);
+      assert.deepEqual(origin.cantadas,[{team_id:teamA,seller_id:null,brand:'Fiat',count:1}]);
+      assert.equal(total((await destination(open)).cantadas),destinationBefore.get(open));
+    }
   } finally {
     await db.query('rollback').finally(() => db.end());
   }

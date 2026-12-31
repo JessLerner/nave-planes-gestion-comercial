@@ -9,6 +9,10 @@ const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL |
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const size = 40;
 const sourcePrefix = 'app_control_operaciones:id_ventas:';
+const lockCalendar = "select pg_advisory_xact_lock(hashtext('naveplan.commercial.calendar'))";
+const closedPeriod = (date: string) => `exists (select 1 from public.monthly_config closed
+  where ${date} between closed.start_date and closed.end_date
+    and (closed.commercial_closed_at is not null or closed.end_date < (clock_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date))`;
 const scope = `from public.sales_operations o
   join public.profiles actor on actor.id=$1
   left join public.sellers current_seller on current_seller.id=o.seller_id and current_seller.active
@@ -20,10 +24,10 @@ const scope = `from public.sales_operations o
     and (
       select count(*) = 0 or (
         count(*) = 1 and bool_and(
-          (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
+          p.commercial_closed_at is null and (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
         ) and (
           select count(*) = 1 from public.monthly_config active
-          where (now() at time zone 'America/Argentina/Buenos_Aires')::date between active.start_date and active.end_date
+          where active.commercial_closed_at is null and (now() at time zone 'America/Argentina/Buenos_Aires')::date between active.start_date and active.end_date
         )
       )
       from public.monthly_config p
@@ -50,16 +54,18 @@ async function eraseOperation(actor: string, body: Required<Pick<ActionBody,'id'
   const database = await pool.connect();
   try {
     await database.query('begin');
+    await database.query(lockCalendar);
     const prior = await database.query(
       'select source_id,source_revision,operation_id,completed_at from public.cantada_erasures where intent=$1 and actor_id=$2 for update',
       [body.intent,actor]);
     const existing = prior.rows[0];
     if (existing?.completed_at) { await database.query('commit'); return; }
     const selected = await database.query(
-      `select o.external_id,o.cantada_source->>'revision' as revision ${scope}
+      `select o.external_id,o.cantada_source->>'revision' as revision, ${closedPeriod('o.operation_date')} as closed ${scope}
        and actor.role='admin' and o.id=$2 for update of o for share of actor`, [actor,body.id]);
     const sale = selected.rows[0];
     if (!sale) throw new Rejected(404,'Operación fuera de tu alcance.');
+    if (!existing && sale.closed) throw new Rejected(409,'La cantada pertenece a un período cerrado.');
     const sourceId = String(sale.external_id).slice(sourcePrefix.length);
     if (!uuid.test(sourceId)) throw new Rejected(409,'No se acreditó la identidad de origen.');
     const revision = existing?.source_revision ?? body.revision;
@@ -218,6 +224,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return res.status(200).json({ success: true, ...status, canEdit: false,
           rows: pending.rows.slice(0,size), more: pending.rows.length > size, brands: brands.rows.map(row => row.brand) });
       }
+      const period = req.query?.period;
+      if (typeof period !== 'string' || !uuid.test(period)) {
+        return res.status(400).json({ success: false, message: 'Seleccioná un período comercial.' });
+      }
+      const { rows: [dates] } = await pool.query<{ start: string; end: string }>(
+        'select start_date::text as start,end_date::text as end from public.monthly_config where id=$1', [period]);
+      if (!dates) return res.status(404).json({ success: false, message: 'El período comercial ya no está disponible.' });
       // Snapshot search is server-side. DNI never leaves the API in list responses.
       const filter = `and ($2='' or o.client_name ilike '%'||$2||'%' or o.subscription_number ilike '%'||$2||'%' or
             o.client_dni ilike '%'||$2||'%' or o.cantada_source->>'dni' ilike '%'||$2||'%')
@@ -228,9 +241,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           `select o.id,o.cantada_source->>'revision' revision,coalesce(o.cantada_source->'fields',${fallback}) as fields,
             coalesce(o.cantada_state,o.status::text) as state
            ${scope.replace('\n  where starts_with(o.external_id', "\n  left join public.parte_diario_submissions journal on journal.operation_id=o.id\n  where starts_with(o.external_id")}
-           ${filter} and ($7::uuid is null or team.id=$7) order by o.operation_date desc,o.id desc limit $4 offset $5`,
-          [identity.id, search, brand, size + 1, page * size, state, teamId]),
-        pool.query<{ brand: string }>(`select distinct upper(btrim(o.brand)) brand ${scope} and ($2::uuid is null or team.id=$2) order by 1`, [identity.id, teamId]),
+           ${filter} and ($7::uuid is null or team.id=$7) and o.operation_date between $8::date and $9::date
+           order by o.operation_date desc,o.id desc limit $4 offset $5`,
+          [identity.id, search, brand, size + 1, page * size, state, teamId, dates.start, dates.end]),
+        pool.query<{ brand: string }>(
+          `select distinct upper(btrim(o.brand)) brand ${scope} and ($2::uuid is null or team.id=$2)
+           and o.operation_date between $3::date and $4::date order by 1`, [identity.id, teamId, dates.start, dates.end]),
       ]);
       return res.status(200).json({ success: true, rows: rows.rows.slice(0, size), more: rows.rows.length > size,
         brands: brands.rows.map(row => row.brand), canEdit, editEnabled, deleteEnabled,...status });
@@ -254,17 +270,26 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (action === 'annul') {
       if (role !== 'supervisor') return res.status(403).json({ success:false });
       if (!annulEnabled) throw new Rejected(503,'La anulación aún está pendiente de habilitación.');
-      const changed = await pool.query(
+      const database = await pool.connect();
+      try {
+        await database.query('begin');
+        await database.query(lockCalendar);
+        const changed = await database.query(
         `with target as (select o.id ${scope}
-           and actor.role='supervisor' and o.id=$2 and o.cantada_state is null
+           and actor.role='supervisor' and o.id=$2 and o.cantada_state is null and not ${closedPeriod('o.operation_date')}
            and not exists(select 1 from public.cantada_erasures e where e.operation_id=o.id)
            for update of o for share of actor),
            changed as (update public.sales_operations o set cantada_state='annulled'
                         from target where o.id=target.id returning o.id)
          insert into public.cantada_activity(event_id,actor_id,action)
          select $3,$1,'annul' from changed returning event_id`,[identity.id,body.id,body.intent]);
-      if (!changed.rowCount) throw new Rejected(409,'La operación ya cambió de estado o está fuera de tu equipo.');
-      return res.status(200).json({success:true});
+        if (!changed.rowCount) throw new Rejected(409,'La operación cambió de estado, pertenece a un período cerrado o está fuera de tu equipo.');
+        await database.query('commit');
+        return res.status(200).json({success:true});
+      } finally {
+        await database.query('rollback').catch(() => undefined);
+        database.release();
+      }
     }
     if (!canEdit) return res.status(403).json({ success: false });
     if (action !== 'edit' && action !== 'delete') throw new Rejected(400, 'Acción inválida.');
@@ -279,8 +304,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     let externalId: string;
     try {
       await database.query('begin');
+      await database.query(lockCalendar);
       const operation = await database.query(
-        `select o.external_id,o.cantada_source,o.status,o.team_id,o.operation_date::text as operation_date
+        `select o.external_id,o.cantada_source,o.status,o.team_id,o.operation_date::text as operation_date,
+          ${closedPeriod('o.operation_date')} as closed
          ${scope} and actor.role='admin' and o.id=$2
          and not exists(select 1 from public.cantada_erasures e where e.operation_id=o.id)
          for update of o for share of actor`, [identity.id, body.id]);
@@ -303,6 +330,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           return res.status(200).json({ success: true });
         }
       } else {
+        if (row.closed) throw new Rejected(409,'La cantada pertenece a un período cerrado.');
+        if (fields.date) {
+          const { rows: [destination] } = await database.query(`select ${closedPeriod('$1::date')} as closed,
+            exists (select 1 from public.parte_diario_submissions submission
+              join public.monthly_config p on p.id=submission.commercial_period_id
+              where submission.operation_id=$2 and not ($1::date between p.start_date and p.end_date)) as outside_registered_period`,
+            [fields.date, body.id]);
+          if (destination?.closed) throw new Rejected(409,'La fecha elegida pertenece a un período cerrado.');
+          if (destination?.outside_registered_period) {
+            throw new Rejected(409,'La fecha debe quedar dentro del período original de la cantada.');
+          }
+        }
         if (action === 'edit' && (!body.revision || body.revision !== row.cantada_source?.revision)) {
           throw new Rejected(409, 'La venta cambió en ID Ventas. Actualizá la vista.');
         }

@@ -16,6 +16,7 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
   const { session, user } = useAuth();
   const [createRequested, setCreateRequested] = useState(false);
   const [created, setCreated] = useState(false);
+  const [closedOn, setClosedOn] = useState('');
   const canEdit = user?.role === 'admin' || user?.role === 'direccion';
   const firstPeriod = canEdit && !calendar.loading && !calendar.error && calendar.periods.length === 0;
   const creating = canEdit && (createRequested || firstPeriod);
@@ -23,6 +24,7 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
   const close = () => {
     setCreateRequested(false);
     setCreated(false);
+    setClosedOn('');
     onClose();
   };
   useEffect(() => {
@@ -46,6 +48,7 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
           const value = event.target.value;
           setCreateRequested(value === 'new');
           setCreated(false);
+          setClosedOn('');
           if (!value) calendar.returnToCurrent();
           const chosen = calendar.periods.find(item => item.id === value);
           if (chosen) calendar.selectOfficial(chosen);
@@ -59,6 +62,7 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
       </label>}
       {!calendar.loading && !calendar.error && !calendar.periods.length && <p>No hay períodos oficiales configurados.</p>}
       {created && <p role="status" className="text-emerald-300">Período creado.</p>}
+      {closedOn && <p role="status" className="text-emerald-300">Período cerrado el {formatOperationalDate(closedOn)}. Podés consultarlo en el selector.</p>}
       {creating && canEdit && <PeriodDates key="new" today={calendar.today} token={session?.access_token ?? ''}
         templates={calendar.periods} editable onSaved={saved => {
           calendar.acceptSave(saved);
@@ -68,7 +72,10 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
       {period && <PeriodDates key={period.id}
         period={period} today={calendar.today} token={session?.access_token ?? ''}
         editable={canEdit && periodState(period, calendar.today) !== 'closed'}
-        onSaved={calendar.acceptSave} onConflict={calendar.refresh} />}
+        onSaved={saved => {
+          calendar.acceptSave(saved);
+          if (saved.closed) setClosedOn(saved.end);
+        }} onConflict={calendar.refresh} />}
     </div>}
   </dialog>;
 }
@@ -81,24 +88,40 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
   const [start, setStart] = useState(period?.start ?? '');
   const [end, setEnd] = useState(period?.end ?? '');
   const [templateId, setTemplateId] = useState('');
-  const [advanceDeadline, setAdvanceDeadline] = useState('');
+  const [advanceDeadline, setAdvanceDeadline] = useState(period?.advanceDeadline ?? '');
+  const [exclusionsText, setExclusionsText] = useState(period?.exclusions?.join(', ') ?? '');
+  const [confirmClose, setConfirmClose] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ success: boolean; message: string }>();
   const valid = isOperationalDate(start) && isOperationalDate(end) && start <= end;
-  const days = valid ? calculateWorkingDays(start, end, today) : null;
-  const changed = base ? start !== base.start || end !== base.end : Boolean((!templates?.length || templateId) && isOperationalDate(advanceDeadline));
+  const exclusions = [...new Set(exclusionsText.split(/[\s,]+/).filter(Boolean))].sort();
+  const validExclusions = exclusions.every(date => isOperationalDate(date) && date >= start && date <= end);
+  const exclusionsChanged = exclusions.join(', ') !== (base?.exclusions?.join(', ') ?? '');
+  const days = valid && (validExclusions || !editable) ? calculateWorkingDays(start, end, today, exclusions) : null;
+  const deadlineChanged = base && advanceDeadline !== (base.advanceDeadline ?? '');
+  const validDeadline = (!deadlineChanged && base) || isOperationalDate(advanceDeadline);
+  const changed = base
+    ? start !== base.start || end !== base.end || deadlineChanged || exclusionsChanged
+    : !templates?.length || Boolean(templateId);
+  const canClose = editable && period && periodState(period, today) === 'open';
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editable || !valid || saving || !changed) return;
+    if (!editable || !valid || !validDeadline || !validExclusions || saving || !changed || confirmClose) return;
+    await submit(base
+      ? { id: base.id, start, end, previousStart: base.start, previousEnd: base.end,
+          exclusions, previousExclusions: base.exclusions ?? [],
+          ...(deadlineChanged ? { advanceDeadline, previousAdvanceDeadline: base.advanceDeadline } : {}) }
+      : { templateId: templateId || null, start, end, advanceDeadline, exclusions });
+  }
+
+  async function submit(body: Record<string, unknown>) {
     setSaving(true);
     setNotice(undefined);
     try {
       const response = await fetch('/api/commercial-calendar', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(base
-          ? { id: base.id, start, end, previousStart: base.start, previousEnd: base.end }
-          : { templateId: templateId || null, start, end, advanceDeadline }),
+        body: JSON.stringify(body),
       });
       const payload = await response.json();
       if (!response.ok || !payload.period) {
@@ -109,8 +132,11 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
       setBase(payload.period);
       setStart(payload.period.start);
       setEnd(payload.period.end);
+      setAdvanceDeadline(payload.period.advanceDeadline ?? '');
+      setExclusionsText(payload.period.exclusions?.join(', ') ?? '');
+      setConfirmClose(false);
       onSaved(payload.period);
-      setNotice({ success: true, message: 'Fechas guardadas.' });
+      setNotice({ success: true, message: 'Configuración guardada.' });
     } catch {
       setNotice({ success: false, message: 'El servidor no confirmó el guardado.' });
     } finally {
@@ -132,11 +158,16 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
           </option>)}
         </select>
       </label> : <p className="text-sm text-slate-300">El primer período se crea con el monto de adelantos en cero.</p>}
-      <label className="grid gap-1 text-sm">Vencimiento de adelantos ya aprobado
-        <input className={field} type="date" required value={advanceDeadline}
-          onChange={event => setAdvanceDeadline(event.target.value)} />
-      </label>
     </div>}
+    <label className="grid gap-1 text-sm">Vencimiento de adelantos
+      <input className={field} type="date" required disabled={!editable || saving} value={advanceDeadline}
+        onChange={event => setAdvanceDeadline(event.target.value)} />
+    </label>
+    {(editable || exclusions.length > 0) && <label className="grid gap-1 text-sm">Días excluidos del cálculo comercial
+      <input className={field} value={exclusionsText} disabled={!editable || saving} placeholder="AAAA-MM-DD, AAAA-MM-DD"
+        onChange={event => setExclusionsText(event.target.value)} />
+    </label>}
+    {!validExclusions && editable && <p role="alert" className="text-sm text-red-300">Ingresá fechas válidas dentro del período.</p>}
     {!valid && (start || end) && <p role="alert" className="text-sm text-red-300">El inicio debe ser igual o anterior al cierre.</p>}
     {days && <dl className="grid grid-cols-3 gap-2 rounded-lg bg-slate-950 p-3 text-sm">
       {([['Laborables', days.totalWorkingDays], ['Transcurridos', days.elapsedWorkingDays],
@@ -146,11 +177,27 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
     </dl>}
     {notice && <p role={notice.success ? 'status' : 'alert'} className={notice.success ? 'text-emerald-300' : 'text-red-300'}>{notice.message}</p>}
     {editable && <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={!valid || !changed || saving}
-        className="rounded bg-blue-700 px-4 py-2 text-sm font-medium disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar fechas'}</button>
-      {base && period && (base.start !== period.start || base.end !== period.end) && <button type="button" className={field} onClick={() => {
-        setBase(period); setStart(period.start); setEnd(period.end); setNotice(undefined);
+      <button type="submit" disabled={!valid || !validDeadline || !validExclusions || !changed || saving || confirmClose}
+        className="rounded bg-blue-700 px-4 py-2 text-sm font-medium disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar configuración'}</button>
+      {base && period && (base.start !== period.start || base.end !== period.end || base.advanceDeadline !== period.advanceDeadline ||
+          base.exclusions?.join(', ') !== period.exclusions?.join(', ')) &&
+        <button type="button" className={field} onClick={() => {
+        setBase(period); setStart(period.start); setEnd(period.end);
+        setAdvanceDeadline(period.advanceDeadline ?? ''); setExclusionsText(period.exclusions?.join(', ') ?? '');
+        setNotice(undefined);
       }}>Cargar fechas vigentes</button>}
+      {canClose && !confirmClose && <button type="button" className={field} disabled={saving}
+        onClick={() => setConfirmClose(true)}>Cerrar período</button>}
+    </div>}
+    {canClose && confirmClose && base && <div className="space-y-2 rounded-lg border border-amber-700 p-3 text-sm">
+      <p>El cierre efectivo será el {formatOperationalDate(today)}. El período quedará disponible para consulta histórica.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={saving} className="rounded bg-amber-700 px-4 py-2 disabled:opacity-50"
+          onClick={() => void submit({ action: 'close', id: base.id, previousStart: base.start, previousEnd: base.end, closeDate: today })}>
+          Confirmar cierre
+        </button>
+        <button type="button" disabled={saving} className={field} onClick={() => setConfirmClose(false)}>Cancelar</button>
+      </div>
     </div>}
   </form>;
 }

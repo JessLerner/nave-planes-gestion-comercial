@@ -2,13 +2,14 @@ import { SellerTotalEditor } from './SellerTotalEditor';
 import type { CommercialGoalsReport } from '../../utils/commercialGoals';
 import { LevelMetrics } from './LevelMetrics';
 import { AdministrativeOverview } from './AdministrativeOverview';
-import { selectCommercialPeriod } from '../../utils/commercialPeriod';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
+import { effectiveTeamTotalGoal, type TotalGoalRevision } from './TotalGoalControls';
 import { calculateTeamTarget, calculateWorkingDays } from '../../utils/businessLogic';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
+import { periodState } from '../../utils/operationalCalendar';
 import { configuredCommercialTarget, commercialIndicators, salesTeamTarget } from '../../utils/commercialIndicators';
 
 type Team = { id: string; name: string; supervisor: string | null; manager: string | null; manager_id: string | null; target_override: number | null };
@@ -22,12 +23,14 @@ export type Report = {
   sellers: Seller[];
   current_roster: Pick<Seller, 'id' | 'team_id' | 'name'>[];
   sales: Sale[];
+  cantadas?: Sale[];
+  totalGoals?: TotalGoalRevision[];
   confirmations?: Sale[] | null;
   externalPresentations?: { externalUndated: { team_id: string; count: number }[]; pending: Record<string, number> } | null;
   today: string;
   month: string;
   periods: { id: string; start: string; end: string }[];
-  period: { start: string; end: string; target: number | null; open: boolean };
+  period: { id?: string; start: string; end: string; target: number | null; open: boolean; exclusions?: string[] };
 };
 type Result = { requestKey: string; token: string } & ({ report: Report } | { error: string });
 
@@ -40,40 +43,36 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
   const { session, user } = useAuth();
   const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
   const canSeeGoals = user?.role === 'admin' || user?.role === 'direccion';
-  const goalsPage = canSeeGoals && showGoals;
   const compactRole = user?.role === 'supervisor' || user?.role === 'gerente';
   const token = session?.access_token;
-  const { today, version, selected: goalPeriod } = useOperationalCalendar();
-  const [monthChoice, setMonthChoice] = useState('');
-  const [periodId, setPeriodId] = useState('');
-  const currentMonth = today.slice(0, 7);
-  const month = monthChoice || currentMonth;
-  const setMonth = (value: string) => {
-    setMonthChoice(value === currentMonth ? '' : value);
-    setPeriodId('');
-  };
+  const calendar = useOperationalCalendar();
+  const { today, version, selected, periods, periodId } = calendar;
   const [managerId, setManagerId] = useState('');
   const [sellerId, setSellerId] = useState('');
   const [teamId, setTeamId] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
-  const reportMonth = goalsPage && goalPeriod ? goalPeriod.start.slice(0, 7) : month;
-  const reportPeriod = goalsPage ? goalPeriod?.id ?? 'calendar' : periodId;
-  const requestKey = `${reportMonth}/${reportPeriod}/${today}/${refresh}/${version}`;
+  const reportPeriod = selected?.id;
+  const reportMonth = selected && calendar.activePeriod?.id !== selected.id ? selected.end.slice(0, 7) : today.slice(0, 7);
+  const reportStart = selected?.start;
+  const reportEnd = selected?.end;
+  const reportOpen = selected && periodState(selected, today) === 'open';
+  const requestKey = [reportPeriod, reportStart, reportEnd, reportOpen, today, refresh, version].join('/');
 
   useEffect(() => {
     const reload = () => setRefresh(value => value + 1);
     window.addEventListener('naveplan:roster-updated', reload);
+    window.addEventListener('naveplan:sales-updated', reload);
     return () => {
       window.removeEventListener('naveplan:roster-updated', reload);
+      window.removeEventListener('naveplan:sales-updated', reload);
     };
   }, []);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !reportPeriod) return;
     const controller = new AbortController();
-    const params = new URLSearchParams({ month: reportMonth });
-    if (reportPeriod) params.set('period', reportPeriod);
+    const params = new URLSearchParams({ month: reportMonth, period: reportPeriod });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let running = false;
     const automatic = compactRole && active;
@@ -90,9 +89,11 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
         });
         const payload = await response.json();
         if (controller.signal.aborted) return;
-        setResult(response.ok
+        const matchesPeriod = payload.period?.id === reportPeriod && payload.period.start === reportStart
+          && payload.period.end === reportEnd && payload.period.open === reportOpen;
+        setResult(response.ok && matchesPeriod
           ? { requestKey, token: token!, report: payload as Report }
-          : { requestKey, token: token!, error: payload.message || 'No se pudo cargar el tablero.' });
+          : { requestKey, token: token!, error: payload.message || 'No se pudo cargar el período seleccionado.' });
       } catch {
         if (!controller.signal.aborted) setResult({ requestKey, token: token!, error: 'No se pudo cargar el tablero.' });
       } finally {
@@ -108,24 +109,24 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
       clearTimeout(timer);
       if (automatic) document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [active, compactRole, reportMonth, reportPeriod, requestKey, token]);
+  }, [active, compactRole, reportMonth, reportPeriod, reportStart, reportEnd, reportOpen, requestKey, token]);
 
   const current = token && result?.token === token && result.requestKey === requestKey ? result : undefined;
-  const report = current && 'report' in current ? current.report : undefined;
-  const periods = result && result.token === token && 'report' in result && result.report.month === month
-    ? result.report.periods : [];
-  const scopedReport = result && result.token === token && 'report' in result && result.report.month === month
-    ? result.report : undefined;
+  const sourceReport = current && 'report' in current ? current.report : undefined;
+  const report = sourceReport && { ...sourceReport, period: { ...sourceReport.period, exclusions: selected?.exclusions },
+    teams: sourceReport.teams.map(team => ({
+    ...team, target_override: effectiveTeamTotalGoal(sourceReport.totalGoals ?? [], team.id) ?? team.target_override,
+  })) };
   const managers = new Map<string, string>();
-  for (const team of scopedReport?.teams ?? []) {
+  for (const team of report?.teams ?? []) {
     if (team.manager_id && team.manager) managers.set(team.manager_id, team.manager);
   }
   const selectedManager = managers.has(managerId) ? managerId : '';
-  const teams = (scopedReport?.teams ?? []).filter(team => !selectedManager || team.manager_id === selectedManager);
+  const teams = (report?.teams ?? []).filter(team => !selectedManager || team.manager_id === selectedManager);
   const selectedTeam = teams.some(team => team.id === teamId) ? teamId : '';
   const teamIds = new Set(teams.map(team => team.id));
   const sellers = new Map<string, string>();
-  for (const seller of scopedReport?.sellers ?? []) {
+  for (const seller of report?.sellers ?? []) {
     if (teamIds.has(seller.team_id) && (!selectedTeam || seller.team_id === selectedTeam)) {
       sellers.set(seller.id, seller.name);
     }
@@ -133,7 +134,6 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
   const selectedSeller = sellers.has(sellerId) ? sellerId : '';
   const overview = (user?.role === 'admin' || user?.role === 'direccion')
     && !selectedManager && !selectedTeam && !selectedSeller;
-  const official = report && selectCommercialPeriod(report.month, report.today, report.periods, periodId || undefined);
 
   return (
     <div className="space-y-5">
@@ -141,39 +141,29 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
         <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
         <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
       </nav>}
-      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} onOpenCalendar={onOpenCalendar} /> : <>
+      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} onOpenCalendar={onOpenCalendar} onTotalsSaved={() => setRefresh(value => value + 1)} /> : <>
       <div className={`${section} flex flex-wrap items-end justify-between ${compactRole ? "gap-2 p-3" : "gap-4 p-4 sm:p-5"}`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
-          <p className="text-sm text-slate-400">Ventas registradas en Operaciones, excluidas las caídas</p>
+          <p className="text-sm text-slate-400">{compactRole ? 'Cantadas registradas por fecha de la venta' : 'Ventas registradas en Operaciones, excluidas las caídas'}</p>
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-end gap-3">
           <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
-            Mes
-            <input type="month" className={field} value={month} min="2000-01" max="2099-12"
-              onChange={event => {
-                setMonth(event.target.value);
-              }} />
+            Período comercial
+            <select className={field} value={periodId} disabled={calendar.loading} onChange={event => {
+              const period = periods.find(item => item.id === event.target.value);
+              if (period) calendar.selectOfficial(period);
+              else calendar.returnToCurrent();
+            }}>
+              <option value="">Período vigente</option>
+              {periods.map(period => (
+                <option key={period.id} value={period.id}>
+                  {formatDate(period.start)} al {formatDate(period.end)}
+                  {periodState(period, today) === 'closed' ? ' · Cerrado' : periodState(period, today) === 'future' ? ' · Futuro' : ''}
+                </option>
+              ))}
+            </select>
           </label>
-          {(month !== currentMonth || periodId) && (
-            <button type="button" className={field} onClick={() => setMonth('')}>Mes actual</button>
-          )}
-          {periods.length > 0 && (
-            <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
-              Período
-              <select className={field} value={periodId} onChange={event => {
-                setPeriodId(event.target.value);
-              }}>
-                <option value="">Automático</option>
-                <option value="calendar">Mes calendario</option>
-                {periods.map(period => (
-                  <option key={period.id} value={period.id}>
-                    {formatDate(period.start)} al {formatDate(period.end)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {managers.size > 1 && (
             <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
               Gerencia
@@ -205,19 +195,24 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
               </select>
             </label>
           )}
-          <button type="button" className={field} onClick={() => setRefresh(value => value + 1)}>Actualizar</button>
+          <button type="button" className={field} onClick={() => { calendar.refresh(); setRefresh(value => value + 1); }}>Actualizar</button>
         </div>
       </div>
-      {!current && <p role="status" className="text-slate-300">Cargando resultados…</p>}
+      {calendar.error && <p role="alert" className="text-red-300">{calendar.error}</p>}
+      {!calendar.loading && !calendar.error && !selected && <p role="status" className="text-slate-300">
+        No hay un período comercial vigente. Elegí un período para consultar su historial.
+      </p>}
+      {(calendar.loading || (selected && !current)) && <p role="status" className="text-slate-300">Cargando resultados…</p>}
       {current && 'error' in current && <p role="alert" className="text-red-300">{current.error}</p>}
       {report && overview && <>
-        <AdministrativeOverview report={report} officialId={official?.id} />
+        <AdministrativeOverview report={report} officialId={report.period.id} companyTarget={report.totalGoals?.find(row => row.team_id === null && row.kind === 'direction')?.value} />
         <FoxCommercialCutPanel allCrm month={report.month} currentMonth={report.today.slice(0, 7)}
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
       </>}
-      {report && user?.role !== 'supervisor' && user?.role !== 'gerente' && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller} />}
-      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller && report.month === month} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox}
+      {report && user?.role !== 'supervisor' && user?.role !== 'gerente' && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller}
+        goalOverride={overview ? report.totalGoals?.find(row => row.team_id === null && row.kind === 'direction')?.value : undefined} />}
+      {report && !overview && <Results foxScopeAvailable={managerId === selectedManager && teamId === selectedTeam && sellerId === selectedSeller} report={report} managerId={selectedManager} teamId={selectedTeam} sellerId={selectedSeller} onOpenFox={onOpenFox}
         expandTeams={user?.role === 'gerente'}
         goalControls={user?.role === 'supervisor' || user?.role === 'gerente'} />}
       </>}
@@ -232,8 +227,8 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const [goalNotice, setGoalNotice] = useState('');
   const token = useAuth().session?.access_token;
   const [goals, setGoals] = useState<{ key: string; token: string; data: CommercialGoalsReport }>();
-  const officialPeriod = report.periods.find(item => item.start === period.start && item.end === period.end);
-  const goalKey = officialPeriod ? officialPeriod.id + '/' + goalRefresh : '';
+  const officialPeriod = report.periods.find(item => item.id === period.id);
+  const goalKey = officialPeriod ? [officialPeriod.id, period.start, period.end, period.open, goalRefresh].join('/') : '';
   useEffect(() => {
     if (!goalControls || !officialPeriod || !token) return;
     const controller = new AbortController();
@@ -249,7 +244,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
     }).catch(() => {});
     return () => controller.abort();
   }, [goalControls, goalKey, officialPeriod?.id, token]);
-  const goalData = goals?.data.periodId === officialPeriod?.id && goals?.token === token ? goals?.data : undefined;
+  const goalData = goals?.key === goalKey && goals.data.periodId === officialPeriod?.id && goals.token === token ? goals?.data : undefined;
   const revisions = new Map<string, CommercialGoalsReport['history'][number]>();
   for (const row of goalData?.history ?? []) {
     const key = row.team_id + '/' + row.recipient_id;
@@ -258,11 +253,20 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const teams = report.teams.filter(team => (!managerId || team.manager_id === managerId) && (!teamId || team.id === teamId));
   const teamIds = new Set(teams.map(team => team.id));
   const sellers = report.sellers.filter(seller => teamIds.has(seller.team_id) && (!sellerId || seller.id === sellerId));
+  if (!period.open) {
+    const visibleKeys = new Set(sellers.map(seller => seller.team_id + '/' + seller.id));
+    for (const [key, revision] of revisions) {
+      if (revision.team_id && teamIds.has(revision.team_id) && !visibleKeys.has(key) && (!sellerId || sellerId === revision.recipient_id)) {
+        sellers.push({ id: revision.recipient_id, team_id: revision.team_id, name: revision.recipient_name, individual_target: null });
+      }
+    }
+  }
   const foxTeams = (sellerId ? sellers.map(seller => seller.team_id) : teams.map(team => team.id))
     .filter(id => id !== 'exception');
   const currentRoster = report.current_roster.filter(seller => teamIds.has(seller.team_id));
-  const sales = report.sales.filter(sale => teamIds.has(sale.team_id) && (!sellerId || sale.seller_id === sellerId));
-  const days = calculateWorkingDays(period.start, period.end, today);
+  const reportSales = goalControls ? report.cantadas ?? [] : report.sales;
+  const sales = reportSales.filter(sale => teamIds.has(sale.team_id) && (!sellerId || sale.seller_id === sellerId));
+  const days = calculateWorkingDays(period.start, period.end, today, period.exclusions);
   const elapsed = today < period.start ? 0 : days.elapsedWorkingDays;
   const count = (entries: Sale[]) => entries.reduce((total, sale) => total + sale.count, 0);
   const configuredTarget = (value: number | null | undefined) => configuredCommercialTarget(period.open, value);
@@ -270,17 +274,19 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
     (a.manager ?? '').localeCompare(b.manager ?? '', 'es') || a.name.localeCompare(b.name, 'es'));
   const teamRows = orderedTeams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
-    const target = sellerId ? null : goalControls
-      ? (goalData && period.open && team.id !== 'exception' ? salesTeamTarget(report.sellers.filter(seller => seller.team_id === team.id)
-        .map(seller => revisions.get(team.id + '/' + seller.id)?.value)) : null)
-      : configuredTarget(team.target_override);
+    const totalGoal = effectiveTeamTotalGoal(report.totalGoals ?? [], team.id);
+    const activeSellerTarget = goalControls && goalData && period.open && team.id !== 'exception'
+      ? salesTeamTarget(report.sellers.filter(seller => seller.team_id === team.id)
+        .map(seller => revisions.get(team.id + '/' + seller.id)?.value)) : null;
+    const target = sellerId ? null : totalGoal ?? (goalControls ? activeSellerTarget : configuredTarget(team.target_override));
     const suggested = !goalControls && !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
       ? calculateTeamTarget(period.target, size) : null;
     return { ...team, size, target, suggested, sales: count(sales.filter(sale => sale.team_id === team.id)) };
   });
   const target = sellerId
     ? (goalControls ? revisions.get(sellers[0]?.team_id + '/' + sellerId)?.value ?? null : configuredTarget(sellers[0]?.individual_target))
-    : teamRows.some(row => row.target !== null) ? teamRows.reduce((sum, row) => sum + (row.target ?? 0), 0) : null;
+    : teamRows.length > 0 && teamRows.every(row => row.target !== null)
+      ? teamRows.reduce((sum, row) => sum + (row.target ?? 0), 0) : null;
   const totalSales = count(sales);
   const pace = period.open && elapsed > 0
     ? commercialIndicators(totalSales, target, elapsed, days.totalWorkingDays)
@@ -308,12 +314,12 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
     <>
       <p className="text-sm text-slate-300">
         {formatDate(period.start)} al {formatDate(period.end)}
-        {!report.periods.some(item => item.start === period.start && item.end === period.end) ? ' · Consulta por mes calendario' : ` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
+        {` · ${elapsed} de ${days.totalWorkingDays} días hábiles`}
       </p>
       {!goalControls && teams.length > 0 && <AdministrativeOverview
         report={{ ...report, overview: undefined, teams, sellers, sales }}
         scoped={{ target }}
-        officialId={report.periods.find(item => item.start === period.start && item.end === period.end)?.id} />}
+        officialId={report.period.id} />}
       <section aria-label="Disponibilidad de fuentes" className="grid gap-2 text-sm text-slate-300 sm:grid-cols-3">
         <p className={`${section} p-3`}>Parte Diario · Cobertura de Cantadas sin confirmar</p>
         <p className={`${section} p-3`}>Presentadas · {report.confirmations ? "Confirmaciones vigentes por fecha de confirmación" : "No disponible"}</p>
@@ -343,7 +349,7 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
               <table className="w-full text-sm">
                 <thead className="bg-slate-800 text-slate-300">
                   <tr><th scope="col" className="px-4 py-3 text-left">{period.open ? 'Equipo y responsables' : 'Equipo registrado'}</th>
-                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
+                    {[period.open ? 'Vendedores activos' : 'Vendedores visibles con ventas', goalControls ? 'Cantadas' : 'Ventas de Operaciones', 'Objetivo', 'Proyección'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {teamRows.map(team => (

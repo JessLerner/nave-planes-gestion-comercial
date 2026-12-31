@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { FileCheck2, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useApp } from '../../context/AppContext';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
+import { periodState } from '../../utils/operationalCalendar';
 import { cantadaFields, isCantadaReadOnly, type CantadaField, type CantadaRow } from '../../types/cantadas';
 
 const heads = ['Fecha / Contrato', 'Cliente', 'Vehículo & Plan', 'Vendedor & Equipo', 'Cuota 1 / Cobrado', 'Condiciones', 'Estado', 'Acciones'];
@@ -130,6 +132,9 @@ function ActionsDialog({ draft, token, onClose, onSaved }: {
 export function CantadasModule({ active, onPresent }: { active: boolean; onPresent: (id: string) => void }) {
   const { session, user } = useAuth();
   const { selectedTeamId } = useApp();
+  const { selected, loading: calendarLoading, error: calendarError, version, today } = useOperationalCalendar();
+  const period = selected?.id;
+  const editablePeriod = selected && periodState(selected, today) !== 'closed';
   const token = session?.access_token;
   const [query, setQuery] = useState('');
   const [brand, setBrand] = useState('');
@@ -137,27 +142,34 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
   const [pendingView, setPendingView] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState('');
-  const [page, setPage] = useState(0);
+  const periodKey = JSON.stringify([period, selected?.start, selected?.end, version]);
+  const [pagination, setPagination] = useState({ periodKey, page: 0 });
+  const page = pagination.periodKey === periodKey ? pagination.page : 0;
+  const setPage = (value: number | ((previous: number) => number)) =>
+    setPagination({ periodKey, page: typeof value === 'number' ? value : value(page) });
   const [reload, refresh] = useState(0);
-  const [scopedResult, setResult] = useState<{ teamId: string; data: Result }>();
-  const result = scopedResult?.teamId === selectedTeamId ? scopedResult.data : undefined;
-  const [error, setError] = useState('');
+  const requestKey = JSON.stringify([periodKey, selectedTeamId, query, brand, state, pendingView, page, reload]);
+  const [scopedResult, setResult] = useState<{ key: string; token: string; data?: Result; error?: string }>();
+  const current = period && scopedResult?.key === requestKey && scopedResult.token === token ? scopedResult : undefined;
+  const result = current?.data;
+  const error = current?.error;
   const [loading, setLoading] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   useEffect(() => {
     setPage(0);
     setDialog(undefined);
     setPendingView(false);
-    setState(value => value === 'unresolved' ? '' : value);
-  }, [selectedTeamId]);
+    setState('');
+    setBrand('');
+  }, [selectedTeamId, period]);
   useEffect(() => {
-    if (!token || !active) return;
+    if (!token || !period || !active) return;
     let relevant = true;
     const controller = new AbortController();
     const load = async () => {
       if (!relevant || document.visibilityState !== 'visible') return;
       try {
-        const params = new URLSearchParams({ q: query, brand, state, page: String(page) });
+        const params = new URLSearchParams({ period, q: query, brand, state, page: String(page) });
         if (selectedTeamId !== 'all') params.set('teamId', selectedTeamId);
         else if (pendingView) params.set('view','pending');
         const response = await fetch('/api/cantadas?' + params, {
@@ -166,10 +178,9 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
         const data = await response.json();
         if (!relevant) return;
         if (!response.ok || !data.success) throw Error(data.message || 'No se pudo consultar OP Cantadas.');
-        setResult({ teamId: selectedTeamId, data });
-        setError('');
+        setResult({ key: requestKey, token, data });
       } catch (problem) {
-        if (relevant) setError(problem instanceof Error ? problem.message : 'No se pudo consultar OP Cantadas.');
+        if (relevant) setResult({ key: requestKey, token, error: problem instanceof Error ? problem.message : 'No se pudo consultar OP Cantadas.' });
       } finally { if (relevant) setLoading(false); }
     };
     setLoading(true);
@@ -185,7 +196,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
       window.removeEventListener('naveplan:sales-updated', load);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [brand, query, state, pendingView, page, reload, active, token, selectedTeamId]);
+  }, [brand, query, state, pendingView, page, active, token, selectedTeamId, period, requestKey]);
 
   const open = (row: CantadaRow, action: Dialog['action']) => setDialog({ row, action, intent: crypto.randomUUID() });
   const sync = async () => {
@@ -200,6 +211,9 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
       setSyncMessage(problem instanceof Error ? problem.message : 'No se pudo actualizar ID Ventas.');
     } finally { setSyncing(false); }
   };
+  if (!period) return <p role="status" className="text-sm text-slate-300">
+    {calendarLoading ? 'Consultando períodos comerciales…' : calendarError || 'No hay un período comercial vigente. Elegí uno en Calendario operativo.'}
+  </p>;
   return (
     <section aria-label="OP Cantadas" className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3">
@@ -229,7 +243,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
         <span>Última sincronización {result?.lastSync ? new Intl.DateTimeFormat('es-AR', {
           dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Argentina/Buenos_Aires',
         }).format(new Date(result.lastSync)) : '—'}</span>
-        {result?.coverage && <span>Origen {result.coverage.total} · Conciliadas {result.coverage.reconciled} · Pendientes {result.coverage.pending} · Excluidas {result.coverage.excluded}</span>}
+        {result?.coverage && <span>Último corte global · Origen {result.coverage.total} · Conciliadas {result.coverage.reconciled} · Pendientes {result.coverage.pending} · Excluidas {result.coverage.excluded}</span>}
         {result?.canViewPending && <button type="button" aria-pressed={pendingView}
           className="rounded border border-slate-700 px-2 py-1"
           onClick={() => { setPendingView(value => !value); setPage(0); setState(''); setBrand(''); }}>
@@ -237,6 +251,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
         </button>}
         {syncMessage && <span role="status">{syncMessage}</span>}
       </div>
+      {pendingView && <p className="text-xs text-slate-300">Incidencias globales de conciliación de ID Ventas.</p>}
       {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
       <div role="table" aria-label="Ventas cantadas" aria-busy={loading}
         className="rounded-xl border border-slate-800 bg-slate-900 text-left text-xs">
@@ -269,7 +284,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
                 {row.issue && <span className="block text-amber-300">Revisar en Conciliación de ventas</span>}
               </FieldGroup>
               <FieldGroup index={7}>
-                {user?.role === 'admin' && result.canEdit && <div className="flex items-center gap-1">
+                {editablePeriod && user?.role === 'admin' && result.canEdit && <div className="flex items-center gap-1">
                   <button type="button" title={result.editEnabled && row.revision ? 'Editar operación' : 'Edición pendiente de habilitación o sincronización'}
                     aria-label="Editar operación" disabled={!result.editEnabled || !row.revision} onClick={() => open(row, 'edit')}
                     className="rounded p-1.5 text-blue-300 hover:bg-slate-800 disabled:opacity-40"><Pencil className="h-4 w-4" /></button>
@@ -279,7 +294,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
                 </div>}
                 {user?.role === 'supervisor' && <div className="flex flex-wrap gap-1">
                   <button type="button" onClick={() => onPresent(row.id)} className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white">PRESENTAR</button>
-                  <button type="button" disabled={!result.annulEnabled || row.state === 'annulled'} onClick={() => open(row, 'annul')}
+                  <button type="button" disabled={!editablePeriod || !result.annulEnabled || row.state === 'annulled'} onClick={() => open(row, 'annul')}
                     className="rounded border border-amber-700 px-2 py-1 text-[10px] text-amber-200 disabled:opacity-50">ANULAR</button>
                   <button type="button" onClick={() => open(row, 'deposit_cancel')}
                     className="rounded border border-slate-600 px-2 py-1 text-[10px] text-slate-200">CANCELAR SEÑA</button>
@@ -288,8 +303,8 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
             </div>
           );
         })}
-        {loading && !result && <p role="status" className="p-6 text-slate-400">Consultando ventas…</p>}
-        {!loading && !error && !result?.rows.length && <p role="status" className="p-6 text-slate-400">No hay ventas para esta búsqueda.</p>}
+        {!current && <p role="status" className="p-6 text-slate-400">Consultando ventas…</p>}
+        {result?.rows.length === 0 && <p role="status" className="p-6 text-slate-400">No hay ventas para esta búsqueda.</p>}
       </div>
       {(page > 0 || result?.more) && <nav aria-label="Páginas de ventas" className="flex items-center justify-end gap-3 text-xs text-slate-300">
         <button disabled={!page || loading} onClick={() => setPage(value => value - 1)} className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40">Anterior</button>

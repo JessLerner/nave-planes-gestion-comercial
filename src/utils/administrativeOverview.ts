@@ -21,10 +21,10 @@ export function officialTarget(history: Goal[]) {
 }
 
 export function overviewMetrics(
-  period: { start: string; end: string }, today: string, target: number | null,
+  period: { start: string; end: string; exclusions?: string[] }, today: string, target: number | null,
   sales: { seller_id: string | null; count: number }[],
 ) {
-  const days = calculateWorkingDays(period.start, period.end, today);
+  const days = calculateWorkingDays(period.start, period.end, today, period.exclusions);
   const total = sales.reduce((sum, row) => sum + row.count, 0) || null;
   const average = total && days.elapsedWorkingDays ? total / days.elapsedWorkingDays : null;
   const projected = average && today <= period.end ? Math.round(average * days.totalWorkingDays) : null;

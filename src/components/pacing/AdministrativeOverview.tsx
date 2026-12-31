@@ -16,15 +16,16 @@ function Metric({ label, value, hint }: { label: string; value: string; hint: st
 }
 
 
-export function AdministrativeOverview({ report, officialId, scoped }: { report: Report; officialId?: string; scoped?: { target: number | null } }) {
+export function AdministrativeOverview({ report, officialId, scoped, companyTarget }: { report: Report; officialId?: string; scoped?: { target: number | null }; companyTarget?: number }) {
 
   const declared = report.teams.filter(team => team.id !== 'exception' && team.target_override != null);
-  const target = scoped ? scoped.target : declared.length ? declared.reduce((sum, team) => sum + (team.target_override ?? 0), 0) : null;
+  const target = scoped ? scoped.target : companyTarget ?? (declared.length ? declared.reduce((sum, team) => sum + (team.target_override ?? 0), 0) : null);
   const { period, today, overview } = report;
   const roster = overview?.roster;
   const m = overviewMetrics(period, today, target, report.sales);
   const hint = declared.length + ' equipos con objetivo declarado';
-  const difference = m.projected != null && target ? m.projected - target : null;
+  const projected = period.open ? m.projected : null;
+  const difference = projected != null && target != null ? projected - target : null;
   const daily = overview?.daily ?? [];
   const max = Math.max(1, ...daily.map(row => row.units));
   const span = Math.max(1, (Date.parse(period.end) - Date.parse(period.start)) / 86400000 + 1);
@@ -55,8 +56,8 @@ export function AdministrativeOverview({ report, officialId, scoped }: { report:
     </div>
     <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       <Metric label="Promedio diario" value={fmt(m.average)} hint="Planes por día hábil transcurrido" />
-      <Metric label="Proyección al cierre" value={fmt(m.projected)} hint={difference == null ? 'Al ritmo actual · sin comparación' : difference === 0 ? 'En línea con la meta' : fmt(Math.abs(difference)) + (difference > 0 ? ' por encima de la meta' : ' por debajo de la meta')} />
-      <Metric label="Ritmo necesario" value={fmt(m.required)} hint={'Planes por día hábil · quedan ' + m.days.remainingWorkingDays} />
+      <Metric label="Proyección al cierre" value={fmt(projected)} hint={difference == null ? 'Al ritmo actual · sin comparación' : difference === 0 ? 'En línea con la meta' : fmt(Math.abs(difference)) + (difference > 0 ? ' por encima de la meta' : ' por debajo de la meta')} />
+      <Metric label="Ritmo necesario" value={fmt(period.open ? m.required : null)} hint={'Planes por día hábil · quedan ' + m.days.remainingWorkingDays} />
       {!scoped && <Metric label="Vendedores activos" value={fmt(roster?.active ?? null)} hint={roster
         ? roster.covered + ' con equipo válido · ' + roster.uncovered + ' sin equipo válido · ' + roster.incomplete + ' incompletos'
         : 'Sin padrón de Legajos disponible'} />}

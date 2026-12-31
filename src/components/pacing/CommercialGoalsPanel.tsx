@@ -1,9 +1,10 @@
-import { TotalGoalControls, type TotalGoalSnapshot } from './TotalGoalControls';
+import { TotalGoalControls } from './TotalGoalControls';
 import { GoalOverview } from './GoalOverview';
 import type { Report } from './PacingDashboard';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
+import { periodState } from '../../utils/operationalCalendar';
 import {
   COMMERCIAL_GOAL_BRANDS, COMMERCIAL_GOAL_LABELS, COMMERCIAL_STAGES, commercialStageProgress,
   type CommercialGoalKind, type CommercialGoalRevision, type CommercialGoalsReport, type CommercialGoalTarget, type CommercialStage, type CommercialStageReport,
@@ -17,10 +18,9 @@ const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
 
-export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Report; onOpenCalendar: () => void }) {
+export function CommercialGoalsPanel({ report, onOpenCalendar, onTotalsSaved }: { report?: Report; onOpenCalendar: () => void; onTotalsSaved: () => void }) {
   const { session, user } = useAuth();
   const token = session?.access_token;
-  const [totalSnapshot,setTotalSnapshot] = useState<TotalGoalSnapshot|null>(null);
   const calendar = useOperationalCalendar();
   const periodId = calendar.selected?.id ?? '';
   const [teamId, setTeamId] = useState('');
@@ -34,9 +34,9 @@ export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Repo
   const requestKey = `${periodId}/${refresh}/${calendar.version}/${calendar.today}`;
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !periodId) return;
     const controller = new AbortController();
-    const query = periodId ? `?period=${encodeURIComponent(periodId)}` : '';
+    const query = `?period=${encodeURIComponent(periodId)}`;
     fetch(`/api/commercial-goals${query}`, {
       headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, cache: 'no-store',
     }).then(async response => {
@@ -77,11 +77,12 @@ export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Repo
 
   return (
     <section className="space-y-4" aria-labelledby="commercial-goals">
-      {!calendar.loading && !calendar.selected && <div className={panel + ' space-y-2 p-4'}>
-        <p>Elegí un período oficial abierto para cargar objetivos.</p>
+      {calendar.error && <p role="alert" className="text-red-300">{calendar.error}</p>}
+      {!calendar.loading && !calendar.error && !calendar.selected && <div className={panel + ' space-y-2 p-4'}>
+        <p role="status">No hay un período comercial vigente. Elegí un período para consultar sus objetivos.</p>
         {['admin','direccion'].includes(user?.role ?? '') && <button type="button" className={button} onClick={onOpenCalendar}>Configurar fechas del período</button>}
       </div>}
-      <TotalGoalControls report={report} snapshot={totalSnapshot} setSnapshot={setTotalSnapshot} />
+      {report && <TotalGoalControls key={periodId} report={report} onSaved={onTotalsSaved} />}
       {data && period?.open && token && targets.some(target => target.editable) &&
         <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>
           <summary className="cursor-pointer font-semibold">Configurar objetivos</summary>
@@ -95,18 +96,22 @@ export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Repo
             })}
           </div>
         </details>}
-      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions} totalGoals={totalSnapshot && totalSnapshot.token === token && totalSnapshot.key === periodId && calendar.selected?.start === report.period.start && calendar.selected?.end === report.period.end ? totalSnapshot.rows : undefined} goals={period && period.start === report.period.start && period.end === report.period.end ? data : undefined} />}
+      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions}
+        totalGoals={report.totalGoals} goals={period?.id === report.period.id ? data : undefined} />}
       <div className={`${panel} space-y-4 p-4 sm:p-5`}>
         <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <label className="grid gap-1 text-sm text-slate-300">Período
-            <select className={input} value={periodId} onChange={event => {
+            <select className={input} value={calendar.periodId} onChange={event => {
               const chosen = options.find(item => item.id === event.target.value);
               if (chosen) calendar.selectOfficial(chosen);
-              else calendar.setMonth('');
+              else calendar.returnToCurrent();
             }}>
-              <option value="">Período abierto</option>
-              {options.map(item => <option key={item.id} value={item.id}>{formatDate(item.start)} al {formatDate(item.end)}</option>)}
+              <option value="">Período vigente</option>
+              {options.map(item => <option key={item.id} value={item.id}>
+                {formatDate(item.start)} al {formatDate(item.end)}
+                {periodState(item, calendar.today) === 'closed' ? ' · Cerrado' : periodState(item, calendar.today) === 'future' ? ' · Futuro' : ''}
+              </option>)}
             </select>
           </label>
           <label className="grid gap-1 text-sm text-slate-300">Marca
@@ -146,7 +151,7 @@ export function CommercialGoalsPanel({ report, onOpenCalendar }: { report?: Repo
           </label>}
         </div>
       </div>
-      {!current && <p role="status">Cargando objetivos…</p>}
+      {(calendar.loading || (periodId && !current)) && <p role="status">Cargando objetivos…</p>}
       {current?.error && <p role="alert" className="text-red-300">{current.error}</p>}
       {data && !period && <p role="status" className="text-slate-300">
         {options.length ? 'Elegí un período configurado para consultar sus objetivos.' : 'Todavía no hay períodos comerciales configurados.'}

@@ -65,7 +65,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
 }) => {
   // Form State
   const [idVenta] = useState(() => crypto.randomUUID());
-  const [fecha] = useState<string>(initialValues?.fecha || getTodayDateString());
+  const fecha = initialValues?.fecha || getTodayDateString();
   const [cliente, setCliente] = useState<string>(initialValues?.cliente || '');
   const [numSuscripcion, setNumSuscripcion] = useState<string>(initialValues?.numSuscripcion || '');
   const [marca, setMarca] = useState<MarcaAuto | ''>(initialValues?.marca || '');

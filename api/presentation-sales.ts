@@ -6,8 +6,17 @@ import { externalPresentationRows, type ExternalPresentationSource, type ScopedE
 import { readScoringPresentationEvidence, type PresentationCandidate } from './lib/commercial-scoring-presentations';
 import type { ScoringSnapshotStore } from './lib/scoring-snapshot';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
+import { argentinaDate } from '../src/utils/commercialPeriod';
+import { isOperationalDate } from '../src/utils/operationalCalendar';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
+const commercialTimeZone = 'America/Argentina/Buenos_Aires';
+const lockCalendar = "select pg_advisory_xact_lock(hashtext('naveplan.commercial.calendar'))";
+const confirmedInPeriod = (period: string, confirmed: string) => `exists (
+  select 1 from public.monthly_config p where p.id=${period}::uuid
+    and ${confirmed} >= (p.start_date::timestamp at time zone '${commercialTimeZone}')
+    and ${confirmed} < ((p.end_date+1)::timestamp at time zone '${commercialTimeZone}')
+)`;
 
 // ID Ventas reconciles seller_id once. Ownership follows the seller's current team.
 export const eligibleSales = `
@@ -77,17 +86,14 @@ export const detailSale = `select sale.id, sale.external_id, sale.operation_date
 // NOW() is STABLE and keeps this read outside Hyperdrive's query cache.
 const freshDetailSale = 'select detail.*, now() as observed_at from (' + detailSale + ') detail';
 
-const listConfirmed = `select sale.id, sale.client_name, sale.brand, confirmation.confirmed_at, current_draft.sales_minute_revision, current_draft.document_version, now() as observed_at
-  ${eligibleSales.replace('  where sale.source_updated_at', '  join presentation_private.effective_confirmations confirmation on confirmation.operation_id=sale.id\n  join public.presentation_drafts current_draft on current_draft.operation_id=sale.id\n  where sale.source_updated_at')}
-  order by confirmation.confirmed_at desc, sale.id`;
-
 const managementConfirmedScope = `
   select sale.id, coalesce(nullif(shown.fields->>'replacementClient',''), sale.client_name) as client_name,
     coalesce(nullif(shown.fields->>'replacementSubscription',''), sale.subscription_number) as subscription_number,
     coalesce(nullif(shown.fields->>'replacementBrand',''), sale.brand) as brand,
     coalesce(nullif(shown.fields->>'replacementModel',''), sale.model) as model,
     seller_staff.full_name as seller_name, confirmer.full_name as supervisor_name, event.confirmed_at,
-    draft.sales_minute_revision, event.replacement_pending
+    draft.sales_minute_revision, event.replacement_pending,
+    seller.active and seller.team_id=actor.team_id and coalesce(seller_staff.active,false) as supervisor_can_open
   from (
     select operation_id, confirmed_by, confirmed_at, false as replacement_pending, null::integer as archived_version
     from presentation_private.effective_confirmations
@@ -111,14 +117,24 @@ const managementConfirmedScope = `
   left join public.teams team on team.id=coalesce(sale.team_id, case when seller_staff.active and (
     select count(*)=1 and coalesce(bool_and(sale.operation_date between p.start_date and p.end_date),false)
     from public.monthly_config p
-    where (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
+    where p.commercial_closed_at is null and (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date
   ) then seller.team_id end)
   where (actor.role::text in ('admin','direccion') or
-    (actor.role::text='gerente' and team.is_sales_team and actor.staff_member_id=team.manager_staff_id))
+    (actor.role::text='gerente' and team.is_sales_team and actor.staff_member_id=team.manager_staff_id)
+    or (actor.role='supervisor' and sale.team_id=team.id and team.is_sales_team
+      and actor.team_id=team.id and actor.staff_member_id=team.supervisor_staff_id))
     `;
+
+export const listConfirmed = `
+  ${managementConfirmedScope}
+  and actor.role='supervisor' and not event.replacement_pending
+  and ${confirmedInPeriod('$2', 'event.confirmed_at')}
+  order by event.confirmed_at desc, sale.id`;
 
 export const managementConfirmedSales = `
   ${managementConfirmedScope}
+    and actor.role::text in ('admin','direccion','gerente')
+    and ${confirmedInPeriod('$4', 'event.confirmed_at')}
     and ($2='' or strpos(lower(concat_ws(' ',sale.subscription_number,sale.client_name,sale.brand,sale.model,
       shown.fields->>'replacementSubscription',shown.fields->>'replacementClient',shown.fields->>'replacementBrand',shown.fields->>'replacementModel',
       seller_staff.full_name,confirmer.full_name)),lower($2)) > 0)
@@ -132,6 +148,27 @@ const listDrafts = `select now() as observed_at, sale.id, sale.client_name, sale
   order by sale.operation_date desc, sale.id`;
 
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function isOperationId(value: unknown): value is string {
+  return typeof value === 'string' && operationIdPattern.test(value);
+}
+
+const activeCommercialPeriod = (date: string) => `p.commercial_closed_at is null and ${date} between p.start_date and p.end_date`;
+
+const closedPresentation = `select exists (
+  select 1 from presentation_private.effective_confirmations confirmation
+  join public.monthly_config p on (confirmation.confirmed_at at time zone '${commercialTimeZone}')::date between p.start_date and p.end_date
+  where confirmation.operation_id=$1 and (p.commercial_closed_at is not null
+    or p.end_date < (clock_timestamp() at time zone '${commercialTimeZone}')::date)
+) as closed`;
+
+function externalPresentationDate(value: string | null) {
+  if (!value) return null;
+  if (isOperationalDate(value)) return value;
+  if (!/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return null;
+  const timestamp = new Date(value);
+  return Number.isNaN(timestamp.getTime()) ? null : argentinaDate(timestamp);
+}
 
 const draftCandidate = `
   with candidate as (
@@ -272,18 +309,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse, externa
   const actor = await verifySupabaseAccessToken(req);
   if (!actor) return res.status(401).json({ success: false });
   const role = await getOperationalRole(actor.id);
+  const period = req.query?.period;
   if (req.method === 'GET' && req.query?.view === 'management-confirmed') {
     if (role !== 'admin' && role !== 'direccion' && role !== 'gerente') return res.status(403).json({ success: false });
+    if (!isOperationId(period)) return res.status(400).json({ success: false, message: 'Seleccioná un período comercial.' });
     const search = req.query?.q ?? '';
     const rawPage = req.query?.page ?? '0';
     if (typeof search !== 'string' || search.length > 100 || typeof rawPage !== 'string' || !/^\d{1,4}$/.test(rawPage)) {
       return res.status(400).json({ success: false, message: 'Búsqueda inválida.' });
     }
-    const result = await pool.query(managementConfirmedSales, [actor.id, search.trim(), Number(rawPage) * 50]);
+    const result = await pool.query(managementConfirmedSales, [actor.id, search.trim(), Number(rawPage) * 50, period]);
     return res.status(200).json({ success: true, data: { rows: result.rows.slice(0, 50), more: result.rows.length > 50, canReturn: role === 'admin' } });
   }
   if (role !== 'supervisor') return res.status(403).json({ success: false });
   const externalListing = req.method === 'GET' && req.query?.view === 'external';
+  const confirmationListing = req.method === 'GET' && req.query?.view === 'confirmed' && req.query?.id === undefined;
+  if ((externalListing || confirmationListing) && !isOperationId(period)) {
+    return res.status(400).json({ success: false, message: 'Seleccioná un período comercial.' });
+  }
   if (req.method === 'POST' && req.query?.view === 'external-replacement') return res.status(403).json({ success: false });
   if (externalListing && !externalSource) return res.status(200).json({ success: true, data: null });
   const linking = req.method === 'POST';
@@ -303,12 +346,20 @@ export default async function handler(req: ApiRequest, res: ApiResponse, externa
   ))) return res.status(400).json({ success: false });
   try {
     if (externalListing && externalSource) {
+      const { rows: [dates] } = await pool.query<{ start: string; end: string }>(
+        'select start_date::text as start,end_date::text as end from public.monthly_config where id=$1', [period]);
+      if (!dates) return res.status(404).json({ success: false, message: 'El período comercial ya no está disponible.' });
       const evidence = await externalSource(actor.id);
       if (!evidence) return res.status(200).json({ success: true, data: null });
       const ids = [...new Set(evidence.map(link => link.operationId))].filter(operationId => operationIdPattern.test(operationId));
       const { rows } = await pool.query<ScopedExternalOperation>(
         freshDetailSale.replace('sale.id = $2', 'sale.id = any($2::uuid[])'), [actor.id, ids]);
-      return res.status(200).json({ success: true, data: externalPresentationRows(evidence, rows) });
+      const external = externalPresentationRows(evidence, rows);
+      return res.status(200).json({ success: true, data: external.flatMap(row => {
+        const date = externalPresentationDate(row.external_presented_at);
+        if (date && (date < dates.start || date > dates.end)) return [];
+        return [{ ...row, external_presented_at: date }];
+      }) });
     }
     if (saving) {
       let clearReceipts = false;
@@ -339,7 +390,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse, externa
       if (!draft.operation_id) return res.status(409).json({ success: false, message: 'El Legajo del vínculo existente requiere revisión.' });
       return res.status(200).json({ success: true, data: draft });
     }
-    const result = id ? await pool.query(freshDetailSale, [actor.id, id]) : await pool.query(req.query?.view === 'confirmed' ? listConfirmed : req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
+    const result = id ? await pool.query(freshDetailSale, [actor.id, id]) : confirmationListing
+      ? await pool.query(listConfirmed, [actor.id, period])
+      : await pool.query(req.query?.view === 'drafts' ? listDrafts : listSales, [actor.id]);
     if (id && !result.rows.length) return res.status(404).json({ success: false });
     if (!id) return res.status(200).json({ success: true, data: result.rows });
     const { observed_at: _observedAt, ...data } = result.rows[0];
@@ -598,11 +651,20 @@ export async function confirmPresentation(request: Request): Promise<Response> {
     if (missing.length) return reply(422, { message: 'Falta documentación obligatoria.', missing });
     const { rows: [original] } = await db.query(
       'select 1 from public.presentation_confirmations where operation_id=$1', [body.operationId]);
+    await db.query(lockCalendar);
+    const activeAt = `with event_time as (select clock_timestamp() as event_at), eligible as (
+      select event_at from event_time where 1 = (select count(*) from public.monthly_config p
+        where ${activeCommercialPeriod(`(event_at at time zone '${commercialTimeZone}')::date`)})
+    )`;
     const { rows: [event] } = await db.query(original
-      ? `insert into presentation_private.confirmation_transitions(operation_id,actor_id,draft_revision,state)
-         values($1,$2,$3,'confirmed') returning occurred_at as confirmed_at`
-      : 'insert into public.presentation_confirmations(operation_id,confirmed_by,draft_revision) values($1,$2,$3) returning confirmed_at',
+      ? `${activeAt}
+         insert into presentation_private.confirmation_transitions(operation_id,actor_id,draft_revision,state,occurred_at)
+         select $1,$2,$3,'confirmed',event_at from eligible returning occurred_at as confirmed_at`
+      : `${activeAt}
+         insert into public.presentation_confirmations(operation_id,confirmed_by,draft_revision,confirmed_at)
+         select $1,$2,$3,event_at from eligible returning confirmed_at`,
       [body.operationId, actor.id, body.revision]);
+    if (!event) return reply(409, { message: 'No hay un período comercial vigente para confirmar la presentación.' });
     await db.query('update public.presentation_drafts set sales_minute_revision=sales_minute_revision+1 where operation_id=$1', [body.operationId]);
     await db.query('commit');
     return reply(200, { confirmedAt: event.confirmed_at });
@@ -653,6 +715,9 @@ export async function returnPresentationToDraft(request: Request): Promise<Respo
       'select 1 from presentation_private.issued_dossiers where operation_id=$1 limit 1', [body.operationId],
     );
     if (emitted) return reply(409, { message: 'Ya hay un PDF emitido. Esta presentación requiere una rectificación documental.' });
+    await db.query(lockCalendar);
+    const { rows: [period] } = await db.query<{ closed: boolean }>(closedPresentation, [body.operationId]);
+    if (period?.closed) return reply(409, { message: 'La confirmación pertenece a un período comercial cerrado.' });
     await db.query(`
       insert into presentation_private.confirmation_transitions(operation_id,draft_revision,state,actor_id)
       values($1,$2,'returned',$3)
@@ -692,6 +757,9 @@ export async function startPresentationReplacement(request: Request): Promise<Re
     const { rows: [prior] } = await db.query(
       'select confirmed_by, confirmed_at, now() as observed_at from presentation_private.effective_confirmations where operation_id=$1', [id]);
     if (!prior) return reply(409, { message: 'La operación no tiene una presentación vigente para reemplazar.' });
+    await db.query(lockCalendar);
+    const { rows: [period] } = await db.query<{ closed: boolean }>(closedPresentation, [id]);
+    if (period?.closed) return reply(409, { message: 'La confirmación pertenece a un período comercial cerrado.' });
     const fields = draft.sales_details?.documentFields ?? {};
     const subscription = draft.document_version > 0 ? fields.replacementSubscription : draft.subscription_number;
     if (!subscription?.trim()) return reply(422, { message: 'Falta la SX de la presentación anterior.' });

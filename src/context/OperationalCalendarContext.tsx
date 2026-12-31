@@ -1,26 +1,26 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthProvider';
-import { argentinaDate, commercialMonthBounds, selectCommercialPeriod } from '../utils/commercialPeriod';
+import { argentinaDate, selectCommercialPeriod } from '../utils/commercialPeriod';
 import type { OperationalPeriod } from '../utils/operationalCalendar';
 
 type CalendarContext = {
-  today: string; month: string; periodId: string; periods: OperationalPeriod[]; selected: OperationalPeriod | undefined;
+  today: string; periodId: string; periods: OperationalPeriod[]; selected: OperationalPeriod | undefined;
   activePeriod: OperationalPeriod | undefined;
   error: string | undefined; loading: boolean; version: number;
   returnToCurrent: () => void;
-  setMonth: (month: string) => void; setPeriodId: (id: string) => void;
   selectOfficial: (period: OperationalPeriod) => void; refresh: () => void; acceptSave: (period: OperationalPeriod) => void;
 };
+type Snapshot = { token: string; periods: OperationalPeriod[]; error?: string; version: number };
 const Calendar = createContext<CalendarContext | null>(null);
 
 export function OperationalCalendarProvider({ children }: { children: ReactNode }) {
   const { session } = useAuth();
   const token = session?.access_token;
   const [today, setToday] = useState(() => argentinaDate());
-  const [monthChoice, setMonthChoice] = useState('');
   const [selectionId, setSelectionId] = useState('');
-  const [version, setVersion] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ token: string; periods: OperationalPeriod[]; error?: string }>();
+  const [refreshCount, setRefreshCount] = useState(0);
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const generation = useRef(0);
   const currentMonth = today.slice(0, 7);
 
   useEffect(() => {
@@ -33,48 +33,71 @@ export function OperationalCalendarProvider({ children }: { children: ReactNode 
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    fetch('/api/commercial-calendar', {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal,
-    }).then(async response => {
-      if (!response.ok) throw new Error('No se pudo consultar el calendario.');
-      const data = await response.json() as { periods: OperationalPeriod[] };
-      if (!controller.signal.aborted) setSnapshot({ token, periods: data.periods });
-    }).catch(() => {
-      if (!controller.signal.aborted) setSnapshot({ token, periods: [], error: 'No se pudo consultar el calendario.' });
-    });
-    return () => controller.abort();
-  }, [token, version, today]);
+    let running = false;
+    async function load() {
+      if (running || controller.signal.aborted) return;
+      running = true;
+      const requestGeneration = generation.current;
+      let periods: OperationalPeriod[] = [];
+      let error: string | undefined;
+      try {
+        const response = await fetch('/api/commercial-calendar', {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        ({ periods } = await response.json());
+      } catch {
+        error = 'No se pudo consultar el calendario.';
+      } finally {
+        running = false;
+      }
+      if (controller.signal.aborted || requestGeneration !== generation.current) return;
+      setSnapshot(previous => {
+        if (previous && previous.token === token && previous.error === error &&
+            JSON.stringify(previous.periods) === JSON.stringify(periods)) return previous;
+        return { token: token!, periods, error, version: (previous?.version ?? 0) + 1 };
+      });
+    }
+    const onVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    void load();
+    const timer = window.setInterval(onVisible, 5 * 60_000);
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [token, refreshCount, today]);
 
   const current = snapshot?.token === token ? snapshot : undefined;
+  const version = current?.version ?? 0;
+  const previousVersion = useRef(0);
+  useEffect(() => {
+    if (previousVersion.current && version) window.dispatchEvent(new Event('naveplan:calendar-updated'));
+    previousVersion.current = version;
+  }, [version, today]);
   const periods = current?.periods ?? [];
   const explicitPeriod = periods.find(period => period.id === selectionId);
-  const month = monthChoice || (explicitPeriod && !(explicitPeriod.start <= today && today <= explicitPeriod.end)
-    ? explicitPeriod.start.slice(0, 7) : currentMonth);
-  const bounds = commercialMonthBounds(month);
-  const candidates = bounds ? periods.filter(period => period.start <= bounds.end && period.end >= bounds.start) : [];
-  const periodId = selectionId === 'calendar' ? selectionId : explicitPeriod?.id ?? '';
-  const activePeriod = selectCommercialPeriod(currentMonth, today, periods);
-  const selected = selectionId ? explicitPeriod
-    : monthChoice ? selectCommercialPeriod(month, today, candidates) : activePeriod;
-  const returnToCurrent = () => { setMonthChoice(''); setSelectionId(''); };
-  const refresh = () => setVersion(value => value + 1);
-  const selectOfficial = (period: OperationalPeriod) => {
-    setMonthChoice('');
-    setSelectionId(period.id);
-  };
+  const periodId = explicitPeriod?.id ?? '';
+  const activePeriod = selectCommercialPeriod(currentMonth, today, periods.filter(period => !period.closed));
+  const selected = selectionId ? explicitPeriod : activePeriod;
+  const returnToCurrent = () => setSelectionId('');
+  const refresh = () => setRefreshCount(value => value + 1);
+  const selectOfficial = (period: OperationalPeriod) => setSelectionId(period.id);
 
   return <Calendar.Provider value={{
-    today, month, periodId, periods, selected, activePeriod, returnToCurrent,
+    today, periodId, periods, selected, activePeriod, returnToCurrent,
     error: current?.error, loading: !current, version,
-    setMonth: month => { setMonthChoice(month); setSelectionId(''); },
-    setPeriodId: id => setSelectionId(id), selectOfficial, refresh,
+    selectOfficial, refresh,
     acceptSave: period => {
+      generation.current += 1;
       if (token) setSnapshot(value => {
         if (value?.token !== token) return value;
         return { token, periods: [period, ...value.periods.filter(item => item.id !== period.id)]
-          .sort((first, second) => second.start.localeCompare(first.start)) };
+          .sort((first, second) => second.start.localeCompare(first.start)), version: value.version + 1 };
       });
-      window.dispatchEvent(new Event('naveplan:calendar-updated'));
       refresh();
     },
   }}>{children}</Calendar.Provider>;

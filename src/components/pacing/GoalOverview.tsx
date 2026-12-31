@@ -1,4 +1,4 @@
-import type { TotalGoalRevision } from './TotalGoalControls';
+import { effectiveTeamTotalGoal, type TotalGoalRevision } from './TotalGoalControls';
 import { calculateWorkingDays } from '../../utils/businessLogic';
 import { COMMERCIAL_GOAL_BRANDS, type CommercialGoalsReport } from '../../utils/commercialGoals';
 import type { Report } from './PacingDashboard';
@@ -24,11 +24,7 @@ export function GoalOverview({ report, goals, role, exclusions, totalGoals = [] 
   const teams = report.teams.filter(team => team.id !== 'exception');
   const stored = (team: string | null, kind: TotalGoalRevision['kind']) =>
     totalGoals.find(row => row.team_id === team && row.kind === kind)?.value;
-  const effectiveTeamGoal = (team: (typeof teams)[number]) => {
-    const latest = totalGoals.filter(row => row.team_id === team.id && (row.kind === 'manager' || row.kind === 'approval'))
-      .reduce<TotalGoalRevision | undefined>((current, row) => !current || BigInt(row.id) > BigInt(current.id) ? row : current, undefined);
-    return stored(team.id, 'direction') ?? latest?.value ?? team.target_override;
-  };
+  const effectiveTeamGoal = (team: (typeof teams)[number]) => effectiveTeamTotalGoal(totalGoals, team.id) ?? team.target_override;
   const teamGoal = (ids: string[]) => {
     const values = teams.filter(team => ids.includes(team.id)).map(effectiveTeamGoal);
     return values.length && values.every(value => value !== null) ? sum(values.map(value => value!)) : null;

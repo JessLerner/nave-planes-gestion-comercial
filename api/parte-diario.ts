@@ -136,6 +136,56 @@ function matchesIntent(body: Record<string, unknown>, payload: ReturnType<typeof
       body.anoUsado === payload.anoUsado && body.valorInfoauto === payload.valorInfoauto && body.valorToma === payload.valorToma));
 }
 
+export async function reserveNativeSale(
+  database: Pick<typeof pool, 'connect'>, actorId: string, payload: ReturnType<typeof validateSale>, option: Option,
+  sourceAlreadyWritten = false,
+) {
+  const db = await database.connect();
+  try {
+    await db.query('begin');
+    // Admit the intent while the calendar is locked, before the external write.
+    // Retries of an already admitted identity can still recover after closure.
+    await db.query("select pg_advisory_xact_lock(hashtext('naveplan.commercial.calendar'))");
+    const { rows: [state] } = await db.query<{ reserved: boolean; period_id: string | null }>(
+      `select exists (select 1 from public.parte_diario_submissions where sale_id=$1) as reserved,
+              (select case when count(*)=1 then min(id::text)::uuid end
+                 from public.monthly_config
+                where commercial_closed_at is null and $2::date between start_date and end_date
+                  and $2::date = (clock_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date) as period_id`,
+      [payload.idVenta, payload.fecha],
+    );
+    if (!state.reserved && sourceAlreadyWritten) {
+      throw new Rejected(409, 'La identidad ya existe en ID Ventas. Conservá el formulario y solicitá conciliación.');
+    }
+    if (!state.reserved && !state.period_id) {
+      throw new Rejected(409, 'No hay un período comercial vigente para registrar esta venta.');
+    }
+    if (!state.reserved) {
+      await db.query(
+        `insert into public.parte_diario_submissions
+          (sale_id, actor_id, seller_id, seller_staff_id, team_id, supervisor_staff_id, branch, payload, commercial_period_id)
+         select $1,p.id,s.id,staff.id,t.id,supervisor.id,t.branch,$8::jsonb,$11
+          from public.profiles p join public.teams t on t.id=$5 and t.active and t.is_sales_team
+          join public.sellers s on s.id=$3 and s.team_id=t.id and s.active
+          join public.staff_members staff on staff.id=s.staff_member_id and staff.id=$4 and staff.active
+          join public.staff_members supervisor on supervisor.id=t.supervisor_staff_id and supervisor.id=$6 and supervisor.active
+         where p.id=$2 and t.branch is not distinct from $7
+           and supervisor.full_name=$9 and staff.full_name=$10 and (p.role='admin' or
+               (p.role='supervisor' and p.team_id=t.id and p.staff_member_id=supervisor.id))
+         for share of p, t, s, staff, supervisor
+         on conflict (sale_id) do nothing returning sale_id`,
+        [payload.idVenta, actorId, option.seller_id, option.staff_id, option.team_id, option.supervisor_id, option.branch,
+          JSON.stringify(payload), option.supervisor, option.seller, state.period_id]);
+    }
+    await db.query('commit');
+  } catch (error) {
+    await db.query('rollback').catch(() => undefined);
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).json({ success: false });
   try {
@@ -169,8 +219,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
          from public.parte_diario_submissions where sale_id=$1 and actor_id=$2`,
       [saleId, actor.id]);
     const retained = pending.rows[0];
-    const current = (await roster(actor.id)).find(row => row.team_id === body.equipoVenta && row.seller_id === body.vendedor);
-    const option = retained ?? current;
+    const option = retained ?? (await roster(actor.id)).find(row =>
+      row.team_id === body.equipoVenta && row.seller_id === body.vendedor);
     if (!option || option.team_id !== body.equipoVenta || option.seller_id !== body.vendedor) {
       throw new Rejected(403, 'El vendedor debe pertenecer a un equipo comercial autorizado.');
     }
@@ -187,33 +237,20 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (entries.length && (entries.length !== 1 || !entries[0].sale)) throw new Rejected(409, 'La identidad requiere conciliación en ID Ventas.');
       return entries[0]?.sale;
     };
-    if (!retained && await readSale()) {
-      throw new Rejected(409, 'La identidad ya existe en ID Ventas. Conservá el formulario y solicitá conciliación.');
+    let sale: Awaited<ReturnType<typeof readSale>>;
+    if (!retained) {
+      sale = await readSale();
+      await reserveNativeSale(pool, actor.id, payload, option, !!sale);
     }
-    if (!retained) await pool.query(
-      `insert into public.parte_diario_submissions
-        (sale_id, actor_id, seller_id, seller_staff_id, team_id, supervisor_staff_id, branch, payload)
-       select $1,p.id,s.id,staff.id,t.id,supervisor.id,t.branch,$8::jsonb
-        from public.profiles p join public.teams t on t.id=$5 and t.active and t.is_sales_team
-        join public.sellers s on s.id=$3 and s.team_id=t.id and s.active
-        join public.staff_members staff on staff.id=s.staff_member_id and staff.id=$4 and staff.active
-        join public.staff_members supervisor on supervisor.id=t.supervisor_staff_id and supervisor.id=$6 and supervisor.active
-       where p.id=$2 and t.branch is not distinct from $7
-         and supervisor.full_name=$9 and staff.full_name=$10 and (p.role='admin' or
-             (p.role='supervisor' and p.team_id=t.id and p.staff_member_id=supervisor.id))
-       for share of p, t, s, staff, supervisor
-       on conflict (sale_id) do nothing returning sale_id`,
-      [payload.idVenta, actor.id, option.seller_id, option.staff_id, option.team_id, option.supervisor_id, option.branch,
-        JSON.stringify(payload), option.supervisor, option.seller]);
     const existing = await pool.query(
       `select operation_id from public.parte_diario_submissions where sale_id=$1 and actor_id=$2
-         and seller_id=$3 and team_id=$4 and supervisor_staff_id=$5 and payload=$6::jsonb`,
-      [payload.idVenta, actor.id, option.seller_id, option.team_id, option.supervisor_id, JSON.stringify(payload)]);
+         and seller_id=$3 and team_id=$4 and supervisor_staff_id=$5 and seller_staff_id=$6 and payload=$7::jsonb`,
+      [payload.idVenta, actor.id, option.seller_id, option.team_id, option.supervisor_id, option.staff_id, JSON.stringify(payload)]);
     if (!existing.rowCount) throw new Rejected(409, 'La identidad de este intento no coincide con la carga registrada.');
     if (existing.rows[0].operation_id) return res.status(200).json({ success: true, idVenta: payload.idVenta });
 
     // The producer serializes both applications. Re-read the official export before a retry and after each POST.
-    let sale = retained ? await readSale() : undefined;
+    if (retained) sale = await readSale();
     if (!sale) {
       // A changed assignment never authorizes a new Sheets write on a retry.
       // An already written row can still be projected with its retained attribution.

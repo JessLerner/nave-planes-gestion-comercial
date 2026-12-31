@@ -90,7 +90,9 @@ export const commercialGoalReadQuery = `
     actor as (select role::text, staff_member_id from public.profiles where id = $1),
     periods as (
       select p.id, p.start_date::text as start, p.end_date::text as end,
-        (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date as open
+        p.commercial_closed_at is not null as closed,
+        p.commercial_closed_at is null
+          and (now() at time zone 'America/Argentina/Buenos_Aires')::date between p.start_date and p.end_date as open
       from public.monthly_config p
     ),
     chosen as (

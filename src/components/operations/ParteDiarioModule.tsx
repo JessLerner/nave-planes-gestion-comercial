@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../auth/AuthProvider';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import { ParteDiarioForm } from './ParteDiarioForm';
 import type { ReferenceData, VentaFormData } from './parteDiarioTypes';
 
@@ -19,6 +20,7 @@ function Entry({ token, supervisor, active }: { token: string; supervisor: boole
   const [submitting, setSubmitting] = useState(false);
   const [uncertainSale, setUncertainSale] = useState<VentaFormData>();
   const submittingRef = useRef(false);
+  const { activePeriod, today, loading: calendarLoading, error: calendarError } = useOperationalCalendar();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,7 +81,7 @@ function Entry({ token, supervisor, active }: { token: string; supervisor: boole
   }, [active, token]);
 
   const submit = async (sale: VentaFormData, reconcile = false) => {
-    if (submittingRef.current || !config?.enabled || (rosterUnavailable && !reconcile)) return;
+    if (submittingRef.current || !config?.enabled || (!reconcile && (!activePeriod || rosterUnavailable || sale.fecha !== today))) return;
     submittingRef.current = true;
     setSubmitting(true);
     setFeedback(undefined);
@@ -130,9 +132,13 @@ function Entry({ token, supervisor, active }: { token: string; supervisor: boole
       {!config && !feedback && <p role="status">Consultando el catálogo oficial…</p>}
       {rosterUnavailable && <p role="status">No se pudo actualizar Legajos. Se conservó el formulario mientras se restablece la consulta.</p>}
       {config && !config.enabled && <p role="status">La carga de Parte Diario está deshabilitada.</p>}
+      {calendarLoading && <p role="status">Consultando el período comercial vigente…</p>}
+      {calendarError && <p role="alert">{calendarError}</p>}
+      {!calendarLoading && !calendarError && !activePeriod &&
+        <p role="status">Sin período comercial vigente para registrar nuevas ventas.</p>}
       {roster && equiposDeVenta.length === 0 && <p role="status">No hay vendedores activos en tus equipos comerciales.</p>}
       {config && roster && (
-        <fieldset disabled={!config.enabled || submitting || rosterUnavailable || !!uncertainSale}>
+        <fieldset disabled={!config.enabled || !activePeriod || roster.date !== today || submitting || rosterUnavailable || !!uncertainSale}>
           <ParteDiarioForm key={formKey}
             referenceData={{ modelosYPrecios: config.modelosYPrecios, origenesDatos: config.origenesDatos, usadoPricing: config.usadoPricing, equiposDeVenta }}
             initialValues={{ fecha: roster.date }}

@@ -15,6 +15,8 @@ test('el minicalendario respeta fechas válidas, lunes inicial y cambio de año'
 test('un período futuro tiene cero días transcurridos y uno cerrado conserva el total', () => {
   const start = '2026-11-30', end = '2026-12-06';
   assert.equal(periodState({start,end}, '2026-11-29'), 'future');
+  assert.equal(periodState({start,end}, end), 'open');
+  assert.equal(periodState({start,end,closed:true}, end), 'closed');
   assert.deepEqual(calculateWorkingDays(start, end, '2026-11-29'), {
     totalWorkingDays: 6, elapsedWorkingDays: 0, remainingWorkingDays: 6, completionRate: 0,
   });

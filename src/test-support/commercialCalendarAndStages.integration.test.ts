@@ -35,13 +35,18 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       create table source_sync_runs (id uuid primary key, source_key text, source_sheet text, imported_by text, run_status text, completed_at timestamptz);
       create table source_sync_errors (run_id uuid, source_key text);
       create table app_control_sale_receipts (run_id uuid, operation_id uuid, external_id text);
-      insert into hr_roles values(1,'supervisor'),(2,null);
+      create table parte_diario_submissions (sale_id uuid primary key, payload jsonb not null,
+        operation_id uuid, confirmed_at timestamptz, team_id uuid, seller_id uuid);
+      create table cantada_changes (operation_id uuid, target_date date, applied_at timestamptz);
+      create table cantada_erasures (operation_id uuid, completed_at timestamptz);
+      insert into hr_roles (id, app_role_mapping) values (1,'supervisor'),(2,null);
     `);
     await db.query(await migration('20261129180000_commercial_goal_revisions.sql'));
     await db.query(await migration('20261218180000_commercial_total_goals.sql'));
     await db.query(await migration('20261129190000_commercial_goal_stage_closures.sql'));
     await db.query("alter table staff_members add roster_incomplete_reason text, add roster_sells_in_own_team boolean default false; update hr_roles set creates_seller_record=true where id=2");
     await db.query(await migration('20261211235000_commercial_goals_exclude_supervision.sql'));
+    await db.query(await migration('20261231190000_commercial_period_closure.sql'));
     await db.query(`insert into profiles values ($1,'admin',null,null,'Admin'),($2,'supervisor',$3,$4,'Supervisión')`,
       [admin,supervisor,supervisorStaff,team]);
     await db.query('insert into staff_members values ($1,1,true,null,null),($2,2,true,$1,null)',[supervisorStaff,vendorStaff]);
@@ -71,9 +76,9 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         await calendar(input,res);
         return {status,payload};
       }
+      const post = (token: string, body: unknown) => request({method:'POST',headers:{authorization:'Bearer '+token},body});
       try {
         const edit = {id:active,start:daysFrom(-3),end:daysFrom(6),previousStart:daysFrom(-2),previousEnd:daysFrom(5)};
-        const post = (token: string, body: unknown) => request({method:'POST',headers:{authorization:'Bearer '+token},body});
         const firstPeriod = {templateId:null,start:daysFrom(-2),end:daysFrom(5),advanceDeadline:daysFrom(4)};
         assert.equal((await post('supervision',firstPeriod)).status,403);
         const first = await post('admin',firstPeriod);
@@ -81,9 +86,10 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         assert.equal(first.payload.period.start,firstPeriod.start);
         assert.equal(first.payload.period.end,firstPeriod.end);
         await db.query('delete from monthly_config where id=$1',[first.payload.period.id]);
-    await db.query(`insert into monthly_config values
-      ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
-      [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
+        await db.query(`insert into monthly_config
+          (id,start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
+          values ($1,$3,$4,2,310000,$4,4),($2,$5,$6,3,450000,$6,5)`,
+          [closed,active,daysFrom(-15),daysFrom(-8),daysFrom(-2),daysFrom(5)]);
 
         assert.equal((await post('supervision',edit)).status,403);
         assert.equal((await post('admin',{id:closed,start:daysFrom(-15),end:daysFrom(7),previousStart:daysFrom(-15),previousEnd:daysFrom(-8)})).status,409);
@@ -97,6 +103,13 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         const copied = (await db.query('select min_sales_for_advance,max_advance_amount,default_team_target_per_seller,advance_deadline::text from monthly_config where id=$1',
           [created.payload.period.id])).rows[0];
         assert.deepEqual(copied,{min_sales_for_advance:3,max_advance_amount:'450000',default_team_target_per_seller:5,advance_deadline:daysFrom(12)});
+        const future = { id: created.payload.period.id, previousStart: daysFrom(7), previousEnd: daysFrom(14) };
+        assert.equal((await post('admin',{ ...future, action:'close', closeDate:daysFrom(0) })).status,409);
+        const edited = await post('admin',{ ...future, start:daysFrom(7), end:daysFrom(15),
+          previousAdvanceDeadline:daysFrom(12), advanceDeadline:daysFrom(13), exclusions:[daysFrom(8)] });
+        assert.equal(edited.status,200);
+        assert.equal(edited.payload.period.advanceDeadline,daysFrom(13));
+        assert.deepEqual(edited.payload.period.exclusions,[daysFrom(8)]);
       } finally { globalThis.fetch = oldFetch; }
 
       await db.query(await migration('20261226062000_commercial_manager_team_goals.sql'));
@@ -132,8 +145,23 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         [first,key(21),run,seller,team,daysFrom(0),second,key(22)]);
       await db.query('insert into app_control_sale_receipts values ($1,$2,$3),($1,$4,$5)',[run,first,key(21),second,key(22)]);
       await db.query('insert into source_sync_errors values ($1,$2)',[rejected,key(22)]);
-      const counts=(await db.query(liveCantadasQuery,[supervisor,daysFrom(-3),daysFrom(0)])).rows;
-      assert.deepEqual(counts,[{brand:'Fiat',team_id:team,seller_id:seller,count:1}]);
+      const nativeRun=id(25), nativeOperation=id(26), nativeSale=id(27);
+      await db.query("insert into source_sync_runs values ($1,'app_control_operaciones:id_ventas','ID Ventas','nave-parte-diario','completed',now())",[nativeRun]);
+      await db.query("insert into sales_operations values ($1,$2,$3,now(),$4,$5,'Fiat','pending_scoring',$6)",
+        [nativeOperation,key(27),nativeRun,seller,team,daysFrom(0)]);
+      await db.query('insert into app_control_sale_receipts values ($1,$2,$3)',[nativeRun,nativeOperation,key(27)]);
+      const readCantadas=async ()=>(await db.query(liveCantadasQuery,[supervisor,daysFrom(-3),daysFrom(0)])).rows;
+      assert.deepEqual(await readCantadas(),[{brand:'Fiat',team_id:team,seller_id:seller,count:1}]);
+      await db.query("insert into parte_diario_submissions (sale_id,payload,operation_id,confirmed_at,team_id,seller_id,commercial_period_id)\n" +
+        "values($1,jsonb_build_object('fecha',$2::text),$3,now(),$4,$5,$6)", [nativeSale,daysFrom(0),nativeOperation,team,seller,active]);
+      assert.deepEqual(await readCantadas(),[{brand:'Fiat',team_id:team,seller_id:seller,count:2}]);
+      const destinationTeam=id(28);
+      await db.query("insert into teams values ($1,'Equipo nuevo',null,true,true)",[destinationTeam]);
+      await db.query('update sales_operations set source_sync_run_id=$1 where id=$2',[run,nativeOperation]);
+      await db.query('insert into app_control_sale_receipts values($1,$2,$3)',[run,nativeOperation,key(27)]);
+      await db.query('update sellers set team_id=$1 where id=$2',[destinationTeam,seller]);
+      assert.deepEqual(await readCantadas(),[{brand:'Fiat',team_id:team,seller_id:null,count:1}]);
+      await db.query('update sellers set team_id=$1 where id=$2',[team,seller]);
 
       const supervisorSeller=id(23), supervisorSale=id(24);
       await db.query('update staff_members set roster_sells_in_own_team=true where id=$1',[supervisorStaff]);
@@ -155,6 +183,37 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
       await assert.rejects(()=>capture(1),{code:'55000'});
       await assert.rejects(()=>db.query('update naveplan_private.commercial_goal_stage_closures set result=8'),{code:'55000'});
       assert.deepEqual((await db.query('select result from naveplan_private.commercial_goal_stage_closures')).rows,[{result:0}]);
+
+      globalThis.fetch = async (_input, init) => Response.json({
+        id: new Headers(init?.headers).get('Authorization') === 'Bearer admin' ? admin : supervisor,
+      });
+      try {
+        const historic = { id: active, previousStart: daysFrom(-3), previousEnd: daysFrom(6) };
+        const close = { ...historic, action:'close', closeDate:daysFrom(0) };
+        await db.query('insert into parte_diario_submissions(sale_id,payload,commercial_period_id) values($1,jsonb_build_object(\'fecha\',$2::text),$3)',
+          [id(48),daysFrom(-2),active]);
+        assert.equal((await post('admin',{...historic,start:daysFrom(-1),end:daysFrom(6)})).status,409);
+        assert.equal((await post('supervision',close)).status,403);
+        await db.query('insert into cantada_changes values($1,null,null)',[first]);
+        assert.equal((await post('admin',close)).status,409);
+        await db.query('update cantada_changes set applied_at=now()');
+        const saved = await post('admin',close);
+        assert.equal(saved.status,200);
+        assert.equal(saved.payload.period.end,daysFrom(0));
+        assert.equal(saved.payload.period.closed,true);
+        assert.equal((await post('admin',close)).status,409);
+        assert.equal((await post('admin',{ ...historic,start:daysFrom(-3),end:daysFrom(6) })).status,409);
+        const history = await request({method:'GET',headers:{authorization:'Bearer supervision'}});
+        assert.equal(history.payload.periods.find((period: {id:string})=>period.id===active).closed,true);
+        await assert.rejects(()=>db.query(`insert into naveplan_private.commercial_goal_revisions
+          (period_id,period_end,kind,brand,recipient_id,recipient_name,value,actor_id)
+          values ($1,$2,'official_brand','Fiat',$3,'Marca',7,$4)`,[active,daysFrom(0),id(0),admin]),{code:'55000'});
+        await assert.rejects(()=>db.query(`insert into public.monthly_config
+          (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
+          values ($1,$2,2,0,$2,0)`,[daysFrom(0),daysFrom(2)]),{code:'23P01'});
+        assert.equal((await db.query('select count(*)::integer as count from sales_operations')).rows[0].count,5);
+        assert.equal((await db.query('select value from naveplan_private.commercial_goal_revisions where id=$1',[extension.rows[0].id])).rows[0].value,6);
+      } finally { globalThis.fetch = oldFetch; }
     } finally {
       for (const [key,value] of Object.entries(env)) {
         if (value === undefined) delete process.env[key]; else process.env[key]=value;

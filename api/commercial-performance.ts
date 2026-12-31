@@ -3,7 +3,7 @@ import type { ScoringSnapshotStore } from './lib/scoring-snapshot';
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { organizationalAccessContextSelf } from './lib/organizational-access';
-import { argentinaDate, commercialMonthBounds, resolveCommercialPeriod, type ConfiguredCommercialPeriod } from '../src/utils/commercialPeriod';
+import { argentinaDate, commercialMonthBounds, type ConfiguredCommercialPeriod } from '../src/utils/commercialPeriod';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
 
@@ -39,20 +39,36 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
     }, { operation: 'pacing.read', asOf: today });
     if (!context.authorized || !context.actor) return res.status(403).json({ message: 'Sin acceso comercial.' });
 
-    const configured = await pool.query<ConfiguredCommercialPeriod>(`
-      select id, start_date::text as start, end_date::text as end, default_team_target_per_seller as target
-      from public.monthly_config
-      where start_date <= $2::date and end_date >= $1::date
-      order by start_date desc, id
-    `, [bounds.start, bounds.end]);
-    if (selection && selection !== 'calendar' && !configured.rows.some(period => period.id === selection)) {
-      return res.status(404).json({ message: 'El período ya no está disponible para este mes.' });
-    }
-    const period = resolveCommercialPeriod(month, today, configured.rows, selection);
+    const requestedId = selection && selection !== 'calendar' ? selection : null;
+    const configured = await pool.query<ConfiguredCommercialPeriod & { closed: boolean }>(
+      'select id, start_date::text as start, end_date::text as end, ' +
+      'default_team_target_per_seller as target, commercial_closed_at is not null as closed ' +
+      'from public.monthly_config where now() is not null and ' +
+      '(($1::uuid is not null and id = $1) or ($1::uuid is null and start_date <= $3::date and end_date >= $2::date)) ' +
+      'order by start_date desc, id', [requestedId, bounds.start, bounds.end]);
+    const active = configured.rows.filter(period => !period.closed && period.start <= today && today <= period.end);
+    const official = requestedId ? configured.rows[0]
+      : selection !== 'calendar' && active.length === 1 ? active[0] : undefined;
+    if (requestedId && !official) return res.status(404).json({ message: 'El período no existe.' });
+    if (!official && selection !== 'calendar') return res.status(409).json({ message: 'No hay un período comercial vigente.' });
+    const period = {
+      id: official?.id,
+      start: official?.start ?? bounds.start,
+      end: official?.end ?? bounds.end,
+      target: official?.target ?? null,
+      open: Boolean(official && active.some(item => item.id === official.id)),
+    };
 
-    const result = await pool.query(commercialPerformanceQuery, [context.scope.teamIds, context.actor.role, context.actor.staffMemberId,
-      context.scope.staffIds, period.start, period.end < today ? period.end : today, period.open, !period.open && period.target === null && month === today.slice(0, 7)]);
-
+    const { actor } = context;
+    const through = period.end < today ? period.end : today;
+    const [result, totalGoals] = await Promise.all([
+      pool.query(commercialPerformanceQuery, [context.scope.teamIds, actor.role, actor.staffMemberId,
+        context.scope.staffIds, period.start, through, period.open, selection === 'calendar' && month === today.slice(0, 7)]),
+      period.id && actor.profileId && ['admin', 'direccion', 'gerente', 'supervisor'].includes(actor.role ?? '')
+        ? pool.query('select * from naveplan_private.read_commercial_total_goals($1,$2) where now() is not null',
+          [actor.profileId, period.id]).then(result => result.rows).catch(() => undefined)
+        : undefined,
+    ]);
     const report = result.rows[0];
     const visibleSellerTeams = new Set<string>(report.sellers.map((seller: { id: string; team_id: string }) => seller.team_id + "/" + seller.id));
     const confirmations = ['supervisor', 'gerente'].includes(context.actor.role ?? '')
@@ -68,14 +84,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         `, [
           report.teams.filter((team: { id: string }) => team.id !== 'exception').map((team: { id: string }) => team.id),
           period.start,
-          period.end < today ? period.end : today,
+          through,
         ]).then(result => result.rows.map(row => ({
           ...row,
           seller_id: visibleSellerTeams.has(row.team_id + "/" + row.seller_id) ? row.seller_id : null,
         }))).catch(() => null)
       : undefined;
     let externalPresentations = null;
-    const { actor } = context;
     if (scoringStore && actor.profileId && (actor.role === 'supervisor' || actor.role === 'gerente')) {
       const profileId = actor.profileId;
       const role = actor.role;
@@ -83,7 +98,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         pool, scoringStore, { id: profileId, role, staff_member_id: actor.staffMemberId }, async () => {
           const { rows } = await pool.query<PresentationCandidate>(externalPresentationCandidatesQuery, [
             context.scope.teamIds, role, actor.staffMemberId, context.scope.staffIds, period.start,
-            period.end < today ? period.end : today, period.open, false,
+            through, period.open, false,
           ]);
           return rows;
         });
@@ -92,7 +107,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         externalPresentations = { externalUndated, pending };
       }
     }
-    return res.status(200).json({ ...report, confirmations, externalPresentations, period, month, today, periods: configured.rows.map(({ id, start, end }) => ({ id, start, end })) });
+    return res.status(200).json({ ...report, confirmations, externalPresentations, totalGoals, period, month, today, periods: configured.rows.map(({ id, start, end, closed }) => ({ id, start, end, closed })) });
   } catch {
     return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
   }
@@ -151,7 +166,7 @@ const commercialPerformanceScope = `
         select id, team_id, name, individual_target from current_contributors where not is_supervision
       ), attributed_sales as (
         select case
-                 when $7::boolean and inactive_staff.id is not null then o.team_id
+                 when native.confirmed or ($7::boolean and inactive_staff.id is not null) then o.team_id
                  when $7::boolean then seller.team_id
                  when o.team_id is null and o.cantada_source is not null
                    and starts_with(o.external_id, 'app_control_operaciones:id_ventas:')
@@ -164,28 +179,37 @@ const commercialPerformanceScope = `
                  else o.team_id
                end as team_id,
                o.seller_id, o.brand, o.operation_date, o.total_collected, o.status, o.scoring_status, o.id, o.cantada_source, to_jsonb(o)->>'cantada_state' as cantada_state,
-               ($7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
+               starts_with(o.external_id, 'app_control_operaciones:id_ventas:') as cantada,
+               native.confirmed as native_confirmed,
+               (not native.confirmed and $7::boolean and $2::text = 'gerente' and visible.team_id = 'exception') as manager_seller
         from public.sales_operations o
         left join public.sellers historical_seller on historical_seller.id = o.seller_id
         left join public.staff_members inactive_staff on inactive_staff.id = historical_seller.staff_member_id and not inactive_staff.active
         left join public.sellers seller on seller.id = historical_seller.id and seller.active
         left join public.staff_members staff on staff.id = seller.staff_member_id and staff.active
         left join current_contributors visible on visible.id = o.seller_id
+        cross join lateral (select exists (
+          select 1 from public.parte_diario_submissions receipt
+          where receipt.operation_id = o.id and receipt.confirmed_at is not null
+            and receipt.team_id = o.team_id and receipt.seller_id = o.seller_id
+            and o.external_id = 'app_control_operaciones:id_ventas:' || receipt.sale_id::text
+        ) as confirmed) native
         where o.operation_date between $5::date and $6::date
-          and (not $7::boolean
+          and (not $7::boolean or native.confirmed
             or (staff.id is not null and visible.id is not null)
             or (inactive_staff.id is not null and o.team_id is not null))
       ), scoped_operations as (
-        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status, a.id, a.cantada_source, a.cantada_state
+        select coalesce(t.id::text, 'exception') as team_id, a.seller_id, a.brand, a.operation_date, a.total_collected, a.status, a.scoring_status, a.id, a.cantada_source, a.cantada_state, a.cantada
         from attributed_sales a
         left join scoped_teams t on t.id = a.team_id
           and not exists (
             select 1 from current_contributors cs
-            where $7::boolean and cs.id = a.seller_id and cs.team_id = 'exception'
+            where not a.native_confirmed and $7::boolean and cs.id = a.seller_id and cs.team_id = 'exception'
           )
         where t.id is not null or a.manager_seller
       ), sales as (
-        select team_id, seller_id, brand, count(*)::integer as count
+        select team_id, seller_id, brand, count(*)::integer as count,
+               count(distinct id) filter (where cantada and cantada_state is null)::integer as cantadas
         from scoped_operations where status <> 'caido' group by team_id, seller_id, brand
       ), report_sellers as (
         select * from current_sellers where $7::boolean
@@ -257,5 +281,9 @@ export const commercialPerformanceQuery = `${commercialPerformanceScope}
              coalesce((select jsonb_agg(s order by s.name, s.id, s.team_id) from report_sellers s), '[]') as sellers,
              coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
                'seller_id', s.id, 'brand', sales.brand, 'count', sales.count))
-               from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id), '[]') as sales
+               from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id), '[]') as sales,
+             coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
+               'seller_id', s.id, 'brand', sales.brand, 'count', sales.cantadas))
+               from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id
+               where sales.cantadas > 0), '[]') as cantadas
     `;

@@ -1,6 +1,40 @@
 import { commercialMonthBounds } from './commercialPeriod';
 
-export type OperationalPeriod = { id: string; start: string; end: string; closed?: boolean; exclusions?: string[]; advanceDeadline?: string };
+export type OperationalPeriodParameters = {
+  minSalesForAdvance: number;
+  maxAdvanceAmount: string;
+  defaultTeamTargetPerSeller: number;
+};
+
+export type OperationalPeriod = {
+  id: string; start: string; end: string; closed?: boolean; exclusions?: string[];
+  advanceDeadline?: string; parameters?: OperationalPeriodParameters;
+};
+
+export const defaultPeriodParameters: OperationalPeriodParameters = {
+  minSalesForAdvance: 2,
+  maxAdvanceAmount: '0.00',
+  defaultTeamTargetPerSeller: 0,
+};
+
+export const maxPeriodCount = 2147483647;
+export const maxPeriodAdvanceAmount = '999999999999.99';
+
+export function isPeriodParameters(value: unknown): value is OperationalPeriodParameters {
+  if (!value || typeof value !== 'object') return false;
+  const { minSalesForAdvance, maxAdvanceAmount, defaultTeamTargetPerSeller } = value as Partial<OperationalPeriodParameters>;
+  const validCount = (count: unknown) =>
+    typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= maxPeriodCount;
+  return validCount(minSalesForAdvance) && validCount(defaultTeamTargetPerSeller) &&
+    typeof maxAdvanceAmount === 'string' && /^\d{1,12}(?:\.\d{1,2})?$/.test(maxAdvanceAmount);
+}
+
+export function samePeriodParameters(first: OperationalPeriodParameters | undefined, second: OperationalPeriodParameters | undefined) {
+  return first === second || Boolean(first && second &&
+    first.minSalesForAdvance === second.minSalesForAdvance &&
+    Number(first.maxAdvanceAmount) === Number(second.maxAdvanceAmount) &&
+    first.defaultTeamTargetPerSeller === second.defaultTeamTargetPerSeller);
+}
 
 export const formatOperationalDate = (date: string) => date.split('-').reverse().join('/');
 

@@ -85,6 +85,8 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         assert.equal(first.status,200);
         assert.equal(first.payload.period.start,firstPeriod.start);
         assert.equal(first.payload.period.end,firstPeriod.end);
+        assert.deepEqual(first.payload.period.parameters,
+          {minSalesForAdvance:2,maxAdvanceAmount:'0.00',defaultTeamTargetPerSeller:0});
         await db.query('delete from monthly_config where id=$1',[first.payload.period.id]);
         await db.query(`insert into monthly_config
           (id,start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
@@ -100,6 +102,7 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         assert.equal(created.status,200);
         const after = await request({method:'GET',headers:{authorization:'Bearer supervision'}});
         assert.ok(after.payload.periods.some((period: {id:string}) => period.id===created.payload.period.id));
+        assert.ok(after.payload.periods.every((period: object) => !('parameters' in period)));
         const copied = (await db.query('select min_sales_for_advance,max_advance_amount,default_team_target_per_seller,advance_deadline::text from monthly_config where id=$1',
           [created.payload.period.id])).rows[0];
         assert.deepEqual(copied,{min_sales_for_advance:3,max_advance_amount:'450000',default_team_target_per_seller:5,advance_deadline:daysFrom(12)});
@@ -110,6 +113,33 @@ test('calendario guarda fechas con permisos y las etapas congelan exclusivamente
         assert.equal(edited.status,200);
         assert.equal(edited.payload.period.advanceDeadline,daysFrom(13));
         assert.deepEqual(edited.payload.period.exclusions,[daysFrom(8)]);
+
+        const readAdmin = await request({method:'GET',headers:{authorization:'Bearer admin'}});
+        assert.deepEqual(readAdmin.payload.periods.find((period: {id:string}) => period.id===created.payload.period.id).parameters,
+          {minSalesForAdvance:3,maxAdvanceAmount:'450000.00',defaultTeamTargetPerSeller:5});
+        const custom = {minSalesForAdvance:0,maxAdvanceAmount:'12500.75',defaultTeamTargetPerSeller:4};
+        const newDates = {start:daysFrom(16),end:daysFrom(20),advanceDeadline:daysFrom(19)};
+        for (const parameters of [
+          {...custom,maxAdvanceAmount:'1.001'}, {...custom,maxAdvanceAmount:'1000000000000'},
+          {...custom,minSalesForAdvance:-1}, {...custom,defaultTeamTargetPerSeller:2147483648},
+        ]) {
+          assert.equal((await post('admin',{...newDates,parameters})).status,400);
+        }
+        const manual = await post('admin',{...newDates,parameters:custom});
+        assert.equal(manual.status,200);
+        assert.deepEqual(manual.payload.period.parameters,custom);
+        const altered = {...custom,maxAdvanceAmount:'0.00'};
+        const updateParameters = {id:manual.payload.period.id,start:newDates.start,end:newDates.end,
+          previousStart:newDates.start,previousEnd:newDates.end,parameters:altered,previousParameters:custom};
+        assert.equal((await post('supervision',updateParameters)).status,403);
+        const modified = await post('admin',updateParameters);
+        assert.equal(modified.status,200);
+        assert.deepEqual(modified.payload.period.parameters,altered);
+        assert.equal((await post('admin',updateParameters)).status,409);
+        const fromTemplate = await post('admin',{templateId:manual.payload.period.id,parameters:custom,
+          start:daysFrom(21),end:daysFrom(25),advanceDeadline:daysFrom(24)});
+        assert.equal(fromTemplate.status,200);
+        assert.deepEqual(fromTemplate.payload.period.parameters,custom);
       } finally { globalThis.fetch = oldFetch; }
 
       await db.query(await migration('20261226062000_commercial_manager_team_goals.sql'));

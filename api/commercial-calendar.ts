@@ -1,14 +1,17 @@
 import { databasePool } from './lib/database';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { verifySupabaseAccessToken } from './session';
-import { isOperationalDate } from '../src/utils/operationalCalendar';
+import { defaultPeriodParameters, isOperationalDate, isPeriodParameters, samePeriodParameters } from '../src/utils/operationalCalendar';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
 const uuid = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const dates = `id,start_date::text as start,end_date::text as end,
   operational_exclusions::text[] as exclusions, commercial_closed_at is not null as closed,
-  advance_deadline::text as "advanceDeadline"`;
+  advance_deadline::text as "advanceDeadline",
+  jsonb_build_object('minSalesForAdvance', min_sales_for_advance,
+    'maxAdvanceAmount', max_advance_amount::numeric(14,2)::text,
+    'defaultTeamTargetPerSeller', default_team_target_per_seller) as parameters`;
 const todaySql = "(statement_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date";
 
 export const calendarWriteSql = {
@@ -31,17 +34,20 @@ export const calendarWriteSql = {
     where e.completed_at is null and o.operation_date between $1::date and $2::date
   ) as conflict`,
   today: `select ${todaySql}::text as today`,
-  createFirst: `insert into public.monthly_config
-    (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
-    select $1,$2,2,0,$3,0 where not exists (select 1 from public.monthly_config)
-    returning ${dates}`,
   create: `insert into public.monthly_config
     (start_date,end_date,min_sales_for_advance,max_advance_amount,advance_deadline,default_team_target_per_seller)
-    select $2,$3,min_sales_for_advance,max_advance_amount,$4,default_team_target_per_seller
-    from public.monthly_config where id=$1
+    select $2,$3,coalesce($5::integer,template.min_sales_for_advance,$8::integer),
+      coalesce($6::numeric,template.max_advance_amount,$9::numeric),$4,
+      coalesce($7::integer,template.default_team_target_per_seller,$10::integer)
+    from (select $1::uuid as id) choice left join public.monthly_config template using (id)
+    where choice.id is null or template.id is not null
     returning ${dates}`,
   update: `update public.monthly_config set start_date=$2, end_date=$3,
-    advance_deadline=coalesce($4::date, advance_deadline) where id=$1
+    advance_deadline=coalesce($4::date, advance_deadline),
+    min_sales_for_advance=coalesce($5::integer,min_sales_for_advance),
+    max_advance_amount=coalesce($6::numeric,max_advance_amount),
+    default_team_target_per_seller=coalesce($7::integer,default_team_target_per_seller)
+    where id=$1
     returning ${dates}`,
   close: `update public.monthly_config set end_date=${todaySql}, commercial_closed_at=statement_timestamp()
     where id=$1 and ${todaySql}=$2::date and ${todaySql} between start_date and end_date and commercial_closed_at is null
@@ -55,10 +61,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (!identity) return res.status(401).json({ message: 'Sesión no válida.' });
     if (req.method === 'GET') {
       const result = await pool.query(`
-        select coalesce((select json_agg(period) from (
-          select ${dates} from public.monthly_config order by start_date desc,end_date desc,id
+        select coalesce((select jsonb_agg(case when actor.role::text in ('admin','direccion')
+          then to_jsonb(period) else to_jsonb(period)-'parameters' end order by period.start desc,period."end" desc,period.id) from (
+          select ${dates} from public.monthly_config
         ) period), '[]') as periods
-        from public.profiles where id=$1 and role::text in ('admin','direccion','gerente','supervisor','rrhh')
+        from public.profiles actor where actor.id=$1 and actor.role::text in ('admin','direccion','gerente','supervisor','rrhh')
       `, [identity.id]);
       if (!result.rows[0]) return res.status(403).json({ message: 'Sin acceso al calendario.' });
       return res.status(200).json(result.rows[0]);
@@ -82,13 +89,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ message: 'Las exclusiones anteriores son inválidas.' });
     }
     const creating = !closing && body.id === undefined;
-    if (creating ? (body.templateId !== null && !uuid(body.templateId)) || !isOperationalDate(body.advanceDeadline)
+    const templateId = body.templateId ?? null;
+    const parameters = isPeriodParameters(body.parameters) ? body.parameters : undefined;
+    const previousParameters = isPeriodParameters(body.previousParameters) ? body.previousParameters : undefined;
+    if (!closing && body.parameters !== undefined && (!parameters || (!creating && !previousParameters))) {
+      return res.status(400).json({ message: 'Revisá los tres parámetros del período y su versión anterior.' });
+    }
+    if (creating ? (templateId !== null && !uuid(templateId)) || !isOperationalDate(body.advanceDeadline)
       : !uuid(body.id) || !isOperationalDate(body.previousStart) || !isOperationalDate(body.previousEnd)
         || (closing && !isOperationalDate(body.closeDate))
         || (!closing && body.advanceDeadline !== undefined &&
           (!isOperationalDate(body.advanceDeadline) || !isOperationalDate(body.previousAdvanceDeadline)))) {
       return res.status(400).json({ message: creating
-        ? 'Seleccioná una plantilla y un vencimiento de adelantos ya aprobado.'
+        ? 'Ingresá un vencimiento de adelantos válido y revisá la plantilla si elegiste una.'
         : 'Faltan las fechas vigentes para verificar el cambio.' });
     }
     const client = await pool.connect();
@@ -116,6 +129,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           || current.start !== body.previousStart || current.end !== body.previousEnd
           || (!closing && (String(body.end) < current.today ||
             (Array.isArray(previousExclusions) && previousExclusions.join(',') !== (current.exclusions ?? []).join(',')) ||
+            (parameters && !samePeriodParameters(current.parameters, previousParameters)) ||
             (body.advanceDeadline !== undefined && current.advanceDeadline !== body.previousAdvanceDeadline)))) {
           await client.query('rollback');
           return res.status(409).json({ message: 'El período está cerrado o cambió. Actualizá el calendario.' });
@@ -160,11 +174,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           return res.status(409).json({ message: 'El nuevo rango deja ventas registradas fuera de su período.' });
         }
       }
+      const values = [parameters?.minSalesForAdvance ?? null, parameters?.maxAdvanceAmount ?? null,
+        parameters?.defaultTeamTargetPerSeller ?? null];
       const { rows: [period] } = creating
-        ? body.templateId === null
-          ? await client.query(calendarWriteSql.createFirst, [body.start, body.end, body.advanceDeadline])
-          : await client.query(calendarWriteSql.create, [body.templateId, body.start, body.end, body.advanceDeadline])
-        : await client.query(calendarWriteSql.update, [...params, body.advanceDeadline ?? null]);
+        ? await client.query(calendarWriteSql.create, [templateId, body.start, body.end, body.advanceDeadline, ...values,
+            defaultPeriodParameters.minSalesForAdvance, defaultPeriodParameters.maxAdvanceAmount, defaultPeriodParameters.defaultTeamTargetPerSeller])
+        : await client.query(calendarWriteSql.update, [...params, body.advanceDeadline ?? null, ...values]);
       if (!period) {
         await client.query('rollback');
         return res.status(404).json({ message: 'La plantilla ya no existe.' });

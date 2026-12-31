@@ -3,12 +3,28 @@ import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import { argentinaDate } from '../../utils/commercialPeriod';
 import { calculateWorkingDays } from '../../utils/businessLogic';
-import { adjacentCalendarMonth, calendarDays, formatOperationalDate, isOperationalDate, periodState, type OperationalPeriod } from '../../utils/operationalCalendar';
+import {
+  adjacentCalendarMonth, calendarDays, defaultPeriodParameters, formatOperationalDate, isOperationalDate, isPeriodParameters,
+  maxPeriodAdvanceAmount, maxPeriodCount, periodState, samePeriodParameters, type OperationalPeriod, type OperationalPeriodParameters,
+} from '../../utils/operationalCalendar';
 
 type CalendarConfigModalProps = { isOpen: boolean; onClose: () => void };
 const field = 'rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
 const states = { open: 'Abierto', closed: 'Cerrado', future: 'Futuro' } as const;
 const monthLabel = new Intl.DateTimeFormat('es-AR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const parameterFields = [
+  { key: 'minSalesForAdvance', label: 'Ventas mínimas para solicitar un adelanto', step: '1', max: maxPeriodCount },
+  { key: 'maxAdvanceAmount', label: 'Importe máximo de adelanto ($)', step: '0.01', max: maxPeriodAdvanceAmount },
+  { key: 'defaultTeamTargetPerSeller', label: 'Objetivo base por vendedor', step: '1', max: maxPeriodCount },
+] as const;
+
+function parameterInputs(parameters: OperationalPeriodParameters = defaultPeriodParameters) {
+  return {
+    minSalesForAdvance: String(parameters.minSalesForAdvance),
+    maxAdvanceAmount: parameters.maxAdvanceAmount,
+    defaultTeamTargetPerSeller: String(parameters.defaultTeamTargetPerSeller),
+  };
+}
 
 export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -88,6 +104,7 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
   const [start, setStart] = useState(period?.start ?? '');
   const [end, setEnd] = useState(period?.end ?? '');
   const [templateId, setTemplateId] = useState('');
+  const [parameterDraft, setParameterDraft] = useState(() => parameterInputs(period?.parameters));
   const [advanceDeadline, setAdvanceDeadline] = useState(period?.advanceDeadline ?? '');
   const [exclusionsText, setExclusionsText] = useState(period?.exclusions?.join(', ') ?? '');
   const [confirmClose, setConfirmClose] = useState(false);
@@ -100,19 +117,28 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
   const days = valid && (validExclusions || !editable) ? calculateWorkingDays(start, end, today, exclusions) : null;
   const deadlineChanged = base && advanceDeadline !== (base.advanceDeadline ?? '');
   const validDeadline = (!deadlineChanged && base) || isOperationalDate(advanceDeadline);
+  const showParameters = !base || Boolean(base.parameters);
+  const parameters = {
+    minSalesForAdvance: parameterDraft.minSalesForAdvance === '' ? NaN : Number(parameterDraft.minSalesForAdvance),
+    maxAdvanceAmount: parameterDraft.maxAdvanceAmount,
+    defaultTeamTargetPerSeller: parameterDraft.defaultTeamTargetPerSeller === '' ? NaN : Number(parameterDraft.defaultTeamTargetPerSeller),
+  };
+  const validParameters = !showParameters || isPeriodParameters(parameters);
+  const parametersChanged = showParameters && !samePeriodParameters(base?.parameters, parameters);
   const changed = base
-    ? start !== base.start || end !== base.end || deadlineChanged || exclusionsChanged
-    : !templates?.length || Boolean(templateId);
+    ? start !== base.start || end !== base.end || deadlineChanged || exclusionsChanged || parametersChanged
+    : true;
   const canClose = editable && period && periodState(period, today) === 'open';
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editable || !valid || !validDeadline || !validExclusions || saving || !changed || confirmClose) return;
+    if (!editable || !valid || !validDeadline || !validExclusions || !validParameters || saving || !changed || confirmClose) return;
     await submit(base
       ? { id: base.id, start, end, previousStart: base.start, previousEnd: base.end,
           exclusions, previousExclusions: base.exclusions ?? [],
+          ...(parametersChanged ? { parameters, previousParameters: base.parameters } : {}),
           ...(deadlineChanged ? { advanceDeadline, previousAdvanceDeadline: base.advanceDeadline } : {}) }
-      : { templateId: templateId || null, start, end, advanceDeadline, exclusions });
+      : { templateId: templateId || null, start, end, advanceDeadline, exclusions, parameters });
   }
 
   async function submit(body: Record<string, unknown>) {
@@ -133,6 +159,7 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
       setStart(payload.period.start);
       setEnd(payload.period.end);
       setAdvanceDeadline(payload.period.advanceDeadline ?? '');
+      setParameterDraft(parameterInputs(payload.period.parameters));
       setExclusionsText(payload.period.exclusions?.join(', ') ?? '');
       setConfirmClose(false);
       onSaved(payload.period);
@@ -149,16 +176,28 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
       <DateField label="Inicio operativo" value={start} disabled={!editable || saving} onChange={setStart} />
       <DateField label="Cierre operativo" value={end} disabled={!editable || saving} onChange={setEnd} />
     </div>
-    {!base && <div className="grid gap-3 sm:grid-cols-2">
-      {templates?.length ? <label className="grid gap-1 text-sm">Plantilla con parámetros vigentes
-        <select className={field} value={templateId} required onChange={event => setTemplateId(event.target.value)}>
-          <option value="">Elegí una plantilla</option>
-          {templates?.map(item => <option key={item.id} value={item.id}>
+    {!base && Boolean(templates?.length) && <label className="grid gap-1 text-sm">Plantilla (opcional)
+        <select className={field} value={templateId} disabled={saving} onChange={event => {
+          const value = event.target.value;
+          setTemplateId(value);
+          setParameterDraft(parameterInputs(templates?.find(item => item.id === value)?.parameters));
+        }}>
+          <option value="">Sin plantilla</option>
+          {templates?.filter(item => item.parameters).map(item => <option key={item.id} value={item.id}>
             {formatOperationalDate(item.start)} al {formatOperationalDate(item.end)}
           </option>)}
         </select>
-      </label> : <p className="text-sm text-slate-300">El primer período se crea con el monto de adelantos en cero.</p>}
-    </div>}
+        {templateId && <span className="text-slate-300" role="status">Los valores de la plantilla están en los campos de abajo. Podés editarlos antes de guardar.</span>}
+    </label>}
+    {showParameters && <fieldset className="grid gap-3 sm:grid-cols-2">
+      <legend className="mb-2 text-sm font-semibold">Parámetros del período</legend>
+      {parameterFields.map(({ key, label, step, max }) => <label key={key} className="grid gap-1 text-sm">
+        {label}
+        <input className={`${field} min-w-0 w-full`} type="number" min="0" max={max} step={step} required
+          disabled={!editable || saving} value={parameterDraft[key]}
+          onChange={event => setParameterDraft({ ...parameterDraft, [key]: event.target.value })} />
+      </label>)}
+    </fieldset>}
     <label className="grid gap-1 text-sm">Vencimiento de adelantos
       <input className={field} type="date" required disabled={!editable || saving} value={advanceDeadline}
         onChange={event => setAdvanceDeadline(event.target.value)} />
@@ -177,15 +216,17 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
     </dl>}
     {notice && <p role={notice.success ? 'status' : 'alert'} className={notice.success ? 'text-emerald-300' : 'text-red-300'}>{notice.message}</p>}
     {editable && <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={!valid || !validDeadline || !validExclusions || !changed || saving || confirmClose}
+      <button type="submit" disabled={!valid || !validDeadline || !validExclusions || !validParameters || !changed || saving || confirmClose}
         className="rounded bg-blue-700 px-4 py-2 text-sm font-medium disabled:opacity-50">{saving ? 'Guardando…' : 'Guardar configuración'}</button>
       {base && period && (base.start !== period.start || base.end !== period.end || base.advanceDeadline !== period.advanceDeadline ||
+          !samePeriodParameters(base.parameters, period.parameters) ||
           base.exclusions?.join(', ') !== period.exclusions?.join(', ')) &&
         <button type="button" className={field} onClick={() => {
         setBase(period); setStart(period.start); setEnd(period.end);
         setAdvanceDeadline(period.advanceDeadline ?? ''); setExclusionsText(period.exclusions?.join(', ') ?? '');
+        setParameterDraft(parameterInputs(period.parameters));
         setNotice(undefined);
-      }}>Cargar fechas vigentes</button>}
+      }}>Cargar configuración vigente</button>}
       {canClose && !confirmClose && <button type="button" className={field} disabled={saving}
         onClick={() => setConfirmClose(true)}>Cerrar período</button>}
     </div>}

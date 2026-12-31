@@ -17,6 +17,7 @@ type Seller = { id: string; team_id: string; name: string; individual_target: nu
 type Sale = { team_id: string; seller_id: string | null; brand: string; count: number };
 export type Report = {
   sales_coverage_certified?: boolean;
+  globalCantadas?: { total: number; withoutTeam: number; ticket: number | null; priced: number; daily: { day: string; units: number }[] };
   operations_metrics?: {team_id:string; seller_id:string|null; brand:string; approved:number; rejected:number; observed_deposits?:number}[];
   overview?: { roster: { active: number; covered: number; incomplete: number; uncovered: number }; ticket: number | null; priced: number; daily: { day: string; units: number }[] | null };
   teams: Team[];

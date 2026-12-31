@@ -22,11 +22,14 @@ export function AdministrativeOverview({ report, officialId, scoped, companyTarg
   const target = scoped ? scoped.target : companyTarget ?? (declared.length ? declared.reduce((sum, team) => sum + (team.target_override ?? 0), 0) : null);
   const { period, today, overview } = report;
   const roster = overview?.roster;
-  const m = overviewMetrics(period, today, target, report.sales);
+  const globalCantadas = scoped ? undefined : report.globalCantadas;
+  const m = overviewMetrics(period, today, target, globalCantadas ? [{ seller_id: null, count: globalCantadas.total }] : report.sales);
   const hint = declared.length + ' equipos con objetivo declarado';
   const projected = period.open ? m.projected : null;
   const difference = projected != null && target != null ? projected - target : null;
-  const daily = overview?.daily ?? [];
+  const daily = globalCantadas?.daily ?? overview?.daily ?? [];
+  const ticket = globalCantadas ? globalCantadas.ticket : overview?.ticket;
+  const priced = globalCantadas ? globalCantadas.priced : overview?.priced;
   const max = Math.max(1, ...daily.map(row => row.units));
   const span = Math.max(1, (Date.parse(period.end) - Date.parse(period.start)) / 86400000 + 1);
   return <section aria-label={scoped ? "Resumen del alcance seleccionado" : "Resumen de la empresa"} className="space-y-4 tabular-nums">
@@ -37,14 +40,15 @@ export function AdministrativeOverview({ report, officialId, scoped, companyTarg
           <span className="rounded-full bg-slate-950/50 px-3 py-1 text-xs font-medium text-sky-100">{m.status}</span>
         </div>
         <div className="my-5 flex flex-wrap items-end justify-between gap-4">
-          <div><strong className="text-5xl font-semibold tracking-tight text-white">{fmt(m.total)}</strong>
+          <div><strong className="text-5xl font-semibold tracking-tight text-white">{fmt(globalCantadas ? globalCantadas.total : m.total)}</strong>
             <p className="mt-2 text-sm text-slate-300">{scoped ? "Objetivo del alcance" : "Objetivo empresa"} · {fmt(target)}</p></div>
           <div className="text-right"><strong className="text-3xl text-cyan-300">{fmt(m.percent, '%')}</strong>
             <p className="text-sm text-slate-300">Alcanzado</p></div>
         </div>
         {m.percent != null ? <progress className="block h-3 w-full accent-cyan-400" aria-label="Avance del objetivo" max={100} value={Math.min(100, m.percent)} />
           : <p className="border-t border-slate-700 pt-2 text-sm text-slate-300">Avance sin calcular</p>}
-        <p className="mt-3 text-xs text-slate-300">{hint} · Operaciones sin caídas</p>
+        <p className="mt-3 text-xs text-slate-300">{hint} · {globalCantadas ? 'Cantadas registradas de Parte Diario, sin caídas' : 'Operaciones sin caídas'}</p>
+        {globalCantadas && <p className="mt-1 text-xs text-slate-300">{fmt(globalCantadas.withoutTeam)} pendientes de atribución a un equipo comercial</p>}
       </div>
       <div className={panel}>
         <h3 className="text-sm text-slate-300">{officialId ? 'Calendario operativo' : 'Mes calendario'}</h3>
@@ -62,7 +66,7 @@ export function AdministrativeOverview({ report, officialId, scoped, companyTarg
         ? roster.covered + ' con equipo válido · ' + roster.uncovered + ' sin equipo válido · ' + roster.incomplete + ' incompletos'
         : 'Sin padrón de Legajos disponible'} />}
       <Metric label="Vendedores con cero planes" value={fmt(sellersWithZeroPlans(report.sales_coverage_certified === true, report.sellers.map(row => row.id), report.sales))} hint={report.sales_coverage_certified ? 'Padrón del período' : 'Cobertura de ventas sin certificar'} />
-      {!scoped && <Metric label="Ticket promedio" value={overview?.ticket != null ? money.format(overview.ticket) : '—'} hint={overview?.priced ? 'Total cobrado positivo · ' + overview.priced + ' de ' + m.total + ' ventas' : 'Sin importes válidos'} />}
+      {!scoped && <Metric label="Ticket promedio" value={ticket != null ? money.format(ticket) : '—'} hint={priced ? 'Total cobrado positivo · ' + priced + ' de ' + m.total + ' ventas' : 'Sin importes válidos'} />}
     </dl>
     {daily.length > 1 && <figure className={panel}>
       <figcaption className="text-sm font-medium text-white">Planes por fecha de operación</figcaption>

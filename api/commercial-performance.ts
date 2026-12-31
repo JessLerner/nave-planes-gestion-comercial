@@ -61,12 +61,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
 
     const { actor } = context;
     const through = period.end < today ? period.end : today;
-    const [result, totalGoals] = await Promise.all([
+    const [result, totalGoals, globalCantadas] = await Promise.all([
       pool.query(commercialPerformanceQuery, [context.scope.teamIds, actor.role, actor.staffMemberId,
         context.scope.staffIds, period.start, through, period.open, selection === 'calendar' && month === today.slice(0, 7)]),
       period.id && actor.profileId && ['admin', 'direccion', 'gerente', 'supervisor'].includes(actor.role ?? '')
         ? pool.query('select * from naveplan_private.read_commercial_total_goals($1,$2) where now() is not null',
           [actor.profileId, period.id]).then(result => result.rows).catch(() => undefined)
+        : undefined,
+      actor.role === 'admin'
+        ? pool.query(globalCantadasQuery, [period.start, through]).then(({ rows }) => rows[0])
         : undefined,
     ]);
     const report = result.rows[0];
@@ -107,11 +110,35 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
         externalPresentations = { externalUndated, pending };
       }
     }
-    return res.status(200).json({ ...report, confirmations, externalPresentations, totalGoals, period, month, today, periods: configured.rows.map(({ id, start, end, closed }) => ({ id, start, end, closed })) });
+    return res.status(200).json({ ...report, confirmations, externalPresentations, totalGoals, globalCantadas, period, month, today, periods: configured.rows.map(({ id, start, end, closed }) => ({ id, start, end, closed })) });
   } catch {
     return res.status(503).json({ message: 'No se pudo consultar el alcance y los resultados comerciales.' });
   }
 }
+
+export const globalCantadasQuery = `
+  with confirmed as materialized (
+    select o.id, o.operation_date, o.total_collected, t.id is null as without_team
+    from public.sales_operations o
+    left join public.teams t on t.id = o.team_id and t.is_sales_team
+    where o.operation_date between $1::date and $2::date
+      and o.status <> 'caido' and o.cantada_state is null
+      and starts_with(o.external_id, 'app_control_operaciones:id_ventas:')
+      and exists (
+        select 1 from public.app_control_sale_receipts r
+        where r.operation_id = o.id and r.external_id = o.external_id
+      )
+  )
+  select count(*)::integer as total,
+    count(*) filter (where without_team)::integer as "withoutTeam",
+    round(avg(total_collected) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric), 2) as ticket,
+    count(*) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric)::integer as priced,
+    coalesce((select jsonb_agg(d order by d.day) from (
+      select operation_date::text as day, count(*)::integer as units
+      from confirmed group by operation_date
+    ) d), '[]') as daily
+  from confirmed
+`;
 
 const commercialPerformanceScope = `
       with scoped_teams as (

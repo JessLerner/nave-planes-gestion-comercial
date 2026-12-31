@@ -2,6 +2,9 @@ import { presentationMinuteFields, presentationCashFields, presentationReplaceme
 import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments, type PresentationPaymentLine, presentationPaymentCompany, presentationPaymentCompanyFields, presentationPaymentMethods } from '../src/types/presentation-payments';
 import type { ApiRequest, ApiResponse } from './lib/http';
 import { databasePool } from './lib/database';
+import { externalPresentationRows, type ExternalPresentationSource, type ScopedExternalOperation } from './lib/external-presentations';
+import { readScoringPresentationEvidence, type PresentationCandidate } from './lib/commercial-scoring-presentations';
+import type { ScoringSnapshotStore } from './lib/scoring-snapshot';
 import { getOperationalRole, verifySupabaseAccessToken } from './session';
 
 const pool = databasePool(process.env.POSTGRES_URL || process.env.DATABASE_URL || '');
@@ -231,7 +234,40 @@ export function parseCashPayments(value: unknown): PresentationCashPayments | nu
   return { amounts: input.amounts as Array<number | null>, reviewedTotal: input.reviewedTotal, lines: lines as PresentationPaymentLine[] | undefined, mercadoPagoFunding: funding === 'card' || funding === 'without_card' ? funding : undefined };
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
+export function createExternalPresentationSource(store: ScoringSnapshotStore): ExternalPresentationSource {
+  return async actorId => {
+    const { rows: [profile] } = await pool.query<{ staff_member_id: string | null }>(
+      "select staff_member_id from public.profiles where id=$1 and role='supervisor' and now() is not null", [actorId],
+    );
+    if (!profile?.staff_member_id) return null;
+    const candidateById = new Map<string, PresentationCandidate>();
+    const result = await readScoringPresentationEvidence(pool, store, {
+      id: actorId, role: 'supervisor', staff_member_id: profile.staff_member_id,
+    }, async () => {
+      const { rows } = await pool.query<PresentationCandidate>(
+        `select sale.id as "operationId", team.id as "teamId", sale.brand,
+          sale.subscription_number as sx, sale.model,
+          (select c.confirmed_at::text from presentation_private.effective_confirmations c
+            where c.operation_id=sale.id) as "internalConfirmedAt"
+        ${eligibleSales} and now() is not null`, [actorId],
+      );
+      for (const row of rows) candidateById.set(row.operationId, row);
+      return rows;
+    });
+    if (result.status !== 'available') return null;
+    return result.links.flatMap(link => {
+      const candidate = candidateById.get(link.operationId);
+      if (!candidate?.brand || !candidate.sx || link.internalConfirmedAt) return [];
+      return [{
+        operationId: link.operationId, brand: candidate.brand, subscription: candidate.sx,
+        scoringStatus: link.observedState, externalPresentedAt: link.externalPresentedAt,
+        internalConfirmedAt: link.internalConfirmedAt,
+      }];
+    });
+  };
+}
+
+export default async function handler(req: ApiRequest, res: ApiResponse, externalSource?: ExternalPresentationSource) {
   if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PATCH') return res.status(405).json({ success: false });
   const actor = await verifySupabaseAccessToken(req);
   if (!actor) return res.status(401).json({ success: false });
@@ -247,6 +283,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return res.status(200).json({ success: true, data: { rows: result.rows.slice(0, 50), more: result.rows.length > 50, canReturn: role === 'admin' } });
   }
   if (role !== 'supervisor') return res.status(403).json({ success: false });
+  const externalListing = req.method === 'GET' && req.query?.view === 'external';
+  if (req.method === 'POST' && req.query?.view === 'external-replacement') return res.status(403).json({ success: false });
+  if (externalListing && !externalSource) return res.status(200).json({ success: true, data: null });
   const linking = req.method === 'POST';
   const saving = req.method === 'PATCH';
   const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
@@ -263,6 +302,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0 || revision > 2147483646
   ))) return res.status(400).json({ success: false });
   try {
+    if (externalListing && externalSource) {
+      const evidence = await externalSource(actor.id);
+      if (!evidence) return res.status(200).json({ success: true, data: null });
+      const ids = [...new Set(evidence.map(link => link.operationId))].filter(operationId => operationIdPattern.test(operationId));
+      const { rows } = await pool.query<ScopedExternalOperation>(
+        freshDetailSale.replace('sale.id = $2', 'sale.id = any($2::uuid[])'), [actor.id, ids]);
+      return res.status(200).json({ success: true, data: externalPresentationRows(evidence, rows) });
+    }
     if (saving) {
       let clearReceipts = false;
       if (details?.cashPayments !== undefined) {

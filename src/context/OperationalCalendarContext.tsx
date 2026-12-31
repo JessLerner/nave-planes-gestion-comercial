@@ -5,7 +5,9 @@ import type { OperationalPeriod } from '../utils/operationalCalendar';
 
 type CalendarContext = {
   today: string; month: string; periodId: string; periods: OperationalPeriod[]; selected: OperationalPeriod | undefined;
+  activePeriod: OperationalPeriod | undefined;
   error: string | undefined; loading: boolean; version: number;
+  returnToCurrent: () => void;
   setMonth: (month: string) => void; setPeriodId: (id: string) => void;
   selectOfficial: (period: OperationalPeriod) => void; refresh: () => void; acceptSave: (period: OperationalPeriod) => void;
 };
@@ -16,10 +18,10 @@ export function OperationalCalendarProvider({ children }: { children: ReactNode 
   const token = session?.access_token;
   const [today, setToday] = useState(() => argentinaDate());
   const [monthChoice, setMonthChoice] = useState('');
-  const [selection, setSelection] = useState<{ month: string; id: string }>();
+  const [selectionId, setSelectionId] = useState('');
   const [version, setVersion] = useState(0);
   const [snapshot, setSnapshot] = useState<{ token: string; periods: OperationalPeriod[]; error?: string }>();
-  const month = monthChoice || today.slice(0, 7);
+  const currentMonth = today.slice(0, 7);
 
   useEffect(() => {
     const update = () => setToday(argentinaDate());
@@ -45,26 +47,33 @@ export function OperationalCalendarProvider({ children }: { children: ReactNode 
 
   const current = snapshot?.token === token ? snapshot : undefined;
   const periods = current?.periods ?? [];
+  const explicitPeriod = periods.find(period => period.id === selectionId);
+  const month = monthChoice || (explicitPeriod && !(explicitPeriod.start <= today && today <= explicitPeriod.end)
+    ? explicitPeriod.start.slice(0, 7) : currentMonth);
   const bounds = commercialMonthBounds(month);
   const candidates = bounds ? periods.filter(period => period.start <= bounds.end && period.end >= bounds.start) : [];
-  const selectionId = selection?.month === month ? selection.id : '';
-  const periodId = selectionId === 'calendar' || candidates.some(period => period.id === selectionId) ? selectionId : '';
-  const selected = selectCommercialPeriod(month, today, candidates, periodId || undefined);
+  const periodId = selectionId === 'calendar' ? selectionId : explicitPeriod?.id ?? '';
+  const activePeriod = selectCommercialPeriod(currentMonth, today, periods);
+  const selected = selectionId ? explicitPeriod
+    : monthChoice ? selectCommercialPeriod(month, today, candidates) : activePeriod;
+  const returnToCurrent = () => { setMonthChoice(''); setSelectionId(''); };
   const refresh = () => setVersion(value => value + 1);
   const selectOfficial = (period: OperationalPeriod) => {
-    const current = today.slice(0, 7);
-    const selectedMonth = period.start.slice(0, 7) <= current && current <= period.end.slice(0, 7) ? current : period.start.slice(0, 7);
-    setMonthChoice(selectedMonth);
-    setSelection({ month: selectedMonth, id: period.id });
+    setMonthChoice('');
+    setSelectionId(period.id);
   };
 
   return <Calendar.Provider value={{
-    today, month, periodId, periods, selected, error: current?.error, loading: !current, version,
-    setMonth: month => { setMonthChoice(month); setSelection(undefined); },
-    setPeriodId: id => setSelection({ month, id }), selectOfficial, refresh,
+    today, month, periodId, periods, selected, activePeriod, returnToCurrent,
+    error: current?.error, loading: !current, version,
+    setMonth: month => { setMonthChoice(month); setSelectionId(''); },
+    setPeriodId: id => setSelectionId(id), selectOfficial, refresh,
     acceptSave: period => {
-      if (token) setSnapshot(value => ({ token, periods: [period, ...(value?.periods ?? []).filter(item => item.id !== period.id)] }));
-      selectOfficial(period);
+      if (token) setSnapshot(value => {
+        if (value?.token !== token) return value;
+        return { token, periods: [period, ...value.periods.filter(item => item.id !== period.id)]
+          .sort((first, second) => second.start.localeCompare(first.start)) };
+      });
       window.dispatchEvent(new Event('naveplan:calendar-updated'));
       refresh();
     },

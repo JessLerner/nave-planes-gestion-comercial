@@ -14,35 +14,43 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
   const ref = useRef<HTMLDialogElement>(null);
   const calendar = useOperationalCalendar();
   const { session, user } = useAuth();
-  const [id, setId] = useState('');
+  const [createRequested, setCreateRequested] = useState(false);
   const [created, setCreated] = useState(false);
   const canEdit = user?.role === 'admin' || user?.role === 'direccion';
   const firstPeriod = canEdit && !calendar.loading && !calendar.error && calendar.periods.length === 0;
-  const creating = id === 'new' || firstPeriod;
-  const period = creating ? undefined : calendar.periods.find(item => item.id === id) ?? calendar.selected;
+  const creating = canEdit && (createRequested || firstPeriod);
+  const period = creating ? undefined : calendar.selected;
+  const close = () => {
+    setCreateRequested(false);
+    setCreated(false);
+    onClose();
+  };
   useEffect(() => {
     const dialog = ref.current;
     if (isOpen && !dialog?.open) dialog?.showModal();
     if (!isOpen && dialog?.open) dialog.close();
   }, [isOpen]);
 
-  return <dialog ref={ref} aria-labelledby="operational-calendar-title" onCancel={onClose}
+  return <dialog ref={ref} aria-labelledby="operational-calendar-title" onCancel={close}
     className="m-auto max-h-[90dvh] w-[min(94vw,36rem)] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-4 text-white backdrop:bg-black/75 sm:p-6">
     {isOpen && <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <h2 className="text-lg font-semibold" id="operational-calendar-title">Calendario operativo</h2>
-        <button type="button" onClick={onClose} className={field} aria-label="Cerrar calendario">✕</button>
+        <button type="button" onClick={close} className={field} aria-label="Cerrar calendario">✕</button>
       </div>
       {calendar.loading && <p role="status">Consultando períodos…</p>}
       {calendar.error && <p role="alert">{calendar.error} <button type="button" className="underline" onClick={calendar.refresh}>Reintentar</button></p>}
       {!calendar.loading && !calendar.error && <label className="grid gap-1 text-sm">
         Período oficial
-        <select className={field} value={creating ? 'new' : period?.id ?? ''} onChange={event => {
-          setId(event.target.value); setCreated(false);
-          const chosen = calendar.periods.find(item => item.id === event.target.value);
+        <select className={field} value={creating ? 'new' : calendar.periodId} onChange={event => {
+          const value = event.target.value;
+          setCreateRequested(value === 'new');
+          setCreated(false);
+          if (!value) calendar.returnToCurrent();
+          const chosen = calendar.periods.find(item => item.id === value);
           if (chosen) calendar.selectOfficial(chosen);
         }}>
-          <option value="">Elegí un período</option>
+          <option value="">{calendar.activePeriod ? 'Período vigente (automático)' : 'Sin período vigente'}</option>
           {canEdit && <option value="new">Crear período</option>}
           {calendar.periods.map(item => <option key={item.id} value={item.id}>
             {formatOperationalDate(item.start)} al {formatOperationalDate(item.end)} · {states[periodState(item, calendar.today)]}
@@ -50,10 +58,12 @@ export function CalendarConfigModal({ isOpen, onClose }: CalendarConfigModalProp
         </select>
       </label>}
       {!calendar.loading && !calendar.error && !calendar.periods.length && <p>No hay períodos oficiales configurados.</p>}
-      {created && <p role="status" className="text-emerald-300">Período creado en Supabase.</p>}
+      {created && <p role="status" className="text-emerald-300">Período creado.</p>}
       {creating && canEdit && <PeriodDates key="new" today={calendar.today} token={session?.access_token ?? ''}
         templates={calendar.periods} editable onSaved={saved => {
-          calendar.acceptSave(saved); setId(saved.id); setCreated(true);
+          calendar.acceptSave(saved);
+          setCreateRequested(false);
+          setCreated(true);
         }} onConflict={calendar.refresh} />}
       {period && <PeriodDates key={period.id}
         period={period} today={calendar.today} token={session?.access_token ?? ''}
@@ -100,7 +110,7 @@ function PeriodDates({ period, templates, today, token, editable, onSaved, onCon
       setStart(payload.period.start);
       setEnd(payload.period.end);
       onSaved(payload.period);
-      setNotice({ success: true, message: 'Fechas guardadas en Supabase.' });
+      setNotice({ success: true, message: 'Fechas guardadas.' });
     } catch {
       setNotice({ success: false, message: 'El servidor no confirmó el guardado.' });
     } finally {

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
-import { formatOperationalDate } from '../../utils/operationalCalendar';
+import { formatOperationalDate, periodState } from '../../utils/operationalCalendar';
 import { AccountSettingsModal } from '../../auth/AccountSettingsModal';
 
 interface HeaderProps {
@@ -43,7 +43,7 @@ export const Header: React.FC<HeaderProps> = ({
     sellers,
   } = useApp();
   const { signOut } = useAuth();
-  const { selected, loading } = useOperationalCalendar();
+  const { selected, today, loading, error } = useOperationalCalendar();
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
@@ -166,7 +166,11 @@ export const Header: React.FC<HeaderProps> = ({
             <Calendar className="w-3.5 h-3.5 text-blue-400" />
             <span className="hidden sm:inline">{selected
               ? formatOperationalDate(selected.start) + '–' + formatOperationalDate(selected.end)
-              : loading ? 'Calendario' : 'Sin período oficial'}</span>
+              : loading ? 'Calendario' : error ? 'Calendario no disponible' : 'Sin período vigente'}</span>
+            {selected && periodState(selected, today) === 'closed' &&
+              <span className="text-amber-300">Histórico</span>}
+            {selected && periodState(selected, today) === 'future' &&
+              <span className="text-sky-300">Futuro</span>}
             <Settings className="w-3 h-3 text-slate-400 ml-1" />
           </button>
         )}

@@ -64,3 +64,19 @@ test('octubre sólo aparece en diciembre si existe un período oficial que realm
     start: october.start, end: october.end, target: october.target, open: false,
   });
 });
+
+test('el 2 de enero se abre el nuevo período por fecha argentina, sin recuperar diciembre automáticamente', () => {
+  const december = { id: 'december', start: '2026-11-30', end: '2026-12-30', target: 6 };
+  const january = { id: 'january', start: '2027-01-02', end: '2027-01-29', target: 7 };
+  const periods = [january, december];
+  const beforeOpening = argentinaDate(new Date('2027-01-02T02:59:59Z'));
+  const atOpening = argentinaDate(new Date('2027-01-02T03:00:00Z'));
+
+  assert.equal(resolveCommercialPeriod('2027-01', beforeOpening, periods).target, null);
+  assert.deepEqual(resolveCommercialPeriod('2027-01', atOpening, periods), {
+    start: january.start, end: january.end, target: january.target, open: true,
+  });
+  assert.deepEqual(resolveCommercialPeriod('2026-12', atOpening, periods, december.id), {
+    start: december.start, end: december.end, target: december.target, open: false,
+  });
+});

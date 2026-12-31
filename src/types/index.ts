@@ -188,7 +188,7 @@ export interface MonthlyConfig {
   working_days: number;
   min_sales_for_advance: number;
   max_advance_amount: number;
-  advance_deadline_day: number;
+  advance_deadline: string | null;
   default_team_target_per_seller: number;
 }
 

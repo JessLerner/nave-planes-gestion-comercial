@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import {
   Briefcase,
   DollarSign,
@@ -17,7 +18,8 @@ import {
   Check,
 } from 'lucide-react';
 import { Candidate, WageAdvance, Seller } from '../../types';
-import { formatARS, validateAdvanceEligibility } from '../../utils/businessLogic';
+import { countSalesForAdvances, formatARS, validateAdvanceEligibility } from '../../utils/businessLogic';
+import { formatOperationalDate } from '../../utils/operationalCalendar';
 import { LegajosDirectory } from './LegajosDirectory';
 import { HistoricalResources, TurnoverMetrics } from './TurnoverPanels';
 import { IncorporationPanel } from './IncorporationPanel';
@@ -39,13 +41,17 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
     wageAdvances,
     candidates,
     monthlyConfig,
-    salesBySeller,
+    operations,
     currentUser,
     requestAdvance,
     reviewAdvance,
     updateCandidateStage,
     updateCandidateDocs,
   } = useApp();
+  const { today, activePeriod } = useOperationalCalendar();
+  const advanceDeadline = activePeriod?.id === monthlyConfig.id ? monthlyConfig.advance_deadline : null;
+  const salesBySeller = useMemo(() => countSalesForAdvances(operations, monthlyConfig.start_date, today),
+    [operations, monthlyConfig.start_date, today]);
 
   const [activeSubTab, setActiveSubTab] = useState<HrSubTab>(initialSubTab);
   useEffect(() => setActiveSubTab(initialSubTab), [initialSubTab]);
@@ -78,7 +84,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
   useEffect(() => {
     if (targetSellerId && !selectedSeller) setTargetSellerId('');
   }, [targetSellerId, selectedSeller]);
-  const selectedSellerSales = selectedSeller ? (salesBySeller[selectedSeller.id] || 0) : 0;
+  const selectedSellerSales = selectedSeller ? (salesBySeller.get(selectedSeller.id) ?? 0) : 0;
 
   // Live validation preview
   const liveValidation = validateAdvanceEligibility(
@@ -86,13 +92,13 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
     monthlyConfig.min_sales_for_advance,
     requestAmount,
     monthlyConfig.max_advance_amount,
-    14, // Simulated day 14 (within monthly deadline day 15)
-    monthlyConfig.advance_deadline_day
+    today,
+    advanceDeadline
   );
 
   const handleAdvanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSeller) return;
+    if (!selectedSeller || !liveValidation.eligible) return;
     const res = await requestAdvance(targetSellerId, requestAmount, requestReason);
     setRequestFeedback({
       success: res.success,
@@ -110,7 +116,51 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
 
   // Supervisión sólo ingresa al circuito de incorporación; el resto de RRHH
   // conserva sus permisos y pantallas existentes para los roles autorizados.
-  if (isSupervisor) return <div className="space-y-6"><div className="rounded-xl border border-slate-800 bg-slate-900 p-5"><h2 className="text-xl font-bold text-white">Gestión de personal</h2><p className="mt-1 text-xs text-slate-400">Solicitudes de incorporación, avisos de baja y adelantos de tu equipo.</p></div><div className="flex gap-2 border-b border-slate-800 pb-2 text-xs"><button onClick={()=>setActiveSubTab('incorporations')} className={`rounded-lg px-4 py-2 ${activeSubTab==='incorporations'?'bg-blue-600 text-white':'text-slate-400'}`}>Incorporaciones</button><button onClick={()=>setActiveSubTab('departures')} className={`rounded-lg px-4 py-2 ${activeSubTab==='departures'?'bg-amber-600 text-white':'text-slate-400'}`}>Avisos de baja</button><button onClick={()=>setActiveSubTab('advances')} className={`rounded-lg px-4 py-2 ${activeSubTab==='advances'?'bg-blue-600 text-white':'text-slate-400'}`}>Adelantos</button></div>{activeSubTab==='departures'?<DepartureNoticesPanel/>:activeSubTab==='advances'?<div className="rounded-xl border border-slate-800 bg-slate-900 p-4"><h3 className="font-bold text-white">Solicitud de adelanto</h3><form onSubmit={handleAdvanceSubmit} className="mt-3 grid gap-3 md:grid-cols-2"><select value={targetSellerId} onChange={event=>setTargetSellerId(event.target.value)} className="rounded border border-slate-700 bg-slate-950 p-2 text-sm">{visibleSellers.map(seller=><option key={seller.id} value={seller.id}>{seller.name}</option>)}</select><input type="number" value={requestAmount} onChange={event=>setRequestAmount(Number(event.target.value))} className="rounded border border-slate-700 bg-slate-950 p-2 text-sm"/><textarea value={requestReason} onChange={event=>setRequestReason(event.target.value)} placeholder="Motivo" className="rounded border border-slate-700 bg-slate-950 p-2 text-sm md:col-span-2"/><button className="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Solicitar adelanto</button>{requestFeedback&&<p className={requestFeedback.success?'text-emerald-300':'text-amber-300'}>{requestFeedback.msg}</p>}</form></div>:<IncorporationPanel/>}</div>;
+  if (isSupervisor) {
+    const tabs = [
+      { id: 'incorporations', label: 'Incorporaciones' },
+      { id: 'departures', label: 'Avisos de baja' },
+      { id: 'advances', label: 'Adelantos' },
+    ] as const;
+    return <div className="space-y-6">
+      <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+        <h2 className="text-xl font-bold text-white">Gestión de personal</h2>
+        <p className="mt-1 text-xs text-slate-400">Solicitudes de incorporación, avisos de baja y adelantos de tu equipo.</p>
+      </div>
+      <div className="flex gap-2 border-b border-slate-800 pb-2 text-xs">
+        {tabs.map(tab => <button key={tab.id} onClick={() => setActiveSubTab(tab.id)}
+          className={`rounded-lg px-4 py-2 ${activeSubTab === tab.id ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>
+          {tab.label}
+        </button>)}
+      </div>
+      {activeSubTab === 'departures' && <DepartureNoticesPanel />}
+      {activeSubTab !== 'departures' && activeSubTab !== 'advances' && <IncorporationPanel />}
+      {activeSubTab === 'advances' && <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+        <h3 className="font-bold text-white">Solicitud de adelanto</h3>
+        <form onSubmit={handleAdvanceSubmit} className="mt-3 grid gap-3 md:grid-cols-2">
+          <select aria-label="Vendedor" value={targetSellerId} onChange={event => setTargetSellerId(event.target.value)}
+            className="rounded border border-slate-700 bg-slate-950 p-2 text-sm">
+            <option value="">Elegí un vendedor</option>
+            {visibleSellers.map(seller => <option key={seller.id} value={seller.id}>{seller.name}</option>)}
+          </select>
+          <input aria-label="Importe solicitado" type="number" value={requestAmount}
+            onChange={event => setRequestAmount(Number(event.target.value))}
+            className="rounded border border-slate-700 bg-slate-950 p-2 text-sm" />
+          <textarea value={requestReason} onChange={event => setRequestReason(event.target.value)} placeholder="Motivo"
+            className="rounded border border-slate-700 bg-slate-950 p-2 text-sm md:col-span-2" />
+          {(!advanceDeadline || (selectedSeller && !liveValidation.eligible)) &&
+            <p role="status" className="text-amber-300 md:col-span-2">
+              {!advanceDeadline ? 'No hay un período vigente para solicitar adelantos.' : liveValidation.reasons.join(' ')}
+            </p>}
+          <button disabled={!selectedSeller || !liveValidation.eligible}
+            className="rounded bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+            Solicitar adelanto
+          </button>
+          {requestFeedback && <p className={requestFeedback.success ? 'text-emerald-300' : 'text-amber-300'}>{requestFeedback.msg}</p>}
+        </form>
+      </div>}
+    </div>;
+  }
 
   return (
     <div className="space-y-6">
@@ -125,7 +175,9 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
             Gestión de Nómina, Rotación & Adelantos de Sueldo
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            <strong className="text-emerald-400">Regla estricta de Adelanto:</strong> Mínimo de <strong className="text-white">{monthlyConfig.min_sales_for_advance} ventas cerradas</strong> registradas a la fecha límite mensual (día {monthlyConfig.advance_deadline_day}) · Tope máx: {formatARS(monthlyConfig.max_advance_amount)}.
+            {advanceDeadline ? <>Mínimo de <strong className="text-white">{monthlyConfig.min_sales_for_advance} ventas cerradas</strong> ·
+              Vencimiento {formatOperationalDate(advanceDeadline)} · Tope {formatARS(monthlyConfig.max_advance_amount)}.</>
+              : 'No hay un período vigente para solicitar adelantos.'}
           </p>
         </div>
 
@@ -215,17 +267,17 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
                 )}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                Tope máximo por asesor: {formatARS(monthlyConfig.max_advance_amount)}
+                Tope máximo por asesor: {advanceDeadline ? formatARS(monthlyConfig.max_advance_amount) : '—'}
               </div>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-              <div className="text-xs text-slate-400">Vendedores Aptos (≥ 2 ventas)</div>
+              <div className="text-xs text-slate-400">Vendedores que alcanzaron el mínimo de ventas</div>
               <div className="text-2xl font-bold text-blue-400 font-mono mt-1">
-                {visibleSellers.filter(s => s.active && (salesBySeller[s.id] || 0) >= monthlyConfig.min_sales_for_advance).length}
+                {advanceDeadline ? visibleSellers.filter(s => s.active && (salesBySeller.get(s.id) ?? 0) >= monthlyConfig.min_sales_for_advance).length : '—'}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                {visibleSellers.filter(s => s.active && (salesBySeller[s.id] || 0) < monthlyConfig.min_sales_for_advance).length} vendedores en 0 o 1 venta (bloqueados)
+                {advanceDeadline && <>{visibleSellers.filter(s => s.active && (salesBySeller.get(s.id) ?? 0) < monthlyConfig.min_sales_for_advance).length} debajo del mínimo de {monthlyConfig.min_sales_for_advance} ventas</>}
               </div>
             </div>
           </div>
@@ -238,7 +290,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
                 <span>Registro de Solicitudes de Adelanto & Dictamen de RRHH</span>
               </h3>
               <div className="text-xs text-slate-400">
-                Fecha de corte mensual: <span className="text-white font-mono">Día {monthlyConfig.advance_deadline_day}</span>
+                Vencimiento: <span className="text-white font-mono">{advanceDeadline ? formatOperationalDate(advanceDeadline) : '—'}</span>
               </div>
             </div>
 
@@ -471,7 +523,7 @@ export const HrAndAdvancesModule: React.FC<HrAndAdvancesModuleProps> = ({ initia
                 >
                   <option value="">Seleccioná un vendedor activo</option>
                   {visibleSellers.filter(s => s.active).map(s => {
-                    const salesCount = salesBySeller[s.id] || 0;
+                    const salesCount = salesBySeller.get(s.id) ?? 0;
                     return (
                       <option key={s.id} value={s.id}>
                         {s.name} ({salesCount} ventas cerradas)

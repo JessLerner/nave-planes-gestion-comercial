@@ -61,7 +61,7 @@ export const DEFAULT_MONTHLY_CONFIG: MonthlyConfig = {
   working_days: 0,
   min_sales_for_advance: 2,
   max_advance_amount: 350000,
-  advance_deadline_day: 15,
+  advance_deadline: null,
   default_team_target_per_seller: 4,
 };
 

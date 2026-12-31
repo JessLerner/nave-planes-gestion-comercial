@@ -5,19 +5,16 @@ import {
   calculateWorkingDays,
   calculatePacing,
   canPresentToFactory,
+  countSalesForAdvances,
   validateAdvanceEligibility,
 } from './businessLogic';
+import { argentinaDate } from './commercialPeriod';
 
-test('calculateTeamTarget enforces Max(15, defaultTarget * activeSellers)', () => {
-  // 1 active seller with default 4 = 4 -> should be clamped to 15
-  assert.equal(calculateTeamTarget(4, 1), 15);
-  // 3 active sellers with default 4 = 12 -> clamped to 15
-  assert.equal(calculateTeamTarget(4, 3), 15);
-  // 5 active sellers with default 4 = 20 -> 20 (> 15)
+test('la meta sugerida usa la base configurada y conserva la meta explícita', () => {
+  assert.equal(calculateTeamTarget(1, 8), 8);
+  assert.equal(calculateTeamTarget(0, 8), 0);
   assert.equal(calculateTeamTarget(4, 5), 20);
-  // 8 active sellers with default 3.5 = 28
   assert.equal(calculateTeamTarget(3.5, 8), 28);
-  // Manual override by Gerencia takes precedence if set
   assert.equal(calculateTeamTarget(4, 2, 25), 25);
 });
 
@@ -48,22 +45,41 @@ test('canPresentToFactory strictly validates scoring approval', () => {
 
 test('validateAdvanceEligibility enforces minimum 2 sales and deadline parameters', () => {
   // Seller has 1 sale (< 2 sales required) -> rejected
-  const res1 = validateAdvanceEligibility(1, 2, 200000, 300000, 10, 15);
+  const res1 = validateAdvanceEligibility(1, 2, 200000, 300000, '2027-01-10', '2027-01-15');
   assert.equal(res1.eligible, false);
   assert.match(res1.reasons[0], /1 venta/);
 
   // Seller has 2 sales, within deadline (day 12 <= day 15), amount within max -> approved
-  const res2 = validateAdvanceEligibility(2, 2, 250000, 300000, 12, 15);
+  const res2 = validateAdvanceEligibility(2, 2, 250000, 300000, '2027-01-12', '2027-01-15');
   assert.equal(res2.eligible, true);
   assert.equal(res2.reasons.length, 0);
 
   // Seller has 4 sales, but exceeds max amount -> rejected
-  const res3 = validateAdvanceEligibility(4, 2, 400000, 300000, 10, 15);
+  const res3 = validateAdvanceEligibility(4, 2, 400000, 300000, '2027-01-10', '2027-01-15');
   assert.equal(res3.eligible, false);
   assert.match(res3.reasons[0], /supera el límite máximo/);
 
   // Seller has 3 sales, but past monthly deadline -> rejected
-  const res4 = validateAdvanceEligibility(3, 2, 150000, 300000, 18, 15);
+  const res4 = validateAdvanceEligibility(3, 2, 150000, 300000, '2027-01-18', '2027-01-15');
   assert.equal(res4.eligible, false);
-  assert.match(res4.reasons[0], /venció el día 15/);
+  assert.match(res4.reasons[0], /venció el 15\/01\/2027/);
+});
+
+test('el vencimiento incluye todo el día argentino y compara la fecha completa', () => {
+  const eligible = (instant: string, deadline: string | null) =>
+    validateAdvanceEligibility(1, 1, 250000, 500000, argentinaDate(new Date(instant)), deadline).eligible;
+  assert.equal(eligible('2027-01-16T02:59:59Z', '2027-01-15'), true);
+  assert.equal(eligible('2027-01-16T03:00:00Z', '2027-01-15'), false);
+  assert.equal(eligible('2027-02-01T03:00:00Z', '2027-01-15'), false);
+  assert.equal(eligible('2027-01-05T03:00:00Z', null), false);
+});
+
+test('el conteo para adelantos usa ventas del período hasta la fecha de solicitud', () => {
+  const operations = [
+    { seller_id: 'v', date: '2026-12-30', status: 'pending_scoring' },
+    { seller_id: 'v', date: '2027-01-05T00:00:00.000Z', status: 'pending_scoring' },
+    { seller_id: 'v', date: '2027-01-05', status: 'caido' },
+    { seller_id: 'v', date: '2027-01-06', status: 'pending_scoring' },
+  ] as const;
+  assert.equal(countSalesForAdvances(operations, '2027-01-01', '2027-01-05').get('v'), 1);
 });

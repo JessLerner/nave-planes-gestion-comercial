@@ -275,11 +275,13 @@ function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpe
   const teamRows = orderedTeams.map(team => {
     const size = sellers.filter(seller => seller.team_id === team.id).length;
     const totalGoal = effectiveTeamTotalGoal(report.totalGoals ?? [], team.id);
-    const activeSellerTarget = goalControls && goalData && period.open && team.id !== 'exception'
-      ? salesTeamTarget(report.sellers.filter(seller => seller.team_id === team.id)
-        .map(seller => revisions.get(team.id + '/' + seller.id)?.value)) : null;
+    const sellerTargets = goalControls && goalData && period.open && team.id !== 'exception'
+      ? report.sellers.filter(seller => seller.team_id === team.id)
+        .map(seller => revisions.get(team.id + '/' + seller.id)?.value)
+      : [];
+    const activeSellerTarget = sellerTargets.some(value => value != null) ? salesTeamTarget(sellerTargets) : null;
     const target = sellerId ? null : totalGoal ?? (goalControls ? activeSellerTarget : configuredTarget(team.target_override));
-    const suggested = !goalControls && !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
+    const suggested = !sellerId && period.open && period.target !== null && size > 0 && team.id !== 'exception' && target === null
       ? calculateTeamTarget(period.target, size) : null;
     return { ...team, size, target, suggested, sales: count(sales.filter(sale => sale.team_id === team.id)) };
   });

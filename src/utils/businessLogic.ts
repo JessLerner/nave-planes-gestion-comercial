@@ -1,9 +1,8 @@
-import { ScoringStatus, BrandType, LeadSource } from '../types';
+import { ScoringStatus, BrandType, LeadSource, type SalesOperation } from '../types';
+import { formatOperationalDate } from './operationalCalendar';
 
 /**
- * Calculates Team Ideal Target according to business rule:
- * Objetivo Equipo = Max(15, Objetivo General Configurado * N° Vendedores Activos del Equipo)
- * Or user override if configured by Gerencia.
+ * Uses the configured team target or suggests one from the active seller count.
  */
 export function calculateTeamTarget(
   defaultTargetPerSeller: number,
@@ -13,8 +12,7 @@ export function calculateTeamTarget(
   if (targetOverride && targetOverride > 0) {
     return targetOverride;
   }
-  const calculated = Math.round(defaultTargetPerSeller * activeSellersCount);
-  return Math.max(15, calculated);
+  return Math.round(defaultTargetPerSeller * activeSellersCount);
 }
 
 /**
@@ -118,19 +116,29 @@ export function canPresentToFactory(scoringStatus: ScoringStatus): boolean {
   return scoringStatus === 'approved';
 }
 
-/**
- * STRICT BUSINESS RULE:
- * Advance eligibility verification:
- * Seller MUST have at least 2 closed sales (or configured minimum) by deadline.
- * Requested amount must not exceed max amount.
- */
+export function countSalesForAdvances(
+  operations: readonly Pick<SalesOperation, 'date' | 'seller_id' | 'status'>[],
+  startDate: string,
+  requestDate: string,
+) {
+  const counts = new Map<string, number>();
+  for (const operation of operations) {
+    const date = operation.date.slice(0, 10);
+    if (operation.seller_id && operation.status !== 'caido' && date >= startDate && date <= requestDate) {
+      counts.set(operation.seller_id, (counts.get(operation.seller_id) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/** Checks the configured sales minimum, amount cap, and inclusive deadline. */
 export function validateAdvanceEligibility(
   sellerSalesCount: number,
   minSalesRequired: number,
   requestedAmount: number,
   maxAdvanceAmount: number,
-  requestDay: number,
-  deadlineDay: number
+  requestDate: string,
+  deadline: string | null
 ): {
   eligible: boolean;
   reasons: string[];
@@ -153,9 +161,11 @@ export function validateAdvanceEligibility(
     reasons.push('El monto solicitado debe ser mayor a 0.');
   }
 
-  if (requestDay > deadlineDay) {
+  if (!deadline) {
+    reasons.push('No hay un período vigente para solicitar adelantos.');
+  } else if (requestDate > deadline) {
     reasons.push(
-      `La fecha límite mensual para solicitar adelantos venció el día ${deadlineDay} del mes operativo.`
+      `El plazo para solicitar adelantos venció el ${formatOperationalDate(deadline)}.`
     );
   }
 

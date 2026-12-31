@@ -76,6 +76,26 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
       assert.ok(!foreign.sellers.some((row: { id: string }) => row.id === zeroSeller));
     }
 
+    const additional = Array.from({length: 12}, (_, index) => id(100 + index));
+    await db.query(`
+      insert into staff_members(id,role_id,full_name,active)
+      select staff_id,3,'Integrante del padrón',true from unnest($1::uuid[]) as members(staff_id);
+    `,[additional]);
+    await db.query(`
+      insert into sellers(id,team_id,full_name,active,staff_member_id)
+      select staff_id,$2,'Integrante del padrón',true,staff_id from unnest($1::uuid[]) as members(staff_id);
+    `,[additional,teamA]);
+    await db.query(`
+      insert into roster_change_log(entity_type,entity_id,after_value,created_at)
+      select 'staff_member',staff_id,jsonb_build_object('team_id',$2::uuid,'supervisor_staff_id',$3::uuid,
+        'role_id',3,'active',true,'incomplete',null),'2026-11-20'
+      from unnest($1::uuid[]) as members(staff_id);
+    `,[[exception,...additional],teamA,supervisorA]);
+    const historical = await read('supervisor',supervisorA,[teamA],[supervisorA,zeroStaff,exception,...additional],false,false,'historical');
+    assert.equal(historical.sellers.length,14);
+    assert.equal(historical.sellers.filter((row: { id: string }) => row.id === sellerB).length,1);
+    assert.equal(historical.sales.find((row: { seller_id: string }) => row.seller_id === sellerB)?.count,1);
+
     const fromA = await read('gerente', managerA, [teamA], [supervisorA], true);
     assert.deepEqual(fromA.sales, []);
     const fromB = await read('gerente', managerB, [teamB], [supervisorB, transferred, exception], true);

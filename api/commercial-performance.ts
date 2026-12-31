@@ -261,7 +261,7 @@ const commercialPerformanceScope = `
         select * from current_sellers where $7::boolean or ($2::text = 'supervisor' and $9::text = 'future')
         union
         select * from historical_supervision_sellers
-        union all
+        union
         select distinct s.id, sales.team_id, s.name, null::integer as individual_target
         from sales
         join visible_sellers s on s.id = sales.seller_id

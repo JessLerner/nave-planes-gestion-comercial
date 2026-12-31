@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationReplacementFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
 import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments as CashPayments, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
+import type { ExternalPresentationRow } from '../../types/external-presentations';
 
 type Sale = { client_name?: string; id: string; external_id: string; operation_date: string; brand: string };
 type ContractIdentityField = 'contractHolder' | 'contractNumber';
@@ -956,6 +957,7 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
   const [refresh, setRefresh] = useState(0);
   const { data, error } = useSaleRead<Sale[]>(endpoint + '?view=drafts&v=' + refresh, token);
   const confirmed = useSaleRead<Array<Sale & { confirmed_at: string; sales_minute_revision: number }>>(endpoint + '?view=confirmed&v=' + refresh, token);
+  const external = useSaleRead<ExternalPresentationRow[] | null>(endpoint + '?view=external&v=' + refresh, token);
   const [search, setSearch] = useState('');
   const [id, setId] = useState(initialId ?? '');
   const [replace, setReplace] = useState<{ id: string; sales_minute_revision: number }>();
@@ -1004,6 +1006,18 @@ function Selector({ token, initialId, onBack }: { token: string; initialId?: str
         </li>)}
       </ul>}
     </details>
+    {external.data && <details className="space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+      <summary className="cursor-pointer font-semibold">Presentadas externas</summary>
+      {!external.data.length && <p>No hay presentaciones externas acreditadas en tu equipo.</p>}
+      <ul className="divide-y divide-slate-700">
+        {external.data.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+          <div>
+            <p>{row.client_name} · {row.brand} · SX {row.subscription_number}</p>
+            <p className="text-slate-300">{row.scoring_status ? 'Scoring: ' + row.scoring_status : 'Resultado de Scoring no disponible'} · {row.external_presented_at ?? 'Fecha de presentación externa no informada'}</p>
+          </div>
+        </li>)}
+      </ul>
+    </details>}
     {replace && <section className="space-y-2 rounded border border-slate-600 p-3" aria-label="Confirmar reemplazo documental">
       <p>Se abrirá una versión editable de la misma operación. Los archivos emitidos de la versión anterior quedarán en el historial.</p>
       <div className="flex gap-2">

@@ -240,6 +240,13 @@ export default {
           return Response.json({ success: false, message: 'Sin permiso para esta operación.' }, { status: 403 });
         }
       }
+      const externalStore = environment.SCORING_SNAPSHOT_KV;
+      const presentationView = path === '/api/presentation-sales' ? new URL(request.url).searchParams.getAll('view').at(-1) : undefined;
+      if (externalStore && request.method === 'GET' && presentationView === 'external') {
+        const { default: presentationHandler, createExternalPresentationSource } = await import('../api/presentation-sales');
+        const source = createExternalPresentationSource(externalStore);
+        return await runLegacyHandler(request, (req, res) => presentationHandler(req, res, source));
+      }
       const { default: handler } = await loader();
       return await runLegacyHandler(request, handler as LegacyHandler,
         (path === '/api/operational-data' || path === '/api/commercial-performance') ? environment.SCORING_SNAPSHOT_KV : undefined);

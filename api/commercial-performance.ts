@@ -75,7 +75,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
     ]);
     const report = result.rows[0];
     const visibleSellerTeams = new Set<string>(report.sellers.map((seller: { id: string; team_id: string }) => seller.team_id + "/" + seller.id));
-    const confirmations = ['supervisor', 'gerente'].includes(context.actor.role ?? '')
+    const confirmations = ['admin', 'direccion', 'supervisor', 'gerente'].includes(context.actor.role ?? '')
       ? await pool.query(`
           select o.team_id, o.seller_id, o.brand, count(distinct c.operation_id)::integer as count
           from presentation_private.effective_confirmations c
@@ -119,7 +119,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse, scoring
 
 export const globalCantadasQuery = `
   with confirmed as materialized (
-    select o.id, o.operation_date, o.total_collected, t.id is null as without_team
+    select o.id, o.operation_date, o.brand, o.total_collected, t.id is null as without_team
     from public.sales_operations o
     left join public.teams t on t.id = o.team_id and t.is_sales_team
     where o.operation_date between $1::date and $2::date
@@ -137,7 +137,13 @@ export const globalCantadasQuery = `
     coalesce((select jsonb_agg(d order by d.day) from (
       select operation_date::text as day, count(*)::integer as units
       from confirmed group by operation_date
-    ) d), '[]') as daily
+    ) d), '[]') as daily,
+    coalesce((select jsonb_agg(d order by d.day, d.brand) from (
+      select operation_date::text as day, brand, count(*)::integer as units,
+        count(*) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric)::integer as priced,
+        sum(total_collected) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric) as collected
+      from confirmed group by operation_date, brand
+    ) d), '[]') as breakdown
   from confirmed
 `;
 
@@ -333,5 +339,12 @@ export const commercialPerformanceQuery = `${commercialPerformanceScope}
              coalesce((select jsonb_agg(jsonb_build_object('team_id', sales.team_id,
                'seller_id', s.id, 'brand', sales.brand, 'count', sales.cantadas))
                from sales left join report_sellers s on s.id = sales.seller_id and s.team_id = sales.team_id
-               where sales.cantadas > 0), '[]') as cantadas
+               where sales.cantadas > 0), '[]') as cantadas,
+             coalesce((select jsonb_agg(d order by d.day, d.team_id, d.brand) from (
+               select operation_date::text as day, team_id, brand, count(distinct id)::integer as units,
+                 count(*) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric)::integer as priced,
+                 sum(total_collected) filter (where total_collected > 0 and total_collected < 'Infinity'::numeric) as collected
+               from scoped_operations where cantada and cantada_state is null and status <> 'caido'
+               group by operation_date, team_id, brand
+             ) d), '[]') as "cantadasBreakdown"
     `;

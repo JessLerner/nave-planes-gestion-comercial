@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
-import { commercialPerformanceQuery } from '../../api/commercial-performance';
+import { commercialPerformanceQuery, globalCantadasQuery } from '../../api/commercial-performance';
 
 const connectionString = process.env.NAVE_TEST_DATABASE_URL;
 
@@ -170,11 +170,20 @@ test('traslado, excepción, supervisión e histórico conservan su alcance comer
     await db.query("insert into sales_operations(id,team_id,seller_id,brand,operation_date,status,external_id) values ($1,$2,$3,'Fiat','2026-11-18','pending_scoring','app_control_operaciones:id_ventas:' || $4::text)",
       [nativeOperation,teamA,sellerA,nativeSale]);
     await db.query('insert into parte_diario_submissions values($1,$2,now(),$3,$4,null)',[nativeSale,nativeOperation,teamA,sellerA]);
+    await db.query(`alter table sales_operations add cantada_state text;
+      create temporary table app_control_sale_receipts(operation_id uuid, external_id text);
+      insert into app_control_sale_receipts select id,external_id from sales_operations
+      where operation_date='2026-11-18';
+      update sales_operations set total_collected=240 where operation_date='2026-11-18';`);
     for (const open of [true,false]) {
       const origin = await read('supervisor',supervisorA,[teamA],[supervisorA,exception],open);
       assert.deepEqual(origin.cantadas,[{team_id:teamA,seller_id:null,brand:'Fiat',count:1}]);
+      assert.deepEqual(origin.cantadasBreakdown,[{team_id:teamA,day:'2026-11-18',brand:'Fiat',units:1,priced:1,collected:240}]);
       assert.equal(total((await destination(open)).cantadas),destinationBefore.get(open));
     }
+    const global = (await db.query(globalCantadasQuery.replaceAll('public.', 'pg_temp.'), ['2026-11-01','2026-11-30'])).rows[0];
+    assert.equal(global.total,1);
+    assert.deepEqual(global.breakdown,[{day:'2026-11-18',brand:'Fiat',units:1,priced:1,collected:240}]);
   } finally {
     await db.query('rollback').finally(() => db.end());
   }

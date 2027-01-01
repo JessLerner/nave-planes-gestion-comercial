@@ -37,6 +37,7 @@ export default async function handler(request: Request, response: Response) {
   if (request.method !== 'POST' || !rawConnectionString) return response.status(rawConnectionString ? 405 : 503).json({ success: false, message: rawConnectionString ? 'Método no permitido.' : 'La base operativa no está configurada.' });
   const userId = await identity(request); if (!userId) return response.status(401).json({ success: false, message: 'Sesión no válida.' });
   const database = await pool.connect();
+  let requesting = false;
   try {
     const profile = await profileFor(database, userId); if (!profile) return response.status(403).json({ success: false, message: 'No existe un perfil operativo para esta cuenta.' });
     const action = text(request.body?.action, 20);
@@ -44,12 +45,38 @@ export default async function handler(request: Request, response: Response) {
       if (profile.role !== 'supervisor') return response.status(403).json({ success: false, message: 'La solicitud debe iniciarla el supervisor responsable.' });
       const sellerId = text(request.body?.seller_id, 64); const amount = request.body?.amount;
       if (!sellerId || typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || !(await canManageSeller(database, profile, sellerId))) return response.status(400).json({ success: false, message: 'La solicitud no es válida para tu equipo.' });
-      const config = await database.query<{ id: string; min_sales_for_advance: number; max_advance_amount: number; advance_deadline: string }>(`select id,min_sales_for_advance,max_advance_amount,advance_deadline from public.monthly_config where current_date between start_date and end_date order by start_date desc limit 1`);
-      const current = config.rows[0]; if (!current) return response.status(409).json({ success: false, message: 'No existe una configuración mensual vigente.' });
-      const sales = await database.query<{ total: number }>(`select count(*)::int as total from public.sales_operations where seller_id=$1 and operation_date between (select start_date from public.monthly_config where id=$2) and (select end_date from public.monthly_config where id=$2) and status <> 'caido'`, [sellerId, current.id]);
-      const deadline = new Date(`${current.advance_deadline}T12:00:00`).getDate();
-      if (new Date().getDate() > deadline || amount > Number(current.max_advance_amount) || (sales.rows[0]?.total || 0) < current.min_sales_for_advance) return response.status(400).json({ success: false, message: 'La solicitud no cumple las reglas vigentes de elegibilidad.' });
-      const created = await database.query(`insert into public.wage_advances (seller_id,monthly_config_id,amount,seller_sales_count_at_date,reason,requested_by) values($1,$2,$3,$4,$5,$6) returning id,seller_id,request_date,amount,status,seller_sales_count_at_date,reason,reviewed_at,reviewed_by`, [sellerId, current.id, amount, sales.rows[0]?.total || 0, text(request.body?.reason, 2_000) || null, userId]);
+      await database.query('begin');
+      requesting = true;
+      await database.query("select pg_advisory_xact_lock(hashtext('naveplan.commercial.calendar'))");
+      const { rows: [current] } = await database.query<{
+        id: string; min_sales_for_advance: number; max_advance_amount: string;
+        advance_deadline: string; start_date: string; today: string;
+      }>(`
+        with local_date as (select (statement_timestamp() at time zone 'America/Argentina/Buenos_Aires')::date as today)
+        select config.id, config.min_sales_for_advance, config.max_advance_amount, config.advance_deadline::text,
+          config.start_date::text, local_date.today::text
+        from public.monthly_config config cross join local_date
+        where config.commercial_closed_at is null and local_date.today between config.start_date and config.end_date
+        order by config.start_date desc limit 1
+      `);
+      if (!current) return response.status(409).json({ success: false, message: 'No existe una configuración mensual vigente.' });
+      if (current.today > current.advance_deadline || amount > Number(current.max_advance_amount)) {
+        return response.status(400).json({ success: false, message: 'La solicitud no cumple las reglas vigentes de elegibilidad.' });
+      }
+      const { rows: [sales] } = await database.query<{ total: number }>(`
+        select count(*)::int as total from public.sales_operations
+        where seller_id=$1 and operation_date between $2::date and $3::date and status <> 'caido'
+      `, [sellerId, current.start_date, current.today]);
+      if (sales.total < current.min_sales_for_advance) {
+        return response.status(400).json({ success: false, message: 'La solicitud no cumple las reglas vigentes de elegibilidad.' });
+      }
+      const created = await database.query(`
+        insert into public.wage_advances (seller_id,monthly_config_id,amount,seller_sales_count_at_date,reason,requested_by,request_date)
+        values($1,$2,$3,$4,$5,$6,$7::date)
+        returning id,seller_id,request_date::text,amount,status,seller_sales_count_at_date,reason,reviewed_at,reviewed_by
+      `, [sellerId, current.id, amount, sales.total, text(request.body?.reason, 2_000) || null, userId, current.today]);
+      await database.query('commit');
+      requesting = false;
       return response.status(201).json({ success: true, advance: created.rows[0], minSalesRequired: current.min_sales_for_advance });
     }
     if (action === 'review') {
@@ -65,5 +92,8 @@ export default async function handler(request: Request, response: Response) {
   } catch (error) {
     console.error('Wage advance mutation failed', error);
     return response.status(500).json({ success: false, message: 'No se pudo guardar el adelanto.' });
-  } finally { database.release(); }
+  } finally {
+    if (requesting) await database.query('rollback').catch(() => undefined);
+    database.release();
+  }
 }

@@ -30,11 +30,13 @@ import {
   EMPTY_RECOMMENDATIONS,
 } from '../data/dbDefaults';
 import { DatabaseConnectorConfig } from '../types/database';
+import { argentinaDate } from '../utils/commercialPeriod';
 import {
   calculateTeamTarget,
   calculateWorkingDays,
   calculatePacing,
   canPresentToFactory,
+  countSalesForAdvances,
   validateAdvanceEligibility,
 } from '../utils/businessLogic';
 
@@ -51,7 +53,7 @@ function normalizeMonthlyConfig(config?: {
     working_days: calculateWorkingDays(config.start_date, config.end_date).totalWorkingDays,
     min_sales_for_advance: Number(config.min_sales_for_advance),
     max_advance_amount: Number(config.max_advance_amount),
-    advance_deadline_day: new Date(config.advance_deadline + 'T12:00:00').getDate(),
+    advance_deadline: config.advance_deadline,
     default_team_target_per_seller: Number(config.default_team_target_per_seller),
   };
 }
@@ -553,16 +555,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
       return { success: false, message: 'Solo puede solicitar adelantos para vendedores de su propio equipo.' };
     }
 
-    const sellerSales = salesBySeller[sellerId] || 0;
-    const currentDay = new Date().getDate();
+    const today = argentinaDate();
+    const deadline = today >= monthlyConfig.start_date && today <= monthlyConfig.end_date
+      ? monthlyConfig.advance_deadline : null;
+    const sellerSales = countSalesForAdvances(operations, monthlyConfig.start_date, today).get(sellerId) ?? 0;
 
     const validation = validateAdvanceEligibility(
       sellerSales,
       monthlyConfig.min_sales_for_advance,
       amount,
       monthlyConfig.max_advance_amount,
-      currentDay,
-      monthlyConfig.advance_deadline_day
+      today,
+      deadline
     );
 
     if (!validation.eligible) {
@@ -576,7 +580,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialUser: Use
       const response = await fetch('/api/wage-advances', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` }, body: JSON.stringify({ action: 'request', seller_id: sellerId, amount, reason }) });
       const payload = await response.json() as { success?: boolean; message?: string; advance?: WageAdvance; minSalesRequired?: number };
       if (!response.ok || !payload.success || !payload.advance) return { success: false, message: payload.message || 'No se pudo registrar el adelanto.' };
-      setWageAdvances(prev => [{ ...payload.advance!, amount: Number(payload.advance!.amount), min_sales_required: payload.minSalesRequired || monthlyConfig.min_sales_for_advance }, ...prev]);
+      setWageAdvances(prev => [{ ...payload.advance!, amount: Number(payload.advance!.amount), min_sales_required: payload.minSalesRequired ?? monthlyConfig.min_sales_for_advance }, ...prev]);
       return { success: true, message: `Solicitud de adelanto registrada para ${seller.name}.` };
     } catch { return { success: false, message: 'No se pudo conectar con la base operativa.' }; }
   };

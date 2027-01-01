@@ -108,8 +108,17 @@ export function displayedGoal(field: GoalField, draft: Draft) {
   return text === undefined ? field.saved?.value ?? null : parseGoal(text);
 }
 
-export function sumGoals(goals: (number | null)[]) {
-  return goals.some(goal => goal !== null) ? goals.reduce<number>((sum, goal) => sum + (goal ?? 0), 0) : null;
+export type GoalTotal = { amount: number | null; complete: boolean };
+
+export function sumGoals(goals: (number | null | GoalTotal)[]): GoalTotal {
+  let amount: number | null = null;
+  let complete = goals.length > 0;
+  for (const goal of goals) {
+    const value = typeof goal === 'object' && goal !== null ? goal.amount : goal;
+    if (value !== null) amount = (amount ?? 0) + value;
+    if (value === null || (typeof goal === 'object' && goal !== null && !goal.complete)) complete = false;
+  }
+  return { amount, complete };
 }
 
 export function goalDifference(assigned: number | null, proposed: number | null) {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { argentinaDate, selectCommercialPeriod } from '../utils/commercialPeriod';
 import type { OperationalPeriod } from '../utils/operationalCalendar';
@@ -9,6 +9,8 @@ type CalendarContext = {
   error: string | undefined; loading: boolean; version: number;
   returnToCurrent: () => void;
   selectOfficial: (period: OperationalPeriod) => void; refresh: () => void; acceptSave: (period: OperationalPeriod) => void;
+  registerSelectionGuard: (guard: () => boolean) => () => void;
+  confirmSelectionChange: () => boolean;
 };
 type Snapshot = { token: string; periods: OperationalPeriod[]; error?: string; version: number };
 const Calendar = createContext<CalendarContext | null>(null);
@@ -21,6 +23,14 @@ export function OperationalCalendarProvider({ children }: { children: ReactNode 
   const [refreshCount, setRefreshCount] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const generation = useRef(0);
+  const selectionGuard = useRef<() => boolean>(() => true);
+  const registerSelectionGuard = useCallback((guard: () => boolean) => {
+    selectionGuard.current = guard;
+    return () => {
+      if (selectionGuard.current === guard) selectionGuard.current = () => true;
+    };
+  }, []);
+  const confirmSelectionChange = useCallback(() => selectionGuard.current(), []);
   const currentMonth = today.slice(0, 7);
 
   useEffect(() => {
@@ -83,14 +93,18 @@ export function OperationalCalendarProvider({ children }: { children: ReactNode 
   const periodId = explicitPeriod?.id ?? '';
   const activePeriod = selectCommercialPeriod(currentMonth, today, periods.filter(period => !period.closed));
   const selected = selectionId ? explicitPeriod : activePeriod;
-  const returnToCurrent = () => setSelectionId('');
+  const returnToCurrent = () => {
+    if (activePeriod?.id === selected?.id || confirmSelectionChange()) setSelectionId('');
+  };
   const refresh = () => setRefreshCount(value => value + 1);
-  const selectOfficial = (period: OperationalPeriod) => setSelectionId(period.id);
+  const selectOfficial = (period: OperationalPeriod) => {
+    if (period.id === selected?.id || confirmSelectionChange()) setSelectionId(period.id);
+  };
 
   return <Calendar.Provider value={{
     today, periodId, periods, selected, activePeriod, returnToCurrent,
     error: current?.error, loading: !current, version,
-    selectOfficial, refresh,
+    selectOfficial, refresh, registerSelectionGuard, confirmSelectionChange,
     acceptSave: period => {
       generation.current += 1;
       if (token) setSnapshot(value => {

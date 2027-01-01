@@ -1,259 +1,310 @@
-import { TotalGoalControls } from './TotalGoalControls';
-import { GoalOverview } from './GoalOverview';
-import type { Report } from './PacingDashboard';
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Building2, ChevronDown, ChevronRight, Save, Tags, Users } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
-import { periodState } from '../../utils/operationalCalendar';
+import { periodState, type OperationalPeriod } from '../../utils/operationalCalendar';
+import { COMMERCIAL_GOAL_LABELS } from '../../utils/commercialGoals';
+import type { Report } from './PacingDashboard';
 import {
-  COMMERCIAL_GOAL_BRANDS, COMMERCIAL_GOAL_LABELS, COMMERCIAL_STAGES, commercialStageProgress,
-  type CommercialGoalKind, type CommercialGoalRevision, type CommercialGoalsReport, type CommercialGoalTarget, type CommercialStage, type CommercialStageReport,
-} from '../../utils/commercialGoals';
+  displayedGoal, goalConfiguration, goalDifference, parseGoal, sumGoals,
+  type Draft, type GoalConfiguration, type GoalField,
+} from './goalConfiguration';
 
-const input = 'rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
-const panel = 'rounded-xl border border-slate-800 bg-slate-900';
-const button = 'rounded bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-50';
-const formatDate = (date: string) => date.split('-').reverse().join('/');
+const sections = [
+  { id: 'company', label: 'Empresa', icon: Building2 },
+  { id: 'teams', label: 'Equipos', icon: Users },
+  { id: 'brands', label: 'Marcas', icon: Tags },
+] as const;
+type Section = typeof sections[number]['id'];
+const panel = 'rounded-xl border border-blue-900/60 bg-slate-900';
+const button = 'rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 disabled:opacity-50';
+const cell = 'px-4 py-2.5 text-right tabular-nums';
+const tableHeading = 'bg-slate-950/60 text-xs font-semibold text-slate-300';
+const foot = 'border-t border-blue-900/60 bg-slate-950/40 font-semibold';
+const formatNumber = new Intl.NumberFormat('es-AR');
 const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
+const date = (value: string) => value.split('-').reverse().join('/');
+const show = (value: number | null) => value === null ? '—' : formatNumber.format(value);
+const signed = (value: number | null) => value !== null && value > 0 ? '+' + show(value) : show(value);
 
-export function CommercialGoalsPanel({ report, onOpenCalendar, onTotalsSaved }: { report?: Report; onOpenCalendar: () => void; onTotalsSaved: () => void }) {
+type Loaded = { period: OperationalPeriod; data: GoalConfiguration };
+type DraftSession = Loaded & { values: Draft };
+
+export function CommercialGoalsPanel({ enabled, historicalRoster, onOpenCalendar, onSaved }: {
+  enabled: boolean; historicalRoster?: Report; onOpenCalendar: () => void; onSaved: () => void;
+}) {
   const { session, user } = useAuth();
   const token = session?.access_token;
   const calendar = useOperationalCalendar();
-  const periodId = calendar.selected?.id ?? '';
-  const [teamId, setTeamId] = useState('');
-  const [sellerId, setSellerId] = useState('');
-  const [brand, setBrand] = useState<string>(COMMERCIAL_GOAL_BRANDS[0]);
-  const [kind, setKind] = useState<CommercialGoalKind>('official_brand');
-  const [recipient, setRecipient] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const [configOpen, setConfigOpen] = useState(true);
-  const [result, setResult] = useState<{ token: string; key: string; data?: CommercialGoalsReport; error?: string }>();
-  const requestKey = `${periodId}/${refresh}/${calendar.version}/${calendar.today}`;
+  const { selected, today, version, registerSelectionGuard } = calendar;
+  const selectedId = selected?.id;
+  const role = user?.role ?? '';
+  const direction = role === 'admin' || role === 'direccion';
+  const [section, setSection] = useState<Section>(() => direction ? 'company' : 'teams');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [result, setResult] = useState<{ key: string; token: string; data?: GoalConfiguration; error?: string }>();
+  const [revision, setRevision] = useState(0);
+  const [draft, setDraft] = useState<DraftSession>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ period: string; text: string; error?: boolean }>();
+  const [conflict, setConflict] = useState(false);
+  const requestKey = [selectedId, version, today, revision].join('/');
+  const dirty = Boolean(draft);
+  const current = result?.key === requestKey && result.token === token ? result : undefined;
+  const loaded = selected && current?.data ? { period: selected, data: current.data } : undefined;
+  const editing = draft ?? loaded;
+  const matchesCalendar = Boolean(editing && selectedId === editing.period.id);
+  const databaseOpen = editing?.data.periods.find(period => period.id === editing.period.id)?.open === true;
+  const editable = Boolean(editing && matchesCalendar && selected && periodState(selected, today) === 'open' && databaseOpen);
+  const configuration = useMemo(
+    () => editing?.data ? goalConfiguration(editing.data, databaseOpen, role, historicalRoster) : undefined,
+    [editing?.data, databaseOpen, role, historicalRoster],
+  );
 
   useEffect(() => {
-    if (!token || !periodId) return;
+    if (!enabled || !token || !selectedId) return;
     const controller = new AbortController();
-    const query = `?period=${encodeURIComponent(periodId)}`;
-    fetch(`/api/commercial-goals${query}`, {
-      headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, cache: 'no-store',
+    fetch('/api/commercial-goals?view=configuration&period=' + encodeURIComponent(selectedId), {
+      headers: { Authorization: 'Bearer ' + token }, signal: controller.signal, cache: 'no-store',
     }).then(async response => {
       const payload = await response.json();
       if (controller.signal.aborted) return;
-      setResult(response.ok
-        ? { token, key: requestKey, data: payload }
-        : { token, key: requestKey, error: payload.message || 'No se pudieron cargar los objetivos.' });
+      if (response.ok && payload.periodId === selectedId) setResult({ key: requestKey, token, data: payload });
+      else setResult({ key: requestKey, token, error: payload.message || 'No se pudieron cargar los objetivos.' });
     }).catch(() => {
-      if (!controller.signal.aborted) setResult({ token, key: requestKey, error: 'No se pudieron cargar los objetivos.' });
+      if (!controller.signal.aborted) setResult({ key: requestKey, token, error: 'No se pudieron cargar los objetivos.' });
     });
     return () => controller.abort();
-  }, [token, periodId, requestKey]);
+  }, [enabled, token, selectedId, requestKey]);
 
-  const previous = result?.token === token ? result : undefined;
-  const current = previous?.key === requestKey ? previous : undefined;
-  const data = current?.data;
-  const options = calendar.periods;
-  const period = data?.periods.find(item => item.id === periodId && item.id === data.periodId);
-  const goals = (data?.history ?? []).filter(row => row.brand === brand && row.kind === kind);
-  const targetOptions = new Map<string, CommercialGoalTarget>();
-  for (const target of data?.targets ?? []) {
-    if (target.kind === kind && (period?.open || kind === 'official_brand')) targetOptions.set(target.recipient_id, target);
-  }
-  for (const row of goals) {
-    if (!targetOptions.has(row.recipient_id)) targetOptions.set(row.recipient_id, { ...row, editable: false });
-  }
-  const selectorRows = [...(period?.open ? data?.targets ?? [] : []), ...(data?.history ?? []).map(row => ({ ...row, editable: false }))];
-  const teams = new Map(selectorRows.filter(row => row.kind === 'ideal_team').map(row => [row.recipient_id, row.recipient_name]));
-  const selectedTeam = teams.has(teamId) ? teamId : '';
-  const sellers = new Map(selectorRows.filter(row => row.kind === 'assigned_seller' &&
-    (!selectedTeam || row.team_id === selectedTeam)).map(row => [row.recipient_id, row.recipient_name]));
-  const selectedSeller = sellers.has(sellerId) ? sellerId : '';
-  const currentRecipient = targetOptions.has(recipient) ? recipient : '';
-  const targets = [...targetOptions.values()].filter(item => (!currentRecipient || item.recipient_id === currentRecipient)
-    && (!selectedTeam || item.kind === 'official_brand' || item.team_id === selectedTeam)
-    && (!selectedSeller || item.kind === 'official_brand' || item.kind === 'ideal_team' || item.recipient_id === selectedSeller));
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const exit = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', exit);
+    const unregister = registerSelectionGuard(() => {
+      if (busy) return false;
+      if (!window.confirm('Hay objetivos sin guardar. ¿Querés salir y descartar esos cambios?')) return false;
+      setDraft(undefined);
+      setConflict(false);
+      setNotice(undefined);
+      return true;
+    });
+    return () => { unregister(); window.removeEventListener('beforeunload', exit); };
+  }, [dirty, busy, registerSelectionGuard]);
 
-  return (
-    <section className="space-y-4" aria-labelledby="commercial-goals">
-      {calendar.error && <p role="alert" className="text-red-300">{calendar.error}</p>}
-      {!calendar.loading && !calendar.error && !calendar.selected && <div className={panel + ' space-y-2 p-4'}>
-        <p role="status">No hay un período comercial vigente. Elegí un período para consultar sus objetivos.</p>
-        {['admin','direccion'].includes(user?.role ?? '') && <button type="button" className={button} onClick={onOpenCalendar}>Configurar fechas del período</button>}
-      </div>}
-      {report && <TotalGoalControls key={periodId} report={report} onSaved={onTotalsSaved} />}
-      {data && period?.open && token && targets.some(target => target.editable) &&
-        <details className={panel + ' p-4'} open={configOpen} onToggle={event => setConfigOpen(event.currentTarget.open)}>
-          <summary className="cursor-pointer font-semibold">Configurar objetivos</summary>
-          <div className="mt-3 divide-y divide-slate-800">
-            {targets.filter(target => target.editable).map(target => {
-              const latest = goals.find(row => row.recipient_id === target.recipient_id);
-              return <GoalForm key={[period.id, brand, kind, target.recipient_id, latest?.id].join('/')}
-                target={target} latest={latest} token={token} periodId={period.id} brand={brand}
-                onSaved={() => { setRefresh(value => value + 1); }}
-                onRefresh={() => setRefresh(value => value + 1)} />;
-            })}
-          </div>
-        </details>}
-      {report && user && <GoalOverview report={report} role={user.role} exclusions={calendar.selected?.exclusions}
-        totalGoals={report.totalGoals} goals={period?.id === report.period.id ? data : undefined} />}
-      <div className={`${panel} space-y-4 p-4 sm:p-5`}>
-        <h2 id="commercial-goals" className="text-lg font-semibold">Objetivos comerciales</h2>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <label className="grid gap-1 text-sm text-slate-300">Período
-            <select className={input} value={calendar.periodId} onChange={event => {
-              const chosen = options.find(item => item.id === event.target.value);
-              if (chosen) calendar.selectOfficial(chosen);
-              else calendar.returnToCurrent();
-            }}>
-              <option value="">Período vigente</option>
-              {options.map(item => <option key={item.id} value={item.id}>
-                {formatDate(item.start)} al {formatDate(item.end)}
-                {periodState(item, calendar.today) === 'closed' ? ' · Cerrado' : periodState(item, calendar.today) === 'future' ? ' · Futuro' : ''}
-              </option>)}
-            </select>
-          </label>
-          <label className="grid gap-1 text-sm text-slate-300">Marca
-            <select className={input} value={brand} onChange={event => setBrand(event.target.value)}>
-              {COMMERCIAL_GOAL_BRANDS.map(item => <option key={item}>{item}</option>)}
-            </select>
-          </label>
-          <label className="grid gap-1 text-sm text-slate-300">Tipo de objetivo
-            <select className={input} value={kind} onChange={event => {
-              setKind(event.target.value as CommercialGoalKind);
-              setRecipient('');
-            }}>
-              {Object.entries(COMMERCIAL_GOAL_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          {teams.size > 0 && <label className="grid gap-1 text-sm text-slate-300">Equipo
-            <select className={input} value={selectedTeam} onChange={event => {
-              setTeamId(event.target.value); setSellerId(''); setRecipient('');
-            }}>
-              <option value="">Todos los visibles</option>
-              {[...teams].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>}
-          {sellers.size > 0 && <label className="grid gap-1 text-sm text-slate-300">Vendedor
-            <select className={input} value={selectedSeller} onChange={event => {
-              setSellerId(event.target.value); setRecipient('');
-            }}>
-              <option value="">Todos los visibles</option>
-              {[...sellers].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>}
-          {targetOptions.size > 1 && <label className="grid gap-1 text-sm text-slate-300">Destinatario
-            <select className={input} value={currentRecipient} onChange={event => setRecipient(event.target.value)}>
-              <option value="">Todos los visibles</option>
-              {[...targetOptions.values()].map(item => <option key={item.recipient_id} value={item.recipient_id}>{item.recipient_name}</option>)}
-            </select>
-          </label>}
-        </div>
-      </div>
-      {(calendar.loading || (periodId && !current)) && <p role="status">Cargando objetivos…</p>}
-      {current?.error && <p role="alert" className="text-red-300">{current.error}</p>}
-      {data && !period && <p role="status" className="text-slate-300">
-        {options.length ? 'Elegí un período configurado para consultar sus objetivos.' : 'Todavía no hay períodos comerciales configurados.'}
-      </p>}
-      {data && period && <>
-        <p className="text-sm text-slate-300">
-          {formatDate(period.start)} al {formatDate(period.end)} · {period.open ? 'Abierto' : 'Sólo lectura'}
-        </p>
-        {targets.length === 0 && <p role="status">Sin objetivos visibles para esta selección.</p>}
-        <div className="space-y-3">
-          {targets.map(target => {
-            const history = goals.filter(row => row.recipient_id === target.recipient_id);
-            return <GoalRow key={`${period.id}/${brand}/${kind}/${target.recipient_id}/${history[0]?.id ?? ''}`}
-              target={target} history={history} brand={brand}
-              stages={data.stages} teamId={selectedTeam} sellerId={selectedSeller} />;
-          })}
-        </div>
-      </>}
-    </section>
-  );
-}
-
-export function GoalForm({ target, latest, token, periodId, brand, onSaved, onRefresh }: {
-  target: CommercialGoalTarget; latest?: CommercialGoalRevision; token: string;
-  periodId: string; brand: string; onSaved: () => void; onRefresh: () => void;
-}) {
-
-  const [value, setValue] = useState(latest?.value.toString() ?? '');
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<string>();
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || !value.trim()) return;
-    setSaving(true);
-    setMessage(undefined);
+    if (!draft || !configuration || !token || !editable || conflict || busy) return;
+    const changes = [];
+    for (const field of configuration.fields) {
+      const text = draft.values[field.key];
+      if (text === undefined || !field.change) continue;
+      const value = parseGoal(text);
+      if (value === null) {
+        setNotice({ period: draft.period.id, error: true, text: field.label + ': ingresá un número entero no negativo.' });
+        return;
+      }
+      changes.push({ ...field.change, value });
+    }
+    if (!changes.length) return;
+    const period = draft.period.id;
+    setBusy(true);
+    setNotice(undefined);
     try {
       const response = await fetch('/api/commercial-goals', {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          periodId, brand, recipientId: target.recipient_id, kind: target.kind,
-          value: Number(value), expectedRevision: latest?.id ?? null,
-        }),
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ view: 'batch', periodId: period, changes }),
       });
       const payload = await response.json();
       if (!response.ok) {
-        setMessage(payload.message || 'No se pudo guardar el objetivo.');
         if (response.status === 409) setConflict(true);
-        return;
+        throw new Error(payload.message || 'No se pudieron guardar los objetivos.');
       }
+      setDraft(undefined);
+      setRevision(value => value + 1);
+      setNotice({ period, text: 'Objetivos guardados correctamente.' });
       onSaved();
-    } catch {
-      setMessage('No se pudo guardar el objetivo.');
+    } catch (error) {
+      setNotice({ period, error: true, text: error instanceof Error ? error.message : 'No se pudieron guardar los objetivos.' });
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   }
-  const [conflict, setConflict] = useState(false);
 
-  return <form className="flex flex-wrap items-end gap-2 py-2" onSubmit={save}>
-    <label className="grid gap-1 text-sm text-slate-300">
-      {target.kind === 'official_brand' ? brand : target.recipient_name} · Meta
-      <input className={input + ' w-24 py-1'} type="number" min="0" max="2147483647" step="1" required
-        value={value} onChange={event => setValue(event.target.value)} />
-    </label>
-    <button className={button + ' py-1'} disabled={saving || conflict || value === latest?.value.toString()}>
-      {saving ? 'Guardando…' : 'Guardar'}
-    </button>
-    {message && <p role="alert" className="text-sm text-red-300">{message}</p>}
-    {conflict && <button type="button" className="text-sm text-blue-300 underline" onClick={onRefresh}>Actualizar</button>}
-  </form>;
+  function changeValue(field: GoalField, text: string) {
+    if (!editing || !editable || !field.change || busy) return;
+    setNotice(undefined);
+    setDraft(previous => {
+      const values = { ...previous?.values };
+      const original = field.saved?.value;
+      if ((!field.saved && text === '') || (parseGoal(text) === original && field.change?.kind !== 'approval')) delete values[field.key];
+      else values[field.key] = text;
+      return Object.keys(values).length ? { ...editing, values } : undefined;
+    });
+  }
+
+  function discardAndReload() {
+    if (dirty && !window.confirm('¿Descartar los objetivos sin guardar y actualizar los datos?')) return;
+    setDraft(undefined);
+    setConflict(false);
+    setNotice(undefined);
+    setRevision(value => value + 1);
+  }
+
+  const values = draft?.values ?? {};
+  const value = (field: GoalField) => displayedGoal(field, values);
+  const renderGoal = (field: GoalField) => {
+    const draftValue = values[field.key];
+    return editable && field.change
+      ? <input type="text" inputMode="numeric" autoComplete="off" aria-label={field.label}
+          value={draftValue ?? field.saved?.value ?? ''} placeholder={field.placeholder ?? '—'}
+          aria-invalid={draftValue !== undefined && parseGoal(draftValue) === null}
+          onChange={event => changeValue(field, event.target.value)} disabled={busy || conflict}
+          className="w-24 rounded-md border border-blue-900 bg-slate-950 px-2.5 py-1.5 text-right text-white tabular-nums placeholder:text-slate-500 focus:border-blue-500 focus:outline-none aria-invalid:border-rose-400 sm:w-28" />
+      : <span className="tabular-nums">{show(value(field))}</span>;
+  };
+
+  const totals = configuration?.teams.map(team => ({
+    team, proposed: value(team.proposed), assigned: sumGoals(team.sellers.map(value)),
+  })) ?? [];
+  const sumProposed = sumGoals(totals.map(row => row.proposed));
+  const sumAssigned = sumGoals(totals.filter(row => row.team.id).map(row => row.assigned));
+  const shownPeriod = editing?.period ?? selected;
+  const shownNotice = notice && notice.period === shownPeriod?.id ? notice : undefined;
+
+  return <section aria-labelledby="commercial-goals" className={panel}>
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-blue-900/60 p-4 sm:px-6">
+      <div>
+        <h2 id="commercial-goals" className="text-xl font-semibold text-white">Objetivos comerciales</h2>
+        {shownPeriod && <p className="mt-1 text-sm text-slate-400">{date(shownPeriod.start)} al {date(shownPeriod.end)}
+          {!editable && editing && ' · Solo lectura'}</p>}
+      </div>
+      {configuration && editable && configuration.fields.some(field => field.change) &&
+        <button type="submit" form="commercial-goals-form" disabled={!dirty || busy || conflict} className={button + ' inline-flex items-center gap-2'}>
+          <Save size={16} aria-hidden="true" /> {busy ? 'Guardando…' : 'Guardar objetivos'}
+        </button>}
+    </header>
+    <div className="space-y-4 p-4 sm:px-6">
+      {calendar.error && <p role="alert" className="text-rose-300">{calendar.error}</p>}
+      {calendar.loading && !draft && <p role="status">Cargando calendario…</p>}
+      {!calendar.loading && !calendar.error && !selected && !draft && <div className="flex flex-wrap items-center gap-3">
+        <p role="status">{calendar.activePeriod ? 'No hay un período seleccionado.' : 'No hay un período comercial vigente.'}
+          {' '}Elegí un período en el Calendario operativo.</p>
+        <button type="button" className={button} onClick={onOpenCalendar}>Abrir Calendario operativo</button>
+      </div>}
+      {shownNotice && <p role={shownNotice.error ? 'alert' : 'status'} className={shownNotice.error ? 'text-rose-300' : 'text-emerald-300'}>{shownNotice.text}</p>}
+      {current?.error && <p role="alert" className="text-rose-300">{current.error}
+        {' '}<button type="button" className="underline" onClick={discardAndReload}>Reintentar</button>
+      </p>}
+      {selected && !current && !draft && <p role="status">Cargando objetivos…</p>}
+      {draft && (!matchesCalendar || !editable) && <p role="alert" className="text-amber-200">El período del borrador cambió o cerró. Ya no se pueden guardar esos cambios.</p>}
+      {(conflict || (draft && !editable)) && <button type="button" className="text-sm text-blue-300 underline" onClick={discardAndReload}>Descartar borrador y actualizar</button>}
+      {configuration && editing && <>
+        <nav className="flex flex-wrap gap-2" aria-label="Configuración de objetivos">
+          {sections.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-pressed={section === id}
+            onClick={() => setSection(id)} className={'inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium ' +
+              (section === id ? 'border-blue-500 bg-blue-600 text-white' : 'border-blue-900/70 bg-slate-950/40 text-slate-300 hover:border-blue-600')}>
+            <Icon size={16} aria-hidden="true" />{label}
+          </button>)}
+        </nav>
+        <form id="commercial-goals-form" onSubmit={save}>
+          {section === 'company' && <dl className="divide-y divide-blue-900/50 rounded-lg border border-blue-900/60 bg-slate-950/25">
+            {(direction || configuration.company.saved) && <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <dt className="font-semibold">{configuration.company.label}</dt><dd>{renderGoal(configuration.company)}</dd>
+            </div>}
+            <div className="flex justify-between gap-3 px-4 py-3">
+              <dt>{direction ? 'Suma de metas de equipos' : 'Suma de metas de equipos a tu alcance'}</dt><dd>{show(sumAssigned)}</dd>
+            </div>
+            {(direction || configuration.company.saved) && <div className="flex justify-between gap-3 px-4 py-3">
+              <dt>Diferencia</dt><dd>{signed(goalDifference(sumAssigned, value(configuration.company)))}</dd>
+            </div>}
+          </dl>}
+          {section === 'teams' && (totals.length ? <div className="overflow-x-auto rounded-lg border border-blue-900/60">
+            <table className="w-full min-w-[540px] text-sm" aria-label="Objetivos por equipo">
+              <thead className={tableHeading}><tr>
+                <th scope="col" className="px-4 py-3 text-left">Equipo / Supervisor</th><th scope="col" className={cell}>Meta propuesta</th>
+                <th scope="col" className={cell}>Meta del supervisor</th><th scope="col" className={cell}>Diferencia</th>
+              </tr></thead>
+              <tbody>{totals.map(({ team, proposed, assigned }) => {
+                const key = editing.period.id + ':' + team.id;
+                const detailId = 'commercial-team-' + (team.id || 'unassigned');
+                return <Fragment key={key}>
+                  <tr className="border-t border-blue-900/45">
+                    <th scope="row" className="px-4 py-2.5 text-left font-medium">
+                      <button className="inline-flex items-center gap-2 rounded text-left hover:text-sky-200" type="button"
+                        aria-expanded={Boolean(expanded[key])} aria-controls={expanded[key] ? detailId : undefined}
+                        onClick={() => setExpanded(previous => ({ ...previous, [key]: !previous[key] }))}>
+                        {expanded[key] ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+                        <span>{team.name}{team.supervisor && team.supervisor !== team.name && <small className="block text-xs text-slate-400">{team.supervisor}</small>}</span>
+                      </button>
+                    </th>
+                    <td className={cell}>{renderGoal(team.proposed)}</td><td className={cell}>{show(assigned)}</td>
+                    <td className={cell}>{signed(goalDifference(assigned, proposed))}</td>
+                  </tr>
+                  {expanded[key] && <tr id={detailId}><td colSpan={4} className="bg-slate-950/60 px-4 py-3 sm:px-8">
+                    {team.sellers.length ? <table className="w-full" aria-label={'Vendedores de ' + team.name}>
+                      <thead className={tableHeading}><tr><th scope="col" className="px-4 py-2 text-left">Vendedor</th>
+                        <th scope="col" className={cell}>Objetivo individual</th></tr></thead>
+                      <tbody className="divide-y divide-slate-800">{team.sellers.map(seller => <tr key={seller.key}>
+                        <th scope="row" className="px-4 py-2 text-left font-normal">{seller.label}</th><td className={cell}>{renderGoal(seller)}</td>
+                      </tr>)}</tbody>
+                      <tfoot className={foot}><tr><th scope="row" className="px-4 py-2 text-left">Total equipo</th><td className={cell}>{show(assigned)}</td></tr></tfoot>
+                    </table> : <p className="px-4 py-2 text-slate-400">Sin vendedores registrados para este equipo y período.</p>}
+                    {(team.manager.change || team.manager.saved || team.priorProposal || team.approval.saved) && <dl className="mt-3 space-y-2 border-t border-blue-900/50 px-4 py-3">
+                      {(team.manager.change || team.manager.saved) && <div className="flex items-center justify-between gap-3"><dt>{team.manager.label}</dt><dd>{renderGoal(team.manager)}</dd></div>}
+                      {team.priorProposal && <div className="flex items-center justify-between gap-3"><dt>Propuesta previa de Supervisión</dt><dd>{show(team.priorProposal.value)}</dd></div>}
+                      {(team.approval.change || team.approval.saved) && <div className="flex items-center justify-between gap-3"><dt>{team.approval.label}</dt><dd>{renderGoal(team.approval)}</dd></div>}
+                    </dl>}
+                  </td></tr>}
+                </Fragment>;
+              })}</tbody>
+              <tfoot className={foot}><tr><th scope="row" className="px-4 py-3 text-left">Total</th><td className={cell}>{show(sumProposed)}</td>
+                <td className={cell}>{show(sumAssigned)}</td><td className={cell}>{signed(goalDifference(sumAssigned, sumProposed))}</td></tr></tfoot>
+            </table>
+          </div> : <p className="text-sm text-slate-400">Sin equipos registrados para este alcance y período.</p>)}
+          {section === 'brands' && <div className="overflow-hidden rounded-lg border border-blue-900/60">
+            <table className="w-full text-sm" aria-label="Objetivos por marca">
+              <thead className={tableHeading}><tr><th scope="col" className="px-4 py-3 text-left">Marca</th><th scope="col" className={cell}>Objetivo</th></tr></thead>
+              <tbody className="divide-y divide-blue-900/45">{configuration.brands.map(brand =>
+                <tr key={brand.key}><th scope="row" className="px-4 py-2.5 text-left font-medium">{brand.label}</th><td className={cell}>{renderGoal(brand)}</td></tr>
+              )}</tbody>
+              <tfoot className={foot}><tr><th scope="row" className="px-4 py-3 text-left">Total</th>
+                <td className={cell}>{show(sumGoals(configuration.brands.map(value)))}</td></tr></tfoot>
+            </table>
+          </div>}
+        </form>
+        <GoalHistory key={editing.period.id + '/' + section} data={editing.data} section={section} />
+      </>}
+    </div>
+  </section>;
 }
 
-function GoalRow({ target, history, brand, stages, teamId, sellerId }: {
-  target: CommercialGoalTarget; history: CommercialGoalRevision[]; brand: string;
-  stages?: CommercialStageReport; teamId: string; sellerId: string;
-}) {
-  const latest = history[0];
-  return (
-    <article className={panel + ' space-y-3 p-4'}>
-      <h3 className="font-semibold">{target.kind === 'official_brand' ? brand : target.recipient_name}</h3>
-      <p className="text-sm text-slate-300">{latest ? latest.value + ' ventas' : 'Sin objetivo configurado'}</p>
-      {target.kind !== 'suggested_seller' && <dl className="grid gap-2 sm:grid-cols-3">
-        {(Object.entries(COMMERCIAL_STAGES) as [CommercialStage, string][]).map(([stage, label]) => {
-          const advance = commercialStageProgress(stage, stages, latest, target, brand, teamId, sellerId);
-          return <div key={stage} className="rounded bg-slate-950 p-3">
-            <dt className="text-sm font-medium">{label}</dt>
-            <dd className="text-sm text-slate-300">
-              {advance.count === null ? 'Sin dato' : advance.count}
-              {advance.percent !== null && ` · ${new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 }).format(advance.percent)} %`}
-              <span className="block text-xs text-slate-400">{advance.status}</span>
-            </dd>
-          </div>;
-        })}
-      </dl>}
-      {history.length > 0 && <details>
-        <summary className="cursor-pointer text-sm text-blue-300">Historial ({history.length})</summary>
-        <ul className="mt-2 divide-y divide-slate-800 text-sm text-slate-300">
-          {history.map(row => <li key={row.id} className="py-2">
-            {formatTime.format(new Date(row.changed_at))} · {row.actor_name ?? 'Autor histórico'} · {row.previous_value ?? 'Sin objetivo'} → {row.value}
-          </li>)}
-        </ul>
-      </details>}
-    </article>
-  );
+const totalLabels = { direction: 'Meta propuesta', manager: 'Meta de Gerencia', proposal: 'Propuesta previa de Supervisión', approval: 'Aprobación de propuesta' };
+
+function GoalHistory({ data, section }: { data: GoalConfiguration; section: Section }) {
+  const [open, setOpen] = useState(false);
+  const totalRows = section === 'brands' ? [] : data.totalHistory.filter(row => (row.team_id === null) === (section === 'company'));
+  const otherRows = section === 'company' ? [] : data.history.filter(row => (row.kind === 'official_brand') === (section === 'brands'));
+  if (!totalRows.length && !otherRows.length) return null;
+  return <details className="rounded-lg border border-blue-900/60 px-4 py-2.5 text-sm" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium text-blue-300">Historial de cambios</summary>
+    {open && <ul className="mt-2 max-h-72 divide-y divide-slate-800 overflow-auto">
+      {[
+        ...totalRows.map(row => ({ key: 'total-' + row.id, time: row.changed_at, author: row.actor_name, text:
+          [row.team_id ? data.teamLabels.find(team => team.id === row.team_id)?.name : null,
+            totalLabels[row.kind], show(row.value)].filter(Boolean).join(' · ') })),
+        ...otherRows.map(row => ({ key: 'goal-' + row.id, time: row.changed_at, author: row.actor_name, text:
+          [row.kind === 'official_brand' ? row.brand : row.recipient_name,
+            String(row.brand) === '__seller_total__' ? 'Objetivo individual' :
+              row.kind === 'official_brand' ? 'Objetivo por marca' : COMMERCIAL_GOAL_LABELS[row.kind] + ' · ' + row.brand,
+            show(row.previous_value) + ' → ' + show(row.value)].join(' · ') })),
+      ].sort((a, b) => b.time.localeCompare(a.time)).map(row => <li className="py-2" key={row.key}>
+        <span className="block">{row.text}</span>
+        <span className="text-xs text-slate-400">{formatTime.format(new Date(row.time))} · {row.author ?? 'Autor histórico'}</span>
+      </li>)}
+    </ul>}
+  </details>;
 }

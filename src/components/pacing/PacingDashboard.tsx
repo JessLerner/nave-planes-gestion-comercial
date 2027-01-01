@@ -1,11 +1,12 @@
 import { SellerTotalEditor } from './SellerTotalEditor';
-import type { CommercialGoalsReport } from '../../utils/commercialGoals';
+import { COMMERCIAL_STAGES, commercialStageProgress, type CommercialGoalsReport, type CommercialStage } from '../../utils/commercialGoals';
 import { LevelMetrics } from './LevelMetrics';
 import { AdministrativeOverview } from './AdministrativeOverview';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { FoxCommercialCutPanel } from './FoxCommercialCutPanel';
 import { CommercialGoalsPanel } from './CommercialGoalsPanel';
+import { GoalOverview } from './GoalOverview';
 import { effectiveTeamTotalGoal, type TotalGoalRevision } from './TotalGoalControls';
 import { calculateTeamTarget, calculateWorkingDays } from '../../utils/businessLogic';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
@@ -43,7 +44,8 @@ const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900
 export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active: boolean; onOpenFox: () => void; onOpenCalendar: () => void }) {
   const { session, user } = useAuth();
   const [showGoals, setShowGoals] = useState(() => new URLSearchParams(window.location.search).get('vista') === 'objetivos');
-  const canSeeGoals = user?.role === 'admin' || user?.role === 'direccion';
+  const [goalsVisited, setGoalsVisited] = useState(showGoals);
+  const canSeeGoals = ['admin', 'direccion', 'supervisor', 'gerente'].includes(user?.role ?? '');
   const compactRole = user?.role === 'supervisor' || user?.role === 'gerente';
   const token = session?.access_token;
   const calendar = useOperationalCalendar();
@@ -135,14 +137,22 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
   const selectedSeller = sellers.has(sellerId) ? sellerId : '';
   const overview = (user?.role === 'admin' || user?.role === 'direccion')
     && !selectedManager && !selectedTeam && !selectedSeller;
+  const editing = showGoals && canSeeGoals;
+  const viewButton = (pressed: boolean) => 'rounded-lg border px-4 py-2 text-sm font-semibold ' +
+    (pressed ? 'border-blue-500 bg-blue-600 text-white' : 'border-blue-900/70 bg-slate-900 text-slate-300 hover:border-blue-600');
 
   return (
     <div className="space-y-5">
       {canSeeGoals && <nav aria-label="Vista comercial" className="flex flex-wrap gap-2">
-        <button type="button" className={field} aria-pressed={!showGoals} onClick={() => setShowGoals(false)}>Resultados</button>
-        <button type="button" className={field} aria-pressed={showGoals} onClick={() => setShowGoals(true)}>Objetivos</button>
+        <button type="button" className={viewButton(!editing)} aria-pressed={!editing} onClick={() => setShowGoals(false)}>Resultados</button>
+        <button type="button" className={viewButton(editing)} aria-pressed={editing} onClick={() => { setGoalsVisited(true); setShowGoals(true); }}>Objetivos</button>
       </nav>}
-      {showGoals && canSeeGoals ? <CommercialGoalsPanel report={report} onOpenCalendar={onOpenCalendar} onTotalsSaved={() => setRefresh(value => value + 1)} /> : <>
+      {canSeeGoals && goalsVisited && <div hidden={!editing}>
+        <CommercialGoalsPanel key={user?.id + '/' + user?.role} enabled={active && editing}
+          historicalRoster={selected && periodState(selected, today) === 'closed' ? sourceReport : undefined}
+          onOpenCalendar={onOpenCalendar} onSaved={() => setRefresh(value => value + 1)} />
+      </div>}
+      {!editing && <>
       <div className={`${section} flex flex-wrap items-end justify-between ${compactRole ? "gap-2 p-3" : "gap-4 p-4 sm:p-5"}`}>
         <div>
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
@@ -210,6 +220,7 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
         <FoxCommercialCutPanel allCrm month={report.month} currentMonth={report.today.slice(0, 7)}
           teamIds={report.teams.map(team => team.id).filter(id => id !== 'exception')}
           managerId="" sellerId="" onOpenFox={onOpenFox} />
+        {report.period.id && token && user && <GoalPerformance key={report.period.id} report={report} token={token} role={user.role} />}
       </>}
       {report && user?.role !== 'supervisor' && user?.role !== 'gerente' && <LevelMetrics report={report} manager={selectedManager} team={selectedTeam} seller={selectedSeller}
         goalOverride={overview ? report.totalGoals?.find(row => row.team_id === null && row.kind === 'direction')?.value : undefined} />}
@@ -219,6 +230,54 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
       </>}
     </div>
   );
+}
+
+function GoalPerformance({ report, token, role }: { report: Report; token: string; role: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [goals, setGoals] = useState<CommercialGoalsReport>();
+  const period = report.period.id;
+  useEffect(() => {
+    if (!expanded || !period) return;
+    const controller = new AbortController();
+    fetch('/api/commercial-goals?period=' + encodeURIComponent(period), {
+      headers: { Authorization: 'Bearer ' + token }, signal: controller.signal, cache: 'no-store',
+    }).then(async response => {
+      if (!response.ok || controller.signal.aborted) return;
+      const data = await response.json() as CommercialGoalsReport;
+      if (!controller.signal.aborted && data.periodId === period) setGoals(data);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [period, expanded, token]);
+  const stageGoals = new Map<string, CommercialGoalsReport['history'][number]>();
+  for (const row of goals?.history ?? []) {
+    if (row.kind === 'suggested_seller') continue;
+    const key = [row.kind, row.brand, row.recipient_id].join('/');
+    if (!stageGoals.has(key)) stageGoals.set(key, row);
+  }
+  const stages = Object.entries(COMMERCIAL_STAGES) as [CommercialStage, string][];
+  return <details className={section + ' p-4'} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-semibold">Seguimiento de objetivos</summary>
+    {expanded && <div className="mt-4"><GoalOverview report={report} role={role} goals={goals}
+      exclusions={report.period.exclusions} totalGoals={report.totalGoals} />
+      {goals?.stages && stageGoals.size > 0 && <details className="mt-4 rounded-xl border border-slate-700 p-4">
+        <summary className="cursor-pointer font-semibold">Avance por etapa comercial</summary>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr><th scope="col" className="text-left">Objetivo</th>{stages.map(([stage, label]) =>
+              <th key={stage} scope="col" className={cell}>{label}</th>)}</tr></thead>
+            <tbody className="divide-y divide-slate-800">{[...stageGoals].map(([key, row]) =>
+              <tr key={key}><th scope="row" className="text-left font-normal">
+                {row.kind === 'official_brand' ? row.brand : row.recipient_name + ' · ' + row.brand} · {row.value}
+              </th>{stages.map(([stage]) => {
+                const progress = commercialStageProgress(stage, goals.stages, row, { ...row, editable: false }, row.brand, '', '');
+                return <td key={stage} className={cell}>{progress.count ?? '—'}<span className="block text-xs text-slate-400">{progress.status}</span></td>;
+              })}</tr>
+            )}</tbody>
+          </table>
+        </div>
+      </details>}
+    </div>}
+  </details>;
 }
 
 function Results({ foxScopeAvailable, report, managerId, teamId, sellerId, onOpenFox, goalControls, expandTeams }: { expandTeams: boolean; goalControls?: boolean; foxScopeAvailable: boolean; report: Report; managerId: string; teamId: string; sellerId: string; onOpenFox: () => void }) {

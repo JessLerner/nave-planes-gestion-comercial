@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { COMMERCIAL_GOAL_BRANDS, type CommercialGoalsReport } from '../../utils/commercialGoals';
-import { GoalForm } from './CommercialGoalsPanel';
+import { GoalForm } from './GoalForm';
 
 export function SellerGoals({ periodId, sellerId, teamId, sales, coverageCertified }: {
   periodId: string; sellerId: string; teamId: string;

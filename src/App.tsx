@@ -19,7 +19,7 @@ import { HrAndAdvancesModule } from './components/hr/HrAndAdvancesModule';
 import { CarteraMoraModule } from './components/cartera/CarteraMoraModule';
 import { DatabaseConnectorsModule } from './components/database/DatabaseConnectorsModule';
 import { ExtractorHubModule } from './components/extractor/ExtractorHubModule';
-import { OperationalCalendarProvider } from './context/OperationalCalendarContext';
+import { OperationalCalendarProvider, useOperationalCalendar } from './context/OperationalCalendarContext';
 import { CalendarConfigModal } from './components/calendar/CalendarConfigModal';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { LoginScreen } from './auth/LoginScreen';
@@ -28,6 +28,7 @@ import { FoxExtensionBridge } from './components/crm/FoxExtensionBridge';
 
 function MainLayout() {
   const { currentUser } = useApp();
+  const { confirmSelectionChange } = useOperationalCalendar();
   const canManageEtl = currentUser.isPlatformOwner === true;
   const [presentationId, setPresentationId] = useState<string>();
   const [activeTab, setActiveTab] = useState<string>('pacing');
@@ -47,6 +48,7 @@ function MainLayout() {
   }, [canManageEtl, activeTab]);
 
   const openTab = (tab: string) => {
+    if (activeTab === 'pacing' && tab !== 'pacing' && !confirmSelectionChange()) return;
     const workspace = ['operations-parte-diario', 'operations-cantadas', 'operations-cantadas-reconciliation'].includes(tab) ? tab
       : tab.startsWith('operations-') ? 'operations' : tab.startsWith('hr-') ? 'hr' : tab;
     setVisitedTabs(current => new Set([...current, workspace]));

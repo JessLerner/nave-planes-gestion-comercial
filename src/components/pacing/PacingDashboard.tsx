@@ -48,7 +48,7 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
   const compactRole = user?.role === 'supervisor' || user?.role === 'gerente';
   const token = session?.access_token;
   const calendar = useOperationalCalendar();
-  const { today, version, selected, periods, periodId } = calendar;
+  const { today, version, selected } = calendar;
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Result>();
   const reportPeriod = selected?.id;
@@ -157,23 +157,11 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
           <h2 className="text-lg font-semibold text-white">Resultados del período</h2>
           <p className="text-sm text-slate-400">Cantadas de Parte Diario por fecha de la operación</p>
         </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-end gap-3">
-          <label className="grid min-w-0 max-w-full gap-1 text-sm text-slate-300">
-            Período comercial
-            <select className={field} value={periodId} disabled={calendar.loading} onChange={event => {
-              const period = periods.find(item => item.id === event.target.value);
-              if (period) calendar.selectOfficial(period);
-              else calendar.returnToCurrent();
-            }}>
-              <option value="">Período vigente</option>
-              {periods.map(period => (
-                <option key={period.id} value={period.id}>
-                  {formatDate(period.start)} al {formatDate(period.end)}
-                  {periodState(period, today) === 'closed' ? ' · Cerrado' : periodState(period, today) === 'future' ? ' · Futuro' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+          {selected && <p className="text-sm font-medium text-slate-300" aria-label="Período comercial consultado">
+            {formatDate(selected.start)} al {formatDate(selected.end)}
+            {!reportOpen && (periodState(selected, today) === 'closed' ? ' · Cerrado' : ' · Futuro')}
+          </p>}
           <button type="button" className={field} onClick={() => { calendar.refresh(); setRefresh(value => value + 1); }}>Actualizar</button>
         </div>
       </div>

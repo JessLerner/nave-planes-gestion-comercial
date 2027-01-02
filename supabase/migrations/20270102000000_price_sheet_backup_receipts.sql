@@ -55,9 +55,9 @@ begin
         or draft.sheet_snapshot_hash is distinct from change->>'snapshotHash'
         or receipt->>'snapshotHash' is distinct from draft.sheet_snapshot_hash
         or coalesce(receipt->>'digest','') !~ '^[a-f0-9]{64}$'
-        or receipt->>'digest' is distinct from change->>'digest'
+        or receipt->>'digest' is distinct from coalesce(change->>'workbookDigest',change->>'digest')
         or receipt->>'key' is distinct from
-          (to_char(draft.effective_date,'YYYY/MM') || '/' || draft.id::text || '.json') then
+          (to_char(draft.effective_date,'YYYY/MM') || '/' || draft.id::text || case when change ? 'workbookDigest' then '.xlsx' else '.json' end) then
       raise exception 'El recibo no corresponde al borrador.';
     end if;
     select id into prior from public.price_list_versions

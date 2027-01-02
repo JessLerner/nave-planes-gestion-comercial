@@ -5,6 +5,8 @@ export type PriceBackup = {
   period: string;
   snapshotHash: string;
   content: Uint8Array;
+  format?: 'xlsx';
+  verifyContent?: (content: Uint8Array) => void;
 };
 
 export type PriceBackupReceipt = {
@@ -40,7 +42,7 @@ export async function backupBeforePricePromotion(
       throw new Error('No se pudo identificar la versión que requiere respaldo.');
     }
     const digest = createHash('sha256').update(version.content).digest('hex');
-    const key = version.period.replace('-', '/') + '/' + version.versionId + '.json';
+    const key = version.period.replace('-', '/') + '/' + version.versionId + (version.format === 'xlsx' ? '.xlsx' : '.json');
     let saved = await destination.read(key);
     if (saved === null) {
       try {
@@ -54,6 +56,7 @@ export async function backupBeforePricePromotion(
     if (saved === null || createHash('sha256').update(saved).digest('hex') !== digest) {
       throw new Error('El respaldo privado de una versión no coincide con el contenido preparado.');
     }
+    version.verifyContent?.(saved);
     confirmed.push({key,digest,versionId:version.versionId,snapshotHash:version.snapshotHash});
   }
   await promoteBatch(confirmed);

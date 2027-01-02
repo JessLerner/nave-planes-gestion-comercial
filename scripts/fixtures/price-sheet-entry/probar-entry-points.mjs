@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHmac,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import pg from 'pg';
@@ -17,7 +17,7 @@ const reader=process.env.LISTAS_READER_HMAC;
 const writer=process.env.LISTAS_BACKUP_HMAC;
 const source=process.env.PRICE_SHEETS_SPREADSHEET_ID;
 const files=new Map();
-let writes=0, loss=true, deliveries=0, override='DICIEMBRE 2026', failWriter=false, amount=100000;
+let writes=0, loss=true, deliveries=0, override='DICIEMBRE 2026', failWriter=false, amount=100000, corruptRead=false;
 const tabs=()=>['RENAULT','JEEP','PEUGEOT','CITROEN','FIAT','LEAPMOTOR'].map(title=>({
  title,hidden:!['FIAT','PEUGEOT'].includes(title),values:[
  [override],
@@ -54,7 +54,7 @@ globalThis.fetch=async (url,options)=>{
   if(loss && job){loss=false;throw new Error('respuesta de Google perdida');}
   answer={jobId:req.jobId};
  }else if(failWriter){throw new Error('Destino no disponible');}
- else if(req.action==='read'){answer={contentBase64:files.get(req.key)??null};}
+ else if(req.action==='read'){answer={contentBase64:files.has(req.key) && corruptRead ? 'eA==' : files.get(req.key)??null};}
  else {
   const created=!files.has(req.key);
   if(created){files.set(req.key,req.contentBase64);writes++;}
@@ -78,10 +78,25 @@ try{
  assert.equal(deliveries,1);
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,0);
  failWriter=false;
+ corruptRead=true;
+ await pool.query("update price_sheet_jobs set backup_retry_after=clock_timestamp() where state='running'");
+ const corrupted=await post(director,'sheet_job_status');
+ assert.equal(corrupted.payload.job.state,'running');
+ assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,0);
+ assert.equal(writes,1);
+ corruptRead=false;
  await pool.query("update price_sheet_jobs set backup_retry_after=clock_timestamp() where state='running'");
  const recovered=await post(director,'sheet_job_status');
  assert.equal(recovered.payload.job.state,'success');
+ const {backup_receipts,prepared_batch}=(await pool.query("select backup_receipts,prepared_batch from price_sheet_jobs where id=$1",[recovered.payload.job.id])).rows[0];
+ assert.equal(backup_receipts.length,2);
+ for(const receipt of backup_receipts){
+  const bytes=Buffer.from(files.get(receipt.key),'base64');
+  assert.equal(receipt.digest,createHash('sha256').update(bytes).digest('hex'));
+ }
+ assert.ok(prepared_batch.every(version=>!Object.hasOwn(version,'contentBase64')));
  assert.equal(writes,2);
+ assert.ok([...files].every(([key,value])=>key.endsWith('.xlsx') && Buffer.from(value,'base64').subarray(0,2).toString()==='PK'));
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,2);
  assert.equal((await post(admin)).payload.job.state,'success');
  assert.equal(writes,2);
@@ -92,6 +107,7 @@ try{
  assert.equal(uncertain.payload.job.state,'error');
  assert.ok(uncertain.payload.job.results.some(row=>row.status==='indeterminate'));
  assert.equal(writes,2);
+ assert.ok([...files].every(([key,value])=>key.endsWith('.xlsx') && Buffer.from(value,'base64').subarray(0,2).toString()==='PK'));
  assert.equal((await pool.query("select count(*)::int n from price_list_versions")).rows[0].n,2);
  await pool.query("update price_sheet_jobs set backup_receipts=$2::jsonb where id=$1",[archivedReceipt.id,JSON.stringify(archivedReceipt.backup_receipts)]);
  await pool.query("update price_list_items set base_surcharge=5 where price_list_version_id in (select id from price_list_versions where status='published_to_managers')");

@@ -1,11 +1,31 @@
+import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import type {PoolClient} from 'pg';
 import {runPriceListUpdate} from './price-list-manual-update';
-import type {PriceBackup} from './price-sheet-backup';
+import type {PriceBackup, ConfirmedPriceBackup, PriceBackupDestination} from './price-sheet-backup';
+import {encodePriceWorkbook, readVerifiedPriceWorkbook, type PriceWorkbookSnapshot} from './price-sheet-workbook';
 
 type Writer = Parameters<typeof runPriceListUpdate>[2]['invokeWriter'];
 
-type Prepared = Omit<PriceBackup,'content'> & {contentBase64:string};
+type Prepared = Pick<PriceBackup,'versionId'|'period'|'snapshotHash'> & {
+  contentBase64:string; workbookDigest?:string;
+};
+
+const hash = (content:Uint8Array) => createHash('sha256').update(content).digest('hex');
+
+export async function readPriceHistoryBackup(destination:PriceBackupDestination, receipt:ConfirmedPriceBackup, period:string) {
+  const prefix = period.replace('-','/') + '/' + receipt.versionId;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period) ||
+      (receipt.key !== prefix + '.xlsx' && receipt.key !== prefix + '.json')) {
+    throw new Error('Referencia de respaldo inválida.');
+  }
+  const stored = await destination.read(receipt.key);
+  if (!stored || hash(stored) !== receipt.digest) throw new Error('No se pudo verificar el respaldo histórico.');
+  if (receipt.key.endsWith('.xlsx')) {
+    return readVerifiedPriceWorkbook(stored,{versionId:receipt.versionId,period,snapshotHash:receipt.snapshotHash});
+  }
+  return JSON.parse(Buffer.from(stored).toString('utf8')) as unknown;
+}
 
 export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, invokeWriter: Writer) {
   await db.query(`update public.price_sheet_jobs set state='error',finished_at=clock_timestamp(),
@@ -20,9 +40,24 @@ export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, in
     returning payload_hash,prepared_batch,backup_attempts`,[jobId])).rows[0];
   if (!claim) return;
   try {
-    await confirmPreparedPriceSheet(db,jobId,claim.payload_hash,
-      claim.prepared_batch.map(({contentBase64,...version})=>({...version,content:Buffer.from(contentBase64,'base64')})),
-      invokeWriter);
+    const workbooks = claim.prepared_batch.map(version=>{
+      const source = Buffer.from(version.contentBase64,'base64');
+      if (hash(source) !== version.snapshotHash) throw new Error('El snapshot preparado no coincide.');
+      const content = encodePriceWorkbook(version.versionId,version.period,JSON.parse(source.toString('utf8')) as PriceWorkbookSnapshot);
+      const workbookDigest = hash(content);
+      if (version.workbookDigest && version.workbookDigest !== workbookDigest) {
+        throw new Error('Cambió la codificación de un respaldo pendiente.');
+      }
+      const verifyContent = (bytes:Uint8Array) => { readVerifiedPriceWorkbook(bytes,version); };
+      verifyContent(content);
+      return {metadata:{...version,workbookDigest},backup:{...version,content,format:'xlsx' as const,verifyContent}};
+    });
+    const pinned = await db.query(`update public.price_sheet_jobs set prepared_batch=$3::jsonb
+      where id=$1 and state='running' and backup_attempts=$2`,[
+        jobId,claim.backup_attempts,JSON.stringify(workbooks.map(({metadata})=>metadata)),
+      ]);
+    if (!pinned.rowCount) return;
+    await confirmPreparedPriceSheet(db,jobId,claim.payload_hash,workbooks.map(({backup})=>backup),invokeWriter);
   } catch (error) {
     const terminal = claim.backup_attempts >= 3 || (error as {code?:string})?.code === 'P0001';
     await db.query(`update public.price_sheet_jobs set state=case when $3 then 'error' else 'running' end,

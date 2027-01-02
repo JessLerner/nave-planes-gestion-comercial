@@ -22,3 +22,5 @@ node --import tsx scripts/fixtures/price-sheet-entry/probar-entry-points.mjs (Ge
 ```
 
 El modo manual-backup debe permanecer apagado fuera del fixture hasta autorizar el corte del esquema, receptor y Worker, y la acción firmada run_listas_draft del lector. El deployment verify-only actual y el lanzador privado permanecen como están.
+
+En el corte XLSX, el escritor recibe un único binario por versión bajo año/mes. El Worker comprueba bytes y reconstruye el snapshot antes de confirmar el recibo. El historial conserva clave, huella de bytes y huella del snapshot. La lectura de .json anteriores sigue disponible. Si se revierte el Worker después de crear archivos XLSX, mantener disponible el escritor compatible con ambos formatos para conservar la capacidad de relectura. El launcher privado aprobado conserva .json en modo verify.

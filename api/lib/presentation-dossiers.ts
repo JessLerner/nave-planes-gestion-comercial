@@ -27,14 +27,6 @@ export type RenderedAttachment = {
   type: MediaType;
 };
 
-type RenderedDossiers = {
-  salesMinute: Uint8Array;
-  contractFront: Uint8Array;
-  administrativeAttachments: readonly RenderedAttachment[];
-  cashSheet: Uint8Array;
-  cashAttachments: readonly RenderedAttachment[];
-};
-
 async function append(
   output: PDFDocument,
   file: RenderedAttachment,
@@ -80,12 +72,4 @@ export async function composeCashDossier(
   if (contractFront) await append(output, { type: 'application/pdf', bytes: contractFront }, true);
   for (const attachment of attachments) await append(output, attachment);
   return output.save();
-}
-
-export async function composePresentationDossiers(input: RenderedDossiers) {
-  const [administrative, cash] = await Promise.all([
-    composeAdministrativeDossier(input.salesMinute, input.contractFront, input.administrativeAttachments),
-    composeCashDossier(input.cashSheet, input.cashAttachments),
-  ]);
-  return { administrative, cash };
 }

@@ -1,6 +1,6 @@
 # Ensayo de Actualizar listas
 
-Base efectiva: 110f481, descendiente de 7677ada. Usar solamente PostgreSQL 17 sintético en 127.0.0.1:55429, un clúster vacío por ejecución. Aplicar en orden postgres-schema.sql, postgres-entry-schema.sql, 20261211_055_price_sheet_jobs.sql y 20270102000000_price_sheet_backup_receipts.sql.
+Base efectiva: 110f481, descendiente de 7677ada. Usar solamente PostgreSQL 17 sintético en 127.0.0.1:55429, un clúster vacío por ejecución. Aplicar en orden postgres-schema.sql, postgres-entry-schema.sql, 20261211_055_price_sheet_jobs.sql, 20270102000000_price_sheet_backup_receipts.sql y 20270102001000_compare_legacy_price_sheet.sql.
 
 1. El POST de Admin/Dirección reserva el pedido en la cola. El receptor firmado toma ese ID y guarda borradores y lote recuperable en la misma transacción. Una entrega incompatible con el mismo pedido se rechaza. Si algo es indeterminado se revierte todo el borrador del pedido; si no hubo cambios termina sin crear copia.
 2. El POST inicial o la consulta de estado iniciada por el clic retoma el lote. El escritor firmado crea y relee por clave determinista. PostgreSQL comprueba huellas y bases bajo lock y registra recibos junto con promoción y estado final. Los bytes transitorios salen del pedido al confirmar o agotar los intentos.

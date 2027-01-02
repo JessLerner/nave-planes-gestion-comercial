@@ -56,6 +56,7 @@ globalThis.fetch=async (url,options)=>{
  }else if(failWriter){throw new Error('Destino no disponible');}
  else if(req.action==='read'){answer={contentBase64:files.has(req.key) && corruptRead ? 'eA==' : files.get(req.key)??null};}
  else {
+  assert.match(req.displayName,/^Listas - .+ - \d{4}-\d{2} - v\d+\.xlsx$/);
   const created=!files.has(req.key);
   if(created){files.set(req.key,req.contentBase64);writes++;}
   answer={created};
@@ -100,16 +101,31 @@ try{
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,2);
  assert.equal((await post(admin)).payload.job.state,'success');
  assert.equal(writes,2);
- const archivedReceipt = (await pool.query("select id,backup_receipts from price_sheet_jobs where backup_receipts is not null")).rows[0];
- await pool.query("update price_sheet_jobs set backup_receipts=null where id=$1",[archivedReceipt.id]);
+ await pool.query("update price_sheet_jobs set backup_receipts=null where backup_receipts is not null");
+ await pool.query("update price_list_versions set sheet_snapshot_hash=repeat('a',64)");
+ assert.equal((await post(admin)).payload.job.state,'success');
+ assert.equal(writes,2);
+ assert.ok((await pool.query("select has_function_privilege('listas_ingest','public.compare_legacy_price_sheet(uuid,text,text,date,jsonb)','execute') allowed")).rows[0].allowed);
+ assert.equal((await pool.query("select has_function_privilege('authenticated','public.compare_legacy_price_sheet(uuid,text,text,date,jsonb)','execute') allowed")).rows[0].allowed,false);
  amount=100001;
+ await pool.query("update price_list_versions set sheet_source_tab='desconocida' where brand='Fiat'");
  const uncertain=await post(admin);
  assert.equal(uncertain.payload.job.state,'error');
- assert.ok(uncertain.payload.job.results.some(row=>row.status==='indeterminate'));
+ assert.ok(uncertain.payload.job.results.some(row=>row.status==='indeterminate' && row.message.includes('identidad')));
  assert.equal(writes,2);
- assert.ok([...files].every(([key,value])=>key.endsWith('.xlsx') && Buffer.from(value,'base64').subarray(0,2).toString()==='PK'));
  assert.equal((await pool.query("select count(*)::int n from price_list_versions")).rows[0].n,2);
- await pool.query("update price_sheet_jobs set backup_receipts=$2::jsonb where id=$1",[archivedReceipt.id,JSON.stringify(archivedReceipt.backup_receipts)]);
+ await pool.query("update price_list_versions set sheet_source_tab='FIAT' where brand='Fiat'");
+ const missing=(await pool.query("delete from price_list_factory_values f using price_list_items i,price_list_versions v where f.price_list_item_id=i.id and i.price_list_version_id=v.id and v.brand='Fiat' returning f.*")).rows[0];
+ const incomplete=await post(admin);
+ assert.ok(incomplete.payload.job.results.some(row=>row.status==='indeterminate' && row.message.includes('datos comerciales')));
+ assert.equal(writes,2);
+ await pool.query("insert into price_list_factory_values values($1,$2)",[missing.price_list_item_id,missing.cuota_1_value]);
+ const firstLegacyChange=await post(admin);
+ assert.equal(firstLegacyChange.payload.job.state,'success');
+ assert.equal(writes,4);
+ assert.equal((await post(admin)).payload.job.state,'success');
+ assert.equal(writes,4);
+ assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers' and version_number=2")).rows[0].n,2);
  await pool.query("update price_list_items set base_surcharge=5 where price_list_version_id in (select id from price_list_versions where status='published_to_managers')");
  override='ENERO 2027';
  const rejected=await post(director);

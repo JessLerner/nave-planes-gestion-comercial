@@ -23,16 +23,32 @@ export async function stagePriceSheet(db: PoolClient, userId: string, sourceId: 
       if (!values || values.length >= 250) throw new Error('La pestaña está vacía o supera el rango de importación.');
       const source = parsePriceSheet(values);
       const hash = priceSheetFingerprint(source,sheetTitle,tab.title);
-      const current = (await db.query<{ id:string; hash:string|null; date:string }>(
-        "select id,sheet_snapshot_hash as hash,effective_date::text as date from public.price_list_versions where brand=$1 and ($2::boolean or sheet_snapshot_hash is not null) and status='published_to_managers' order by effective_date desc,version_number desc limit 1 for update",
+      const current = (await db.query<{ id:string; hash:string|null; date:string; source_id:string|null }>(
+        "select id,sheet_snapshot_hash as hash,effective_date::text as date,sheet_source_id as source_id from public.price_list_versions where brand=$1 and ($2::boolean or sheet_snapshot_hash is not null) and status='published_to_managers' order by effective_date desc,version_number desc limit 1 for update",
         [brand,requiresBackup])).rows[0];
       if (current?.date > source.effectiveDate) throw new Error('La pestaña corresponde a un período anterior al publicado.');
-      if (requiresBackup && current?.date === source.effectiveDate && current.hash !== hash) {
+      let unchanged = current?.hash === hash;
+      if (requiresBackup && current?.date === source.effectiveDate) {
         const known = (await db.query("select 1 from public.price_sheet_jobs j where j.backup_receipts @> jsonb_build_array(jsonb_build_object('versionId', $1::text)) limit 1",[current.id])).rowCount;
-        if (!known) {
-          results.push({brand,status:'indeterminate',message:'Equivalencia con la lista vigente indeterminada.'});
-          await db.query('release savepoint sheet_brand');
-          continue;
+        if (!known || current.source_id !== sourceId) {
+          const plans = Object.fromEntries(source.items.map(item=>[item.sourceKey,{
+            model:item.model.trim(),planType:item.planType.trim(),totalInstallments:item.totalInstallments,
+            basicValue:item.basicValue,pureInstallment:item.pureInstallment,cuota1Value:item.cuota1Value,
+            normal1:item.normal1,normal3:item.normal3,ultra:item.ultra,deliveryTerms:item.deliveryTerms,
+            segments:item.segments.map(segment=>[segment.from,segment.to,segment.quotaValue]),
+          }]));
+          const verdict = current.source_id === sourceId ? (await db.query<{verdict:string}>(
+            'select public.compare_legacy_price_sheet($1,$2,$3,$4,$5::jsonb) as verdict',
+            [current.id,sourceId,tab.title,source.effectiveDate,JSON.stringify(plans)],
+          )).rows[0]?.verdict : 'identity';
+          if (verdict !== 'changed' && verdict !== 'unchanged') {
+            const message = verdict === 'identity' ? 'No se pudo acreditar la identidad de la fuente o la pestaña vigente.'
+              : 'Faltan datos comerciales de la lista vigente para comprobar el cambio.';
+            results.push({brand,status:'indeterminate',message});
+            await db.query('release savepoint sheet_brand');
+            continue;
+          }
+          unchanged = verdict === 'unchanged';
         }
       }
       const prepare = (versionId:string,versionNumber:number) => {
@@ -43,9 +59,9 @@ export async function stagePriceSheet(db: PoolClient, userId: string, sourceId: 
       const pending = (await db.query(
         "select id,version_number from public.price_list_versions where brand=$1 and status='draft' and sheet_snapshot_hash=$2 and based_on_version_id is not distinct from $3::uuid limit 1",
         [brand,hash,current?.id ?? null])).rows[0];
-      if (current?.hash === hash || pending) {
+      if (unchanged || pending) {
         await db.query(`insert into public.price_list_import_audit(actor_id,source_id,source_tab,brand,effective_date,previous_version_id,previous_snapshot_hash,new_snapshot_hash,outcome,changed_summary) values($1,$2,$3,$4,$5,$6,$7,$8,'unchanged',$9::jsonb)`,[userId,sourceId,tab.title,brand,source.effectiveDate,current?.id ?? null,current?.hash ?? null,hash,JSON.stringify({reason:'snapshot_identical'})]);
-        results.push(current?.hash === hash ? {brand,status:'unchanged'} :
+        results.push(unchanged ? {brand,status:'unchanged'} :
           {brand,status:'pending_review',prepared:requiresBackup ? prepare(pending.id,pending.version_number) : undefined});
       } else {
         const version = (await db.query<{id:string;version_number:number}>(

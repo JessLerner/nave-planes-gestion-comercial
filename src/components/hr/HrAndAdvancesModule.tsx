@@ -4,20 +4,13 @@ import { useOperationalCalendar } from '../../context/OperationalCalendarContext
 import {
   Briefcase,
   DollarSign,
-  UserPlus,
-  Users,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Clock,
-  ShieldCheck,
-  FileText,
   Lock,
   Unlock,
-  Building,
-  Check,
 } from 'lucide-react';
-import { Candidate, WageAdvance, Seller } from '../../types';
+import { Candidate, WageAdvance } from '../../types';
 import { countSalesForAdvances, formatARS, validateAdvanceEligibility } from '../../utils/businessLogic';
 import { formatOperationalDate } from '../../utils/operationalCalendar';
 import { LegajosDirectory } from './LegajosDirectory';

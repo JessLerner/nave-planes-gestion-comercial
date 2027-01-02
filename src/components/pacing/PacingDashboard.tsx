@@ -7,7 +7,7 @@ import type { ActivityRow } from './resultsData';
 import type { GoalConfiguration } from './goalConfiguration';
 import { effectiveTeamTotalGoal, type TotalGoalRevision } from './TotalGoalControls';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
-import { periodState } from '../../utils/operationalCalendar';
+import { formatOperationalDate, periodState } from '../../utils/operationalCalendar';
 
 const CommercialResults = lazy(() => import('./CommercialResults').then(module => ({ default: module.CommercialResults })));
 
@@ -37,7 +37,6 @@ type Result = { requestKey: string; token: string } & ({ report: Report } | { er
 
 const field = 'min-w-0 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-white';
 const cell = 'px-4 py-3 text-right tabular-nums';
-const formatDate = (date: string) => date.split('-').reverse().join('/');
 const section = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 
 export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active: boolean; onOpenFox: () => void; onOpenCalendar: () => void }) {
@@ -159,7 +158,7 @@ export function PacingDashboard({ active, onOpenFox, onOpenCalendar }: { active:
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           {selected && <p className="text-sm font-medium text-slate-300" aria-label="Período comercial consultado">
-            {formatDate(selected.start)} al {formatDate(selected.end)}
+            {formatOperationalDate(selected.start)} al {formatOperationalDate(selected.end)}
             {!reportOpen && (periodState(selected, today) === 'closed' ? ' · Cerrado' : ' · Futuro')}
           </p>}
           <button type="button" className={field} onClick={() => { calendar.refresh(); setRefresh(value => value + 1); }}>Actualizar</button>

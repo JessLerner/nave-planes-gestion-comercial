@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Building2, ChevronDown, ChevronRight, Pencil, Save, Tags, Users } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
-import { periodState, type OperationalPeriod } from '../../utils/operationalCalendar';
+import { formatOperationalDate, periodState, type OperationalPeriod } from '../../utils/operationalCalendar';
 import { COMMERCIAL_GOAL_LABELS } from '../../utils/commercialGoals';
 import type { Report } from './PacingDashboard';
 import {
@@ -26,7 +26,6 @@ const formatNumber = new Intl.NumberFormat('es-AR');
 const formatTime = new Intl.DateTimeFormat('es-AR', {
   timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short',
 });
-const date = (value: string) => value.split('-').reverse().join('/');
 const show = (value: number | null) => value === null ? '—' : formatNumber.format(value);
 const comparable = (total: GoalTotal) => total.complete ? total.amount : null;
 
@@ -198,7 +197,7 @@ export function CommercialGoalsPanel({ enabled, historicalRoster, onOpenCalendar
     <header className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-900/60 p-4 sm:px-6">
       <div>
         <h2 id="commercial-goals" className="text-2xl font-bold tracking-tight text-white">Objetivos comerciales</h2>
-        {shownPeriod && <p className="mt-1 text-sm font-medium text-slate-400">{date(shownPeriod.start)} al {date(shownPeriod.end)}
+        {shownPeriod && <p className="mt-1 text-sm font-medium text-slate-400">{formatOperationalDate(shownPeriod.start)} al {formatOperationalDate(shownPeriod.end)}
           {!editable && editing && ' · Solo lectura'}</p>}
       </div>
       {configuration && editable && configuration.fields.some(field => field.change) &&

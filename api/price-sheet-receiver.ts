@@ -3,14 +3,14 @@ import { Buffer } from 'node:buffer';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { claimSheetJob } from './price-sheet-jobs.ts';
-import { publishPriceSheet, type SheetTab } from './price-sheet-sync.ts';
+import { stagePriceSheet, type SheetTab } from './price-sheet-sync.ts';
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const maxBytes = 1024 * 1024;
 const reply = (status: number, body: object = {}) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-export async function receivePriceSheet(request: Request, connect: (() => Promise<PoolClient>) | null, secret?: string, sourceId?: string, autoAdminId?: string) {
+export async function receivePriceSheet(request: Request, connect: (() => Promise<PoolClient>) | null, secret?: string, sourceId?: string) {
   if (!secret || secret.length < 32 || !sourceId) return reply(503);
   if (request.method !== 'POST') return reply(405);
   const stamp = request.headers.get('x-listas-time') ?? '';
@@ -51,9 +51,13 @@ export async function receivePriceSheet(request: Request, connect: (() => Promis
   try {
     await db.query('begin');
     if (payload.action === 'claim') {
-      const job = await claimSheetJob(db,payload.leaseId,autoAdminId && uuid.test(autoAdminId) ? autoAdminId : undefined);
+      if (typeof payload.jobId !== 'string' || !uuid.test(payload.jobId)) {
+        await db.query('rollback');
+        return reply(400);
+      }
+      const job = await claimSheetJob(db,payload.leaseId,payload.jobId);
       await db.query('commit');
-      return reply(200,{job});
+      return reply(200,{job,mode:'draft-only'});
     }
     const job = (await db.query(
       'select *,lease_until>clock_timestamp() as lease_valid from public.price_sheet_jobs where id=$1 for update',
@@ -68,28 +72,38 @@ export async function receivePriceSheet(request: Request, connect: (() => Promis
       return reply(job.payload_hash === hash ? 200 : 409);
     }
     let results = null;
+    let prepared = null;
     let message = null;
     await db.query('savepoint sheet_payload');
     try {
-      if (payload.error === true) throw new Error();
+      if (payload.error === true || typeof payload.sheetTitle !== 'string' || !payload.sheetTitle.trim()) throw new Error();
       const tabs = payload.tabs as Array<SheetTab & { values?: unknown }>;
       if (tabs.length > 20 || tabs.some(tab => !tab || typeof tab.title !== 'string' ||
         (tab.hidden !== undefined && typeof tab.hidden !== 'boolean')) ||
         new Set(tabs.map(tab => tab.title)).size !== tabs.length) throw new Error();
       await db.query("select pg_advisory_xact_lock(hashtext('monthly-price-sheet'))");
-      results = (await publishPriceSheet(db,job.requested_by,sourceId,tabs,async tab => {
+      const staged = await stagePriceSheet(db,job.requested_by,sourceId,tabs,async tab => {
         const values = tabs.find(item => item.title === tab.title)?.values;
         if (!Array.isArray(values) || values.some(row => !Array.isArray(row))) return undefined;
         return values;
-      })).map(({brand,status}) => ({brand,status}));
-      if (results.some(result => result.status === 'error')) {
+      },payload.sheetTitle,job.requires_backup === true);
+      results = staged.map(({brand,status,message}) => ({brand,status,message}));
+      if (job.requires_backup) prepared = staged.flatMap(item => item.prepared ? [item.prepared] : []);
+      if (results.some(result => result.status === 'error' || result.status === 'indeterminate')) {
         await db.query('rollback to savepoint sheet_payload');
-        results = results.map(result => result.status === 'published' ? { ...result, status: 'error' } : result);
+        results = results.map(result => result.status === 'pending_review' ? { ...result, status: 'error' } : result);
         message = 'Una marca no superó la validación. Se conservaron todas las listas vigentes.';
       }
     } catch {
       await db.query('rollback to savepoint sheet_payload');
       message = 'No se pudo leer o validar la fuente. Se conservaron las listas vigentes.';
+    }
+    if (job.requires_backup && !message && prepared?.length) {
+      await db.query(`update public.price_sheet_jobs set state='running',lease_until=null,
+        payload_hash=$2,results=$3,prepared_batch=$4 where id=$1`,
+        [job.id,hash,JSON.stringify(results),JSON.stringify(prepared)]);
+      await db.query('commit');
+      return reply(200);
     }
     await db.query(`update public.price_sheet_jobs set state=$2, finished_at=clock_timestamp(),
       lease_until=null,payload_hash=$3,results=$4,message=$5 where id=$1`,

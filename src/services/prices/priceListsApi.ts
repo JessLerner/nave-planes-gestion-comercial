@@ -6,7 +6,7 @@ export type PriceListVersion = {
   name: string;
   effective_date: string;
   version_number?: number;
-  status?: 'published_to_managers' | 'archived';
+  status?: 'draft' | 'published_to_managers' | 'archived';
 };
 
 export type PriceListItemView = {
@@ -56,7 +56,7 @@ async function request<T>(token: string, init?: RequestInit): Promise<T> {
 }
 
 export const getPriceLists = (token: string) => request<PriceListsResponse>(token);
-export type PriceSheetResult = { brand: string; status: 'published' | 'unchanged' | 'error'; message?: string };
+export type PriceSheetResult = { brand: string; status: 'published' | 'pending_review' | 'unchanged' | 'error' | 'indeterminate'; message?: string };
 export type PriceSheetJob = {
   id: string;
   state: 'pending' | 'running' | 'success' | 'error';
@@ -64,7 +64,7 @@ export type PriceSheetJob = {
   results: PriceSheetResult[] | null;
 };
 export const getPriceSheetJob = (token: string, signal: AbortSignal) =>
-  request<{ job: PriceSheetJob | null }>(token, {
+  request<{ job: PriceSheetJob | null; last_success_at?: string | null }>(token, {
     signal, method: 'POST', body: JSON.stringify({ action: 'sheet_job_status' }),
   });
 export const syncMonthlyPriceSheet = (token: string) => request<{ success: boolean; job: PriceSheetJob }>(token, {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PoolClient } from 'pg';
-import { publishPriceSheet } from '../../api/price-sheet-sync';
+import { stagePriceSheet } from '../../api/price-sheet-sync';
 
 for (const mg of ['ausente','oculta','visible']) {
   test(`MG ${mg} queda fuera de la lectura, publicación y archivado`, async () => {
@@ -24,13 +24,13 @@ for (const mg of ['ausente','oculta','visible']) {
       queries.push({sql,values});
       return {rows:sql.includes('returning id') ? [{id:'fixture'}] : []};
     }} as unknown as PoolClient;
-    const results = await publishPriceSheet(db,'fixture-admin','synthetic',tabs,read);
-    assert.deepEqual(results.map(row=>[row.brand,row.status]),[['Peugeot','error'],['Fiat','published']]);
+    const results = await stagePriceSheet(db,'fixture-admin','synthetic',tabs,read);
+    assert.deepEqual(results.map(row=>[row.brand,row.status]),[['Peugeot','error'],['Fiat','pending_review']]);
     assert.deepEqual(spreadsheetReads,['PEUGEOT','FIAT']);
     assert.ok(queries.some(query=>query.sql==='rollback to savepoint sheet_brand'));
     assert.equal(queries.filter(query=>query.sql.startsWith('insert into public.price_list_versions')).length,1);
     const archived = queries.filter(query=>query.sql.includes('archived_at'));
-    assert.deepEqual(archived.map(q=>q.values?.[0]),[['Renault','Jeep/RAM','Citroën','Leapmotor']]);
+    assert.deepEqual(archived,[]);
     assert.ok(queries.every(q=>!JSON.stringify(q.values ?? []).includes('"MG"')));
   });
 }

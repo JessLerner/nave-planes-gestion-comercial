@@ -4,7 +4,6 @@ import { receivePriceSheet } from '../../../api/price-sheet-receiver.ts';
 const probeOnly = Deno.env.get('LISTAS_PROBE_ONLY') === 'true';
 const connection = probeOnly ? undefined : Deno.env.get('LISTAS_DB_URL');
 const secret = Deno.env.get('LISTAS_INGEST_SECRET');
-const autoAdminId = Deno.env.get('LISTAS_AUTO_ADMIN_ID');
 const sourceId = Deno.env.get('LISTAS_SHEET_ID');
 
 function createPool(value: string) {
@@ -25,7 +24,7 @@ const pool = connection && secret && secret.length >= 32 && sourceId ? createPoo
 Deno.serve(async request => {
   try {
     if (!pool && !probeOnly) return new Response(null,{status:503});
-    return await receivePriceSheet(request,pool ? () => pool.connect() : null,secret,sourceId,autoAdminId);
+    return await receivePriceSheet(request,pool ? () => pool.connect() : null,secret,sourceId);
   } catch {
     return new Response(null,{status:503,headers:{'cache-control':'no-store'}});
   }

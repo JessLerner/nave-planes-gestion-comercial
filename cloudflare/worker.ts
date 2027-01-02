@@ -22,6 +22,10 @@ type Environment = {
   POSTGRES_URL?: string;
   PRICE_SHEETS_SPREADSHEET_ID?: string;
   PRICE_SHEETS_BRIDGE_MODE?: string;
+  LISTAS_BACKUP_WEB_APP_URL?: string;
+  LISTAS_BACKUP_HMAC?: string;
+  LISTAS_MANUAL_WEB_APP_URL?: string;
+  LISTAS_READER_HMAC?: string;
   SUPABASE_URL?: string;
   FOX_CONNECTOR_DEVICES?: string;
   SUPABASE_ANON_KEY?: string;
@@ -98,7 +102,7 @@ function configureLegacyEnvironment(environment: Environment) {
     process.env.POSTGRES_URL = connectionString;
     process.env.CLOUDFLARE_HYPERDRIVE = environment.HYPERDRIVE?.connectionString ? 'true' : '';
   }
-  for (const key of ['PRICE_SHEETS_SPREADSHEET_ID','PRICE_SHEETS_BRIDGE_MODE'] as const) {
+  for (const key of ['PRICE_SHEETS_SPREADSHEET_ID','PRICE_SHEETS_BRIDGE_MODE','LISTAS_MANUAL_WEB_APP_URL','LISTAS_READER_HMAC','LISTAS_BACKUP_WEB_APP_URL','LISTAS_BACKUP_HMAC'] as const) {
     if (environment[key]) process.env[key] = environment[key];
   }
   if (environment.SUPABASE_URL) process.env.SUPABASE_URL = environment.SUPABASE_URL;

@@ -49,15 +49,15 @@ export function parsePriceSheet(rows: Cell[][]) {
       if (value === null || !Number.isFinite(value) || value < 0 || (!zero && value === 0) || value >= 1e12) return fail(header[position] || 'importe de tramo');
       return Math.round(value * 100) / 100;
     };
-    const modelName = String(row[model] ?? '').trim();
+    const modelName = String(row[model] ?? '');
     const planType = row[type] === 1 || row[type] === 100 ? '100%' : String(row[type] ?? '').trim();
     const totalInstallments = Number(row[term]);
     const sourceKey = norm(row[code]) && [norm(row[code]),norm(planType),totalInstallments].join(':');
-    if (!modelName || !planType || !sourceKey || identities.has(sourceKey) || !Number.isInteger(totalInstallments) || totalInstallments < 2 || totalInstallments > columns.at(-1)!.to) return fail('código, modelo, tipo o cantidad de cuotas');
+    if (!modelName.trim() || !planType || !sourceKey || identities.has(sourceKey) || !Number.isInteger(totalInstallments) || totalInstallments < 2 || totalInstallments > columns.at(-1)!.to) return fail('código, modelo, tipo o cantidad de cuotas');
     identities.add(sourceKey);
     const segments = columns.filter(({from}) => from <= totalInstallments).map(({column,from,to}) => ({from,to:Math.min(to,totalInstallments),quotaValue:amount(column),sourceLabel:from + "-" + to}));
     const factoryAmount = amount(first);
-    return [{sourceKey,model:modelName,planType,totalInstallments,basicValue:amount(basic),pureInstallment:amount(pure),
+    return [{sourceKey,sourceCode:String(row[code] ?? ''),sourcePlanName:String(row[type] ?? ''),model:modelName,planType,totalInstallments,basicValue:amount(basic),pureInstallment:amount(pure),
       cuota1Value:factoryAmount,normal1:amount(normal1,true),normal3:amount(normal3,true),
       ultra:amount(ultra,true),deliveryTerms:String(row[delivery] ?? '').trim() || null,segments}];
   });

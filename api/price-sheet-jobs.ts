@@ -8,8 +8,15 @@ export type SheetJob = {
   finished_at: string | null;
   results: Array<{ brand: string; status: 'published' | 'pending_review' | 'unchanged' | 'error' | 'indeterminate' }> | null;
   message: string | null;
+  backup_verified?: number;
+  backup_total?: number;
 };
 const fields = 'id,state,created_at,started_at,finished_at,results,message';
+const statusFields = fields + `, case when jsonb_typeof(prepared_batch)='array' then
+  jsonb_array_length(prepared_batch) end as backup_total,
+  case when jsonb_typeof(prepared_batch)='array' then
+  (select count(*)::int from jsonb_array_elements(prepared_batch) v
+    where v ? 'verifiedBackup') end as backup_verified`;
 
 export async function expireSheetJobs(db: PoolClient) {
   await db.query(`update public.price_sheet_jobs
@@ -20,7 +27,7 @@ export async function expireSheetJobs(db: PoolClient) {
 
 export async function latestSheetJob(db: PoolClient) {
   await expireSheetJobs(db);
-  return (await db.query<SheetJob>(`select ${fields} from public.price_sheet_jobs order by created_at desc limit 1`)).rows[0] ?? null;
+  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs order by created_at desc limit 1`)).rows[0] ?? null;
 }
 
 export async function enqueueSheetJob(db: PoolClient, userId: string, requiresBackup = false) {
@@ -55,5 +62,5 @@ export async function claimSheetJob(db: PoolClient, claimId: string, jobId: stri
 }
 
 export async function readManualJob(db: PoolClient, id: string) {
-  return (await db.query<SheetJob>(`select ${fields} from public.price_sheet_jobs where id=$1`,[id])).rows[0];
+  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs where id=$1`,[id])).rows[0];
 }

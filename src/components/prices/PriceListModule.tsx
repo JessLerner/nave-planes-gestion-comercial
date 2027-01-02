@@ -155,7 +155,10 @@ export const PriceListModule: React.FC = () => {
       {message && <p>{message}</p>}
       {job && <p>{{
         pending: 'En espera de que Google Sheets tome la solicitud',
-        running: job.results?.some(result=>result.status === 'pending_review') ? 'Confirmando respaldo privado' : 'Google Sheets está leyendo y entregando la lista',
+        running: job.results?.some(result=>result.status === 'pending_review') ? (job.backup_total
+            ? 'Respaldos verificados: ' + (job.backup_verified ?? 0) + ' de ' + job.backup_total
+            : 'Confirmando respaldo privado')
+          : 'Google Sheets está leyendo y entregando la lista',
         success: results.length > 0 && results.every(result => result.status === 'unchanged')
           ? 'Google Sheets no tiene cambios' : 'Actualización finalizada',
         error: job.message ?? 'La actualización terminó con errores',

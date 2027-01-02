@@ -69,14 +69,23 @@ const post=async (actor,action='sync_google_sheet')=>{
  await handler({method:'POST',headers:{authorization:'Bearer '+actor},body:{action}},capture);
  return capture;
 };
+const finish=async (actor, start)=>{
+ let result=start;
+ for(let i=0;i<8 && ['pending','running'].includes(result.payload.job.state);i++){
+  result=await post(actor,'sheet_job_status');
+ }
+ return result;
+};
 try{
  assert.equal((await post(supervisor)).statusCode,403);
  failWriter=true;
  const [first,second]=await Promise.all([post(admin),post(director)]);
  assert.equal(first.statusCode,202);assert.equal(second.statusCode,202);
  assert.equal(first.payload.job.id,second.payload.job.id);
- assert.equal(first.payload.job.state,'running');
+ assert.equal(first.payload.job.state,'pending');
+ assert.equal((await post(admin,'sheet_job_status')).payload.job.state,'running');
  assert.equal(deliveries,1);
+ assert.equal((await post(admin,'sheet_job_status')).payload.job.state,'running');
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,0);
  failWriter=false;
  corruptRead=true;
@@ -88,7 +97,15 @@ try{
  corruptRead=false;
  await pool.query("update price_sheet_jobs set backup_retry_after=clock_timestamp() where state='running'");
  const recovered=await post(director,'sheet_job_status');
- assert.equal(recovered.payload.job.state,'success');
+ assert.equal(recovered.payload.job.state,'running');
+ assert.equal(recovered.payload.job.backup_verified,1);
+ assert.equal(recovered.payload.job.backup_total,2);
+ assert.equal(writes,1);
+ assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,0);
+ const [parallelA,parallelB]=await Promise.all([post(admin,'sheet_job_status'),post(director,'sheet_job_status')]);
+ assert.ok([parallelA,parallelB].some(result=>result.payload.job.backup_verified===2));
+ assert.equal(writes,2);
+ assert.equal((await post(director,'sheet_job_status')).payload.job.state,'success');
  const {backup_receipts,prepared_batch}=(await pool.query("select backup_receipts,prepared_batch from price_sheet_jobs where id=$1",[recovered.payload.job.id])).rows[0];
  assert.equal(backup_receipts.length,2);
  for(const receipt of backup_receipts){
@@ -99,36 +116,36 @@ try{
  assert.equal(writes,2);
  assert.ok([...files].every(([key,value])=>key.endsWith('.xlsx') && Buffer.from(value,'base64').subarray(0,2).toString()==='PK'));
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers'")).rows[0].n,2);
- assert.equal((await post(admin)).payload.job.state,'success');
+ assert.equal((await finish(admin,await post(admin))).payload.job.state,'success');
  assert.equal(writes,2);
  await pool.query("update price_sheet_jobs set backup_receipts=null where backup_receipts is not null");
  await pool.query("update price_list_versions set sheet_snapshot_hash=repeat('a',64)");
- assert.equal((await post(admin)).payload.job.state,'success');
+ assert.equal((await finish(admin,await post(admin))).payload.job.state,'success');
  assert.equal(writes,2);
  assert.ok((await pool.query("select has_function_privilege('listas_ingest','public.compare_legacy_price_sheet(uuid,text,text,date,jsonb)','execute') allowed")).rows[0].allowed);
  assert.equal((await pool.query("select has_function_privilege('authenticated','public.compare_legacy_price_sheet(uuid,text,text,date,jsonb)','execute') allowed")).rows[0].allowed,false);
  amount=100001;
  await pool.query("update price_list_versions set sheet_source_tab='desconocida' where brand='Fiat'");
- const uncertain=await post(admin);
+ const uncertain=await finish(admin,await post(admin));
  assert.equal(uncertain.payload.job.state,'error');
  assert.ok(uncertain.payload.job.results.some(row=>row.status==='indeterminate' && row.message.includes('identidad')));
  assert.equal(writes,2);
  assert.equal((await pool.query("select count(*)::int n from price_list_versions")).rows[0].n,2);
  await pool.query("update price_list_versions set sheet_source_tab='FIAT' where brand='Fiat'");
  const missing=(await pool.query("delete from price_list_factory_values f using price_list_items i,price_list_versions v where f.price_list_item_id=i.id and i.price_list_version_id=v.id and v.brand='Fiat' returning f.*")).rows[0];
- const incomplete=await post(admin);
+ const incomplete=await finish(admin,await post(admin));
  assert.ok(incomplete.payload.job.results.some(row=>row.status==='indeterminate' && row.message.includes('datos comerciales')));
  assert.equal(writes,2);
  await pool.query("insert into price_list_factory_values values($1,$2)",[missing.price_list_item_id,missing.cuota_1_value]);
- const firstLegacyChange=await post(admin);
+ const firstLegacyChange=await finish(admin,await post(admin));
  assert.equal(firstLegacyChange.payload.job.state,'success');
  assert.equal(writes,4);
- assert.equal((await post(admin)).payload.job.state,'success');
+ assert.equal((await finish(admin,await post(admin))).payload.job.state,'success');
  assert.equal(writes,4);
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers' and version_number=2")).rows[0].n,2);
  await pool.query("update price_list_items set base_surcharge=5 where price_list_version_id in (select id from price_list_versions where status='published_to_managers')");
  override='ENERO 2027';
- const rejected=await post(director);
+ const rejected=await finish(director,await post(director));
  assert.equal(rejected.payload.job.state,'error');
  assert.equal((await pool.query("select count(*)::int n from price_list_versions where status='published_to_managers' and effective_date='2026-12-01'")).rows[0].n,2);
  console.log('PASS: POST/receiver firmados, roles, actores simultáneos, incompatibilidad, HTTP perdido, recuperación, no-op, indeterminado y rollback por ajustes');

@@ -51,9 +51,13 @@ test('el transporte verifica respuestas y bytes sin depender de Buffer global', 
   let stored: string | null = null;
   globalThis.fetch = (async (_url, options) => {
     const {nonce,payload} = JSON.parse(String(options?.body));
+    assert.match(payload,/^[\x00-\x7f]+$/);
     const request = JSON.parse(payload);
     const signed = JSON.stringify(request.action === 'read' ? {contentBase64:stored} : {created:true});
-    if (request.action === 'create') stored = request.contentBase64;
+    if (request.action === 'create') {
+      assert.equal(request.displayName,'Listas - Citroën - 2027-01 - v1.xlsx');
+      stored = request.contentBase64;
+    }
     const signature = createHmac('sha256',key).update(['listas-backup-response',nonce,signed].join('\n')).digest('base64url');
     return {status:200,ok:true,json:async()=>({nonce,payload:signed,signature})} as Response;
   }) as typeof fetch;
@@ -61,7 +65,7 @@ test('el transporte verifica respuestas y bytes sin depender de Buffer global', 
   try {
     const destination = priceBackupDestination(authenticatedPriceAppsScript({url,signingKey:key,purpose:'backup'}));
     assert.equal(await destination.read(path),null);
-    await destination.createIfAbsent(path,bytes);
+    await destination.createIfAbsent(path,bytes,'Listas - Citroën - 2027-01 - v1.xlsx');
     assert.deepEqual(await destination.read(path),NodeBuffer.from(bytes));
   } finally {
     globalThis.Buffer = originalBuffer;

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PriceScriptResponseError } from './price-sheet-backup-transport';
 
 export type PriceBackup = {
   versionId: string;
@@ -46,16 +47,22 @@ export async function backupBeforePricePromotion(
     const key = version.period.replace('-', '/') + '/' + version.versionId + (version.format === 'xlsx' ? '.xlsx' : '.json');
     let saved = await destination.read(key);
     if (saved === null) {
+      let createFailure: unknown;
       try {
         await destination.createIfAbsent(key,version.content,version.displayName);
-      } catch {
+      } catch (error) {
+        createFailure = error;
         // A lost response can follow a successful write. Only a verified read
         // may confirm the copy, never the create response alone.
       }
       saved = await destination.read(key);
+      if (saved === null) {
+        if (createFailure instanceof PriceScriptResponseError) throw createFailure;
+        throw new PriceScriptResponseError('missing_after_create');
+      }
     }
     if (saved === null || createHash('sha256').update(saved).digest('hex') !== digest) {
-      throw new Error('El respaldo privado de una versión no coincide con el contenido preparado.');
+      throw new PriceScriptResponseError('read_digest','El respaldo privado de una versión no coincide con el contenido preparado.');
     }
     version.verifyContent?.(saved);
     confirmed.push({key,digest,versionId:version.versionId,snapshotHash:version.snapshotHash});

@@ -2,14 +2,16 @@ import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import type {PoolClient} from 'pg';
 import {PriceScriptResponseError} from './price-sheet-backup-transport';
-import {runPriceListUpdate} from './price-list-manual-update';
+import {backupBeforePricePromotion} from './price-sheet-backup';
+import {priceBackupDestination} from './price-sheet-backup-destination';
 import type {PriceBackup, ConfirmedPriceBackup, PriceBackupDestination} from './price-sheet-backup';
 import {encodePriceWorkbook, readVerifiedPriceWorkbook, type PriceWorkbookSnapshot} from './price-sheet-workbook';
 
-type Writer = Parameters<typeof runPriceListUpdate>[2]['invokeWriter'];
+type Writer = Parameters<typeof priceBackupDestination>[0];
 
 type Prepared = Pick<PriceBackup,'versionId'|'period'|'snapshotHash'> & {
   brand:string; versionNumber:number; contentBase64:string; workbookDigest?:string;
+  verifiedBackup?: ConfirmedPriceBackup;
 };
 
 const hash = (content:Uint8Array) => createHash('sha256').update(content).digest('hex');
@@ -39,75 +41,87 @@ export async function readPriceHistoryBackup(destination:PriceBackupDestination,
 
 export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, invokeWriter: Writer) {
   await db.query(`update public.price_sheet_jobs set state='error',finished_at=clock_timestamp(),
-    prepared_batch=null,message='No se pudo confirmar el respaldo. Se conservaron las listas vigentes.'
+    prepared_batch=(select jsonb_agg(value-'contentBase64' order by ordinal)
+      from jsonb_array_elements(prepared_batch) with ordinality as b(value,ordinal)),
+    message='No se pudo confirmar el respaldo. Se conservaron las listas vigentes.'
     where id=$1 and state='running' and prepared_batch is not null and backup_attempts>=3
     and backup_retry_after<=clock_timestamp()`,[jobId]);
-  const claim = (await db.query<{payload_hash:string;prepared_batch:Prepared[];backup_attempts:number}>(`
+  const claim = (await db.query<{
+    payload_hash:string; prepared_batch:Prepared[]; backup_attempts:number; claim_until:string;
+  }>(`
     update public.price_sheet_jobs set backup_attempts=backup_attempts+1,
       backup_retry_after=clock_timestamp()+interval '2 minutes'
     where id=$1 and state='running' and requires_backup and prepared_batch is not null
       and backup_attempts<3 and (backup_retry_after is null or backup_retry_after<=clock_timestamp())
-    returning payload_hash,prepared_batch,backup_attempts`,[jobId])).rows[0];
+    returning payload_hash,prepared_batch,backup_attempts,backup_retry_after::text as claim_until`,[jobId])).rows[0];
   if (!claim) return;
-  let phase: 'workbook' | 'persist_digest' | 'drive' | 'promotion' = 'workbook';
+  const guard = [jobId,claim.payload_hash,claim.claim_until];
+  let phase: 'workbook' | 'drive' | 'persist_receipt' | 'promotion' = 'workbook';
   try {
-    const workbooks = claim.prepared_batch.map(version=>{
-      const source = Buffer.from(version.contentBase64,'base64');
-      if (hash(source) !== version.snapshotHash) throw new Error('El snapshot preparado no coincide.');
-      const content = encodePriceWorkbook(version.versionId,version.period,JSON.parse(source.toString('utf8')) as PriceWorkbookSnapshot);
-      const workbookDigest = hash(content);
-      if (version.workbookDigest && version.workbookDigest !== workbookDigest) {
-        throw new Error('Cambió la codificación de un respaldo pendiente.');
+    const next = claim.prepared_batch.find(version=>!version.verifiedBackup);
+    if (!next) {
+      phase = 'promotion';
+      await db.query('begin');
+      try {
+        await db.query("select pg_advisory_xact_lock(hashtext('monthly-price-sheet'))");
+        const owned = await db.query(`
+          select 1 from public.price_sheet_jobs where id=$1 and state='running'
+          and payload_hash=$2 and backup_retry_after=$3::timestamptz for update`,guard);
+        if (owned.rowCount) {
+          await db.query('select public.confirm_price_sheet_batch($1,$2,$3::jsonb)',[
+            jobId,claim.payload_hash,JSON.stringify(claim.prepared_batch.map(version=>version.verifiedBackup)),
+          ]);
+        }
+        await db.query('commit');
+      } catch (error) {
+        await db.query('rollback');
+        throw error;
       }
-      const verifyContent = (bytes:Uint8Array) => { readVerifiedPriceWorkbook(bytes,version); };
-      verifyContent(content);
-      const displayName = priceWorkbookDisplayName(version.brand,version.period,version.versionNumber);
-      return {metadata:{...version,workbookDigest},backup:{...version,content,displayName,format:'xlsx' as const,verifyContent}};
-    });
-    phase = 'persist_digest';
-    const pinned = await db.query(`update public.price_sheet_jobs set prepared_batch=$3::jsonb
-      where id=$1 and state='running' and backup_attempts=$2`,[
-        jobId,claim.backup_attempts,JSON.stringify(workbooks.map(({metadata})=>metadata)),
-      ]);
-    if (!pinned.rowCount) return;
+      return;
+    }
+
+    const source = Buffer.from(next.contentBase64,'base64');
+    if (hash(source) !== next.snapshotHash) throw new Error('El snapshot preparado no coincide.');
+    const content = encodePriceWorkbook(next.versionId,next.period,JSON.parse(source.toString('utf8')) as PriceWorkbookSnapshot);
+    const workbookDigest = hash(content);
+    if (next.workbookDigest && next.workbookDigest !== workbookDigest) {
+      throw new Error('Cambió la codificación de un respaldo pendiente.');
+    }
+    const verifyContent = (bytes:Uint8Array) => { readVerifiedPriceWorkbook(bytes,next); };
+    verifyContent(content);
+    const displayName = priceWorkbookDisplayName(next.brand,next.period,next.versionNumber);
     phase = 'drive';
-    await confirmPreparedPriceSheet(db,jobId,claim.payload_hash,workbooks.map(({backup})=>backup),invokeWriter,
-      () => { phase = 'promotion'; });
+    await backupBeforePricePromotion(
+      [{...next,content,displayName,format:'xlsx',verifyContent}],priceBackupDestination(invokeWriter),
+      async ([verifiedBackup]) => {
+        phase = 'persist_receipt';
+        const batch = claim.prepared_batch.map(version =>
+          version.versionId === next.versionId ? {...version,workbookDigest,verifiedBackup} : version);
+        await db.query(`update public.price_sheet_jobs set prepared_batch=$4::jsonb,
+          backup_attempts=0, backup_retry_after=null
+          where id=$1 and state='running' and payload_hash=$2 and backup_retry_after=$3::timestamptz`,
+        [...guard,JSON.stringify(batch)]);
+      },
+    );
   } catch (error) {
-    const failure = phase as 'workbook' | 'persist_digest' | 'drive' | 'promotion';
     const message = {
       workbook: 'No se pudo generar o verificar el Excel del respaldo.',
-      persist_digest: 'No se pudo registrar la huella del respaldo.',
       drive: 'No se pudo escribir o verificar el respaldo en Google Drive.',
+      persist_receipt: 'No se pudo registrar el recibo del respaldo.',
       promotion: 'El respaldo se verificó, pero no se pudo publicar el lote.',
-    }[failure] + ' Se conservaron las listas vigentes.';
+    }[phase] + ' Se conservaron las listas vigentes.';
     console.warn('price_sheet_backup_failed', {
-      jobId, attempt:claim.backup_attempts, phase:failure,
+      jobId, attempt:claim.backup_attempts, phase,
       reason:error instanceof PriceScriptResponseError ? error.reason : undefined,
     });
     const terminal = claim.backup_attempts >= 3 || (error as {code?:string})?.code === 'P0001';
-    await db.query(`update public.price_sheet_jobs set state=case when $3 then 'error' else 'running' end,
-      prepared_batch=case when $3 then null else prepared_batch end,
-      finished_at=case when $3 then clock_timestamp() else null end,
+    await db.query(`update public.price_sheet_jobs set state=case when $4 then 'error' else 'running' end,
+      prepared_batch=case when $4 then (select jsonb_agg(value-'contentBase64' order by ordinal)
+        from jsonb_array_elements(prepared_batch) with ordinality as b(value,ordinal)) else prepared_batch end,
+      finished_at=case when $4 then clock_timestamp() else null end,
       backup_retry_after=clock_timestamp()+interval '3 seconds',
-      message=case when $3 then $4 else null end
-      where id=$1 and state='running' and backup_attempts=$2`,[jobId,claim.backup_attempts,terminal,message]);
+      message=case when $4 then $5 else null end
+      where id=$1 and state='running' and payload_hash=$2 and backup_retry_after=$3::timestamptz`,
+    [...guard,terminal,message]);
   }
-}
-
-export async function confirmPreparedPriceSheet(
-  db: PoolClient, jobId: string, payloadHash: string, versions: PriceBackup[], invokeWriter: Writer, beforePromotion?: () => void,
-) {
-  return runPriceListUpdate(jobId,{
-    kind:'publish',
-    async promote(id,receipts) {
-      beforePromotion?.();
-      await db.query('select public.confirm_price_sheet_batch($1,$2,$3::jsonb)',[
-        id,payloadHash,JSON.stringify(receipts),
-      ]);
-    },
-  },{
-    dispatchReader:async id => ({jobId:id,versions}),
-    invokeWriter,
-  });
 }

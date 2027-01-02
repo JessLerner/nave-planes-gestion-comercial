@@ -7,8 +7,8 @@ const writerErrorCodes = new Set([
 ]);
 
 export class PriceScriptResponseError extends Error {
-  constructor(readonly reason: string) {
-    super('No se pudo verificar la respuesta privada de Google.');
+  constructor(readonly reason: string, message = 'No se pudo verificar la respuesta privada de Google.') {
+    super(message);
   }
 }
 
@@ -34,9 +34,12 @@ export function authenticatedPriceAppsScript(config: {
   return async (request: unknown): Promise<unknown> => {
     const stamp = String(Date.now());
     const nonce = randomUUID();
-    const payload = JSON.stringify(request);
+    // Keep the signed wire payload ASCII. JSON parsing restores the original
+    // commercial name, including accents, without relying on charset defaults.
+    const payload = JSON.stringify(request).replace(/[^\x00-\x7f]/g,
+      character => '\\u' + character.charCodeAt(0).toString(16).padStart(4,'0'));
     const signature = sign(['listas-'+config.purpose+'-request',stamp,nonce,payload].join('\n'));
-    const signal = AbortSignal.timeout(25000);
+    const signal = AbortSignal.timeout(config.purpose === 'backup' ? 9000 : 25000);
     let response = await fetchPriceScript(config.url,{
       method:'POST',redirect:'manual',signal,
       headers:{'content-type':'application/json'},

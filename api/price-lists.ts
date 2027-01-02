@@ -55,6 +55,7 @@ export default async function handler(request: Request, response: Response) {
           const invoke = authenticatedPriceAppsScript({url:scriptUrl,signingKey:scriptKey,purpose:'reader'});
           await invoke({action:'run_listas_draft',jobId});
         } catch { /* A completed delivery can outlive the dispatch HTTP response. */ }
+        if (withBackup) return readManualJob(db,jobId);
       }
       if (withBackup) {
         await resumePreparedPriceSheet(db,jobId,authenticatedPriceAppsScript({url:writerUrl,signingKey:writerKey,purpose:'backup'}));

@@ -46,9 +46,10 @@ export type PriceListsResponse = {
 };
 
 async function request<T>(token: string, init?: RequestInit): Promise<T> {
+  const timeout = AbortSignal.timeout(35000);
   const response = await fetch('/api/price-lists', {
     ...init,
-    signal: init?.signal ? AbortSignal.any([init.signal,AbortSignal.timeout(35000)]) : AbortSignal.timeout(35000),
+    signal: init?.signal ? AbortSignal.any([init.signal,timeout]) : timeout,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers },
   });
   const payload = await response.json() as T & { message?: string; success?: boolean };
@@ -63,6 +64,8 @@ export type PriceSheetJob = {
   state: 'pending' | 'running' | 'success' | 'error';
   message: string | null;
   results: PriceSheetResult[] | null;
+  backup_verified?: number;
+  backup_total?: number;
 };
 export const getPriceSheetJob = (token: string, signal: AbortSignal) =>
   request<{ job: PriceSheetJob | null; last_success_at?: string | null }>(token, {

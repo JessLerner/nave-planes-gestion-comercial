@@ -1,6 +1,6 @@
 import { protectWrite } from './directorySync';
 import { retainedDecisions, validBatch } from './rosterSave';
-import React, { useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { BatchRow, BatchSummary } from '../../../api/lib/roster-batch-plan';
 import type { Approval } from '../../../api/lib/roster-approval';
 import { parseRosterWorkbook } from './parseRosterWorkbook';

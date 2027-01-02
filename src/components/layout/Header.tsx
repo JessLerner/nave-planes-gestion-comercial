@@ -3,10 +3,7 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   RefreshCw,
-  UserCheck,
-  ShieldAlert,
   ChevronDown,
-  Building2,
   Calendar,
   Layers,
   Settings,

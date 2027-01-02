@@ -8,7 +8,6 @@ import {
   Briefcase,
   PieChart,
   ShieldCheck,
-  Building,
   Car,
   Database,
   Sparkles,

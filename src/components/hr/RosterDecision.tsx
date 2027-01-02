@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { PreviewItem } from '../../../api/lib/roster-preview';
 
 export type Decision = 'pending' | 'apply' | 'keep' | 'hire' | 'terminate' | 'error';

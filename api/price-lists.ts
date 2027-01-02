@@ -42,20 +42,20 @@ export default async function handler(request: Request, response: Response) {
       && /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(scriptUrl) && scriptKey.length >= 32;
     const canReadFactory = canManage;
     async function advanceJob(jobId:string, state:string, recoverExpired = false) {
-      if (withBackup && state === 'pending' && (await db.query(`
-        update public.price_sheet_jobs set state='error',finished_at=clock_timestamp(),
-          message='Google no reclamó el pedido. Se conservaron las listas vigentes.'
-        where id=$1 and state='pending' and requires_backup
-          and created_at<clock_timestamp()-interval '3 minutes'`,[jobId])).rowCount) {
-        return readManualJob(db,jobId);
-      }
       if (state === 'pending' || (state === 'running' && recoverExpired &&
           (await db.query("select 1 from public.price_sheet_jobs where id=$1 and requires_backup and prepared_batch is null and lease_until<=clock_timestamp()",[jobId])).rowCount)) {
         try {
           const invoke = authenticatedPriceAppsScript({url:scriptUrl,signingKey:scriptKey,purpose:'reader'});
           await invoke({action:'run_listas_draft',jobId});
         } catch { /* A completed delivery can outlive the dispatch HTTP response. */ }
-        if (withBackup) return readManualJob(db,jobId);
+        if (withBackup) {
+          if (state === 'pending') await db.query(`
+            update public.price_sheet_jobs set state='error',finished_at=clock_timestamp(),
+              message='Google no reclamó el pedido. Se conservaron las listas vigentes.'
+            where id=$1 and state='pending' and requires_backup
+              and created_at<clock_timestamp()-interval '3 minutes'`,[jobId]);
+          return readManualJob(db,jobId);
+        }
       }
       if (withBackup) {
         await resumePreparedPriceSheet(db,jobId,authenticatedPriceAppsScript({url:writerUrl,signingKey:writerKey,purpose:'backup'}));
@@ -70,7 +70,7 @@ export default async function handler(request: Request, response: Response) {
         const latest = await latestSheetJob(db);
         const job = withBackup && latest && ['pending','running'].includes(latest.state) ? await advanceJob(latest.id,latest.state,true) : latest;
         const {rows:[last]} = await db.query<{finished_at:string}>(
-          "select finished_at from public.price_sheet_jobs where state='success' and finished_at is not null order by finished_at desc limit 1");
+          "select finished_at from public.price_sheet_jobs where state='success' and finished_at<=now() order by finished_at desc limit 1");
         return response.status(200).json({success:true,job,last_success_at:last?.finished_at ?? null});
       }
       if (action !== 'sync_google_sheet') {
@@ -84,7 +84,7 @@ export default async function handler(request: Request, response: Response) {
     if (request.method !== 'GET') return response.status(405).json({success:false,message:'Método no permitido.'});
     await db.query('begin isolation level repeatable read read only');
     transaction = true;
-    const versions = await db.query("select id,brand,name,effective_date,version_number,status from public.price_list_versions where sheet_snapshot_hash is not null and (status in ('published_to_managers','archived') or (status='draft' and $1::boolean)) order by effective_date desc,version_number desc,brand",[canManage]);
+    const versions = await db.query("select id,brand,name,effective_date,version_number,status from public.price_list_versions where now() is not null and sheet_snapshot_hash is not null and (status in ('published_to_managers','archived') or (status='draft' and $1::boolean)) order by effective_date desc,version_number desc,brand",[canManage]);
     const ids = versions.rows.map(row=>row.id);
     const factoryColumns = canReadFactory ? ",factory.cuota_1_value,item.source_details->>'firstHeader' as first_header" : '';
     const factoryJoin = canReadFactory ? 'left join public.price_list_factory_values factory on factory.price_list_item_id=item.id' : '';

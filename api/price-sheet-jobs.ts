@@ -25,9 +25,10 @@ export async function expireSheetJobs(db: PoolClient) {
     where state='running' and attempts>=3 and lease_until<=clock_timestamp()`);
 }
 
+// Job status must be fresh even when the shared Hyperdrive caches SELECTs.
 export async function latestSheetJob(db: PoolClient) {
   await expireSheetJobs(db);
-  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs order by created_at desc limit 1`)).rows[0] ?? null;
+  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs where created_at<=now() order by created_at desc,id desc limit 1`)).rows[0] ?? null;
 }
 
 export async function enqueueSheetJob(db: PoolClient, userId: string, requiresBackup = false) {
@@ -62,5 +63,5 @@ export async function claimSheetJob(db: PoolClient, claimId: string, jobId: stri
 }
 
 export async function readManualJob(db: PoolClient, id: string) {
-  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs where id=$1`,[id])).rows[0];
+  return (await db.query<SheetJob>(`select ${statusFields} from public.price_sheet_jobs where id=$1 and created_at<=now()`,[id])).rows[0];
 }

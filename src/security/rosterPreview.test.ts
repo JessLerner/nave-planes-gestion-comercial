@@ -32,6 +32,16 @@ test('alta, DNI inválido, duplicado, ambiguo y legajo contradictorio', () => {
   assert.equal(compareRoster([row],[...staff,{...base,id:'duplicate'}],roles,teams).items['Conflictos o errores'].length,1);
   assert.equal(compareRoster([row],[...staff,{...staff[1],id:'ambiguous'}],roles,teams).items['Conflictos o errores'].length,1);
 });
+test('la modalidad efectiva detecta números duplicados sin mezclar nóminas', () => {
+  const existing = { ...row, legajo:'NUEVO' };
+  const hire = { ...row, line:3, name:'Alta sintética', dni:'20000002', legajo:'NUEVO', nomina:'Plantilla' };
+  const conflicts = preview(existing,hire)['Conflictos o errores'];
+  assert.deepEqual(conflicts.map(item => item.line), [2,3]);
+  assert.ok(conflicts.every(item => item.reasons.includes('El número de legajo identifica otra fila o persona.')));
+  const separate = preview(existing,{...hire,nomina:'Contrato 450'});
+  assert.equal(separate['Altas propuestas'].length,1);
+  assert.equal(separate['Actualizaciones propuestas'].length,1);
+});
 test('transacción de sólo lectura, permiso antes de acceso a datos y rollback aun con error',async () => {
   for (const role of ['admin','direccion','gerente','rrhh','error']) {
     const statements:string[]=[];

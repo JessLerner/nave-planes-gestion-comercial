@@ -50,22 +50,26 @@ export function compareRoster(rows: SheetRow[], staff: Member[], roles: Role[], 
   };
   const proposedParents = new Map<string,string>();
   const evaluated: { item: PreviewItem; person?: Member }[] = [];
-  for (const row of rows) {
+  const resolvedRows = rows.map(row => {
     const dni = identity(row.dni);
     const matches = staff.filter(person => dni && identity(person.dni) === dni);
     const person = matches.length === 1 ? matches[0] : undefined;
+    // A blank modality preserves the existing value when the DNI identifies one person.
+    return { row, dni, matches, person, modality: key(row.nomina) || key(person?.nomina) };
+  });
+  for (const { row, dni, matches, person, modality } of resolvedRows) {
     const item: PreviewItem = { name: row.name || 'Sin nombre', line: row.line, id: person?.id, differences: [], reasons: [] };
     const { reasons, differences } = item;
     matches.forEach(match => present.add(match.id));
     if (key(row.nomina) === 'CONVENCIONAL') { items.Excluidos.push(item); continue; }
     if (!/^\d{7,8}$/.test(dni)) reasons.push('DNI inválido.');
-    if (rows.filter(other => identity(other.dni) === dni).length > 1) reasons.push('DNI duplicado en el archivo.');
+    if (resolvedRows.filter(other => other.dni === dni).length > 1) reasons.push('DNI duplicado en el archivo.');
     if (matches.length > 1) reasons.push('DNI ambiguo en Legajos.');
     if (!row.name) reasons.push('Falta el nombre.');
     if (row.legajo && key(row.legajo) !== 'COACHING') {
-      const owners = staff.filter(other => key(other.nomina) === key(row.nomina) && key(other.legajo) === key(row.legajo));
+      const owners = staff.filter(other => key(other.nomina) === modality && key(other.legajo) === key(row.legajo));
       owners.forEach(owner => present.add(owner.id));
-      if (owners.some(owner => owner.id !== person?.id) || rows.some(other => other !== row && key(other.nomina) === key(row.nomina) && key(other.legajo) === key(row.legajo))) reasons.push('El número de legajo identifica otra fila o persona.');
+      if (owners.some(owner => owner.id !== person?.id) || resolvedRows.some(other => other.row !== row && other.modality === modality && key(other.row.legajo) === key(row.legajo))) reasons.push('El número de legajo identifica otra fila o persona.');
     }
     if (!person && staff.some(other => key(other.name) === key(row.name))) reasons.push('Nombre existente con otra identidad. Revisar DNI.');
     if (person && !person.active) reasons.push('Legajo inactivo. Revisar su estado por separado.');

@@ -1,3 +1,7 @@
+import { Buffer as NodeBuffer } from 'node:buffer';
+import { createHmac } from 'node:crypto';
+import { authenticatedPriceAppsScript } from '../../api/price-sheet-backup-transport';
+import { priceBackupDestination } from '../../api/price-sheet-backup-destination';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -35,4 +39,32 @@ test('un pedido ajeno o una lectura sin cambios no escriben respaldos', async ()
   assert.equal((await runPriceListUpdate(jobId,{kind:'verify'},{
     dispatchReader:async () => ({jobId,versions:[]}),invokeWriter,
   })).state,'unchanged');
+});
+
+test('el transporte verifica respuestas y bytes sin depender de Buffer global', async () => {
+  const key = 's'.repeat(40);
+  const url = 'https://script.google.com/macros/s/synthetic/exec';
+  const path = '2027/01/00000000-0000-4000-8000-000000000001.xlsx';
+  const bytes = new Uint8Array([80, 75, 9]);
+  const originalFetch = globalThis.fetch;
+  const originalBuffer = globalThis.Buffer;
+  let stored: string | null = null;
+  globalThis.fetch = (async (_url, options) => {
+    const {nonce,payload} = JSON.parse(String(options?.body));
+    const request = JSON.parse(payload);
+    const signed = JSON.stringify(request.action === 'read' ? {contentBase64:stored} : {created:true});
+    if (request.action === 'create') stored = request.contentBase64;
+    const signature = createHmac('sha256',key).update(['listas-backup-response',nonce,signed].join('\n')).digest('base64url');
+    return {status:200,ok:true,json:async()=>({nonce,payload:signed,signature})} as Response;
+  }) as typeof fetch;
+  Object.defineProperty(globalThis,'Buffer',{value:undefined,configurable:true,writable:true});
+  try {
+    const destination = priceBackupDestination(authenticatedPriceAppsScript({url,signingKey:key,purpose:'backup'}));
+    assert.equal(await destination.read(path),null);
+    await destination.createIfAbsent(path,bytes);
+    assert.deepEqual(await destination.read(path),NodeBuffer.from(bytes));
+  } finally {
+    globalThis.Buffer = originalBuffer;
+    globalThis.fetch = originalFetch;
+  }
 });

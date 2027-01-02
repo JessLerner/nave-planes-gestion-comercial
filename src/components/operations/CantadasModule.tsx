@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileCheck2, Pencil, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthProvider';
 import { useApp } from '../../context/AppContext';
@@ -148,6 +148,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
   const setPage = (value: number | ((previous: number) => number)) =>
     setPagination({ periodKey, page: typeof value === 'number' ? value : value(page) });
   const [reload, refresh] = useState(0);
+  const ownSaveEvent = useRef<Event | null>(null);
   const requestKey = JSON.stringify([periodKey, selectedTeamId, query, brand, state, pendingView, page, reload]);
   const [scopedResult, setResult] = useState<{ key: string; token: string; data?: Result; error?: string }>();
   const current = period && scopedResult?.key === requestKey && scopedResult.token === token ? scopedResult : undefined;
@@ -186,19 +187,30 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
     setLoading(true);
     const debounce = window.setTimeout(() => void load(), 180);
     const poll = window.setInterval(() => void load(), 15000);
-    window.addEventListener('naveplan:sales-updated', load);
+    const onSalesUpdated = (event: Event) => {
+      if (event !== ownSaveEvent.current) void load();
+    };
+    window.addEventListener('naveplan:sales-updated', onSalesUpdated);
     document.addEventListener('visibilitychange', load);
     return () => {
       relevant = false;
       controller.abort();
       window.clearTimeout(debounce);
       window.clearInterval(poll);
-      window.removeEventListener('naveplan:sales-updated', load);
+      window.removeEventListener('naveplan:sales-updated', onSalesUpdated);
       document.removeEventListener('visibilitychange', load);
     };
   }, [brand, query, state, pendingView, page, active, token, selectedTeamId, period, requestKey]);
 
   const open = (row: CantadaRow, action: Dialog['action']) => setDialog({ row, action, intent: crypto.randomUUID() });
+  const onSaved = () => {
+    setDialog(undefined);
+    refresh(value => value + 1);
+    const event = new Event('naveplan:sales-updated');
+    ownSaveEvent.current = event;
+    window.dispatchEvent(event);
+    ownSaveEvent.current = null;
+  };
   const sync = async () => {
     if (!token || syncing) return;
     setSyncing(true);
@@ -312,7 +324,7 @@ export function CantadasModule({ active, onPresent }: { active: boolean; onPrese
         <button disabled={!result?.more || loading} onClick={() => setPage(value => value + 1)} className="rounded border border-slate-700 px-2 py-1 disabled:opacity-40">Siguiente</button>
       </nav>}
       {dialog && result && active && token && <ActionsDialog draft={dialog} token={token} onClose={() => setDialog(undefined)}
-        onSaved={() => { setDialog(undefined); refresh(value => value + 1); window.dispatchEvent(new Event('naveplan:sales-updated')); }} />}
+        onSaved={onSaved} />}
     </section>
   );
 }

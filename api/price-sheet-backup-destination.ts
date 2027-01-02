@@ -1,3 +1,4 @@
+import { PriceScriptResponseError } from './price-sheet-backup-transport';
 import { Buffer } from 'node:buffer';
 import type { PriceBackupDestination } from './price-sheet-backup';
 
@@ -16,10 +17,10 @@ export function priceBackupDestination(
       if (response?.contentBase64 === null) return null;
       if (typeof response?.contentBase64 !== 'string' ||
           !/^[A-Za-z0-9+/]*={0,2}$/.test(response.contentBase64)) {
-        throw new Error('El escritor no confirmó la relectura privada.');
+        throw new PriceScriptResponseError('read_shape');
       }
       const bytes = Buffer.from(response.contentBase64,'base64');
-      if (bytes.toString('base64') !== response.contentBase64) throw new Error('Respaldo con codificación inválida.');
+      if (bytes.toString('base64') !== response.contentBase64) throw new PriceScriptResponseError('read_base64');
       return bytes;
     },
     async createIfAbsent(key,content,displayName) {
@@ -27,7 +28,7 @@ export function priceBackupDestination(
         action:'create',key,contentBase64:Buffer.from(content).toString('base64'),
         ...(displayName ? {displayName} : {}),
       }) as {created?:unknown} | null;
-      if (typeof response?.created !== 'boolean') throw new Error('El escritor no confirmó la creación.');
+      if (typeof response?.created !== 'boolean') throw new PriceScriptResponseError('create_shape');
     },
   };
 }

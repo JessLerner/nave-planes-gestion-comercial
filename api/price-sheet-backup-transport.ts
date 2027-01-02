@@ -14,6 +14,14 @@ export class PriceScriptResponseError extends Error {
 
 const webApp = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
 
+async function fetchPriceScript(url: string | URL, options: RequestInit, failure: string) {
+  try {
+    return await fetch(url,options);
+  } catch {
+    throw new PriceScriptResponseError(failure);
+  }
+}
+
 export function authenticatedPriceAppsScript(config: {
   url: string;
   signingKey: string;
@@ -29,26 +37,39 @@ export function authenticatedPriceAppsScript(config: {
     const payload = JSON.stringify(request);
     const signature = sign(['listas-'+config.purpose+'-request',stamp,nonce,payload].join('\n'));
     const signal = AbortSignal.timeout(25000);
-    let response = await fetch(config.url,{
+    let response = await fetchPriceScript(config.url,{
       method:'POST',redirect:'manual',signal,
       headers:{'content-type':'application/json'},
       body:JSON.stringify({stamp,nonce,payload,signature}),
-    });
+    },'post_fetch');
     if (response.status === 302 || response.status === 303) {
       const target = new URL(response.headers.get('location') ?? config.url);
       if (target.origin !== 'https://script.googleusercontent.com' || target.pathname !== '/macros/echo') {
         throw new PriceScriptResponseError('redirect');
       }
-      response = await fetch(target,{redirect:'error',signal});
+      response = await fetchPriceScript(target,{redirect:'manual',signal},'result_fetch');
+      if (response.status >= 300 && response.status < 400) {
+        throw new PriceScriptResponseError('result_redirect');
+      }
     }
     if (!response.ok) throw new PriceScriptResponseError('http');
-    const result = await response.json() as {nonce?:unknown; payload?:unknown; signature?:unknown} | null;
+    let result: {nonce?:unknown; payload?:unknown; signature?:unknown} | null;
+    try {
+      result = await response.json() as typeof result;
+    } catch {
+      throw new PriceScriptResponseError('result_json');
+    }
     if (!result || result.nonce !== nonce || typeof result.payload !== 'string' ||
         typeof result.signature !== 'string' || !/^[\w-]{43}$/.test(result.signature) ||
         !timingSafeEqual(Buffer.from(result.signature),Buffer.from(sign(['listas-'+config.purpose+'-response',nonce,result.payload].join('\n'))))) {
       throw new PriceScriptResponseError('signature');
     }
-    const signed = JSON.parse(result.payload) as {error?:unknown} | null;
+    let signed: {error?:unknown} | null;
+    try {
+      signed = JSON.parse(result.payload) as typeof signed;
+    } catch {
+      throw new PriceScriptResponseError('signed_json');
+    }
     if (config.purpose === 'backup' && typeof signed?.error === 'string' && writerErrorCodes.has(signed.error)) {
       throw new PriceScriptResponseError(signed.error);
     }

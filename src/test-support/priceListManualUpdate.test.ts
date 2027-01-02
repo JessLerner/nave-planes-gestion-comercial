@@ -68,3 +68,27 @@ test('el transporte verifica respuestas y bytes sin depender de Buffer global', 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('distingue POST, recuperación de ContentService y respuestas inesperadas sin reenviar el cuerpo', async () => {
+  const originalFetch = globalThis.fetch;
+  const url = 'https://script.google.com/macros/s/synthetic/exec';
+  const echo = 'https://script.googleusercontent.com/macros/echo?synthetic=1';
+  const invoke = authenticatedPriceAppsScript({url,signingKey:'s'.repeat(40),purpose:'backup'});
+  try {
+    globalThis.fetch = async () => { throw new TypeError('synthetic network failure'); };
+    await assert.rejects(invoke({action:'read'}),{reason:'post_fetch'});
+    for (const reason of ['result_fetch','result_redirect','result_json']) {
+      globalThis.fetch = async (target,options) => {
+        if (target === url) return Response.redirect(echo,302);
+        assert.equal(String(target),echo);
+        assert.equal(options?.body,undefined);
+        if (reason === 'result_fetch') throw new TypeError('synthetic network failure');
+        if (reason === 'result_redirect') return Response.redirect(url,302);
+        return new Response('<html></html>',{status:200});
+      };
+      await assert.rejects(invoke({action:'read'}),{reason});
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

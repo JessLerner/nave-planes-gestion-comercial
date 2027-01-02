@@ -466,7 +466,7 @@ export const ExtractorHubModule: React.FC = () => {
   const handleDownloadExtension = async () => {
     setIsDownloading(true);
     try {
-      const zipBlob = await downloadExtensionZip(apiBaseUrl, apiKey);
+      const zipBlob = await downloadExtensionZip(apiBaseUrl);
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;

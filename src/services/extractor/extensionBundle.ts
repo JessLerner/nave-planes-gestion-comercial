@@ -9,7 +9,7 @@ export interface ExtensionFiles {
   'README.md': string;
 }
 
-export function getExtensionSources(apiBaseUrl: string, defaultApiKey: string): ExtensionFiles {
+export function getExtensionSources(apiBaseUrl: string): ExtensionFiles {
   const fullIngestUrl = `${apiBaseUrl}/api/ingest`;
 
   const manifest = JSON.stringify({
@@ -711,9 +711,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   };
 }
 
-export async function downloadExtensionZip(apiBaseUrl: string, apiKey: string): Promise<Blob> {
+export async function downloadExtensionZip(apiBaseUrl: string): Promise<Blob> {
   const zip = new JSZip();
-  const sources = getExtensionSources(apiBaseUrl, apiKey);
+  const sources = getExtensionSources(apiBaseUrl);
 
   zip.file('manifest.json', sources['manifest.json']);
   zip.file('popup.html', sources['popup.html']);

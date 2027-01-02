@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import type {PoolClient} from 'pg';
+import {PriceScriptResponseError} from './price-sheet-backup-transport';
 import {runPriceListUpdate} from './price-list-manual-update';
 import type {PriceBackup, ConfirmedPriceBackup, PriceBackupDestination} from './price-sheet-backup';
 import {encodePriceWorkbook, readVerifiedPriceWorkbook, type PriceWorkbookSnapshot} from './price-sheet-workbook';
@@ -48,6 +49,7 @@ export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, in
       and backup_attempts<3 and (backup_retry_after is null or backup_retry_after<=clock_timestamp())
     returning payload_hash,prepared_batch,backup_attempts`,[jobId])).rows[0];
   if (!claim) return;
+  let phase: 'workbook' | 'persist_digest' | 'drive' | 'promotion' = 'workbook';
   try {
     const workbooks = claim.prepared_batch.map(version=>{
       const source = Buffer.from(version.contentBase64,'base64');
@@ -62,29 +64,44 @@ export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, in
       const displayName = priceWorkbookDisplayName(version.brand,version.period,version.versionNumber);
       return {metadata:{...version,workbookDigest},backup:{...version,content,displayName,format:'xlsx' as const,verifyContent}};
     });
+    phase = 'persist_digest';
     const pinned = await db.query(`update public.price_sheet_jobs set prepared_batch=$3::jsonb
       where id=$1 and state='running' and backup_attempts=$2`,[
         jobId,claim.backup_attempts,JSON.stringify(workbooks.map(({metadata})=>metadata)),
       ]);
     if (!pinned.rowCount) return;
-    await confirmPreparedPriceSheet(db,jobId,claim.payload_hash,workbooks.map(({backup})=>backup),invokeWriter);
+    phase = 'drive';
+    await confirmPreparedPriceSheet(db,jobId,claim.payload_hash,workbooks.map(({backup})=>backup),invokeWriter,
+      () => { phase = 'promotion'; });
   } catch (error) {
+    const failure = phase as 'workbook' | 'persist_digest' | 'drive' | 'promotion';
+    const message = {
+      workbook: 'No se pudo generar o verificar el Excel del respaldo.',
+      persist_digest: 'No se pudo registrar la huella del respaldo.',
+      drive: 'No se pudo escribir o verificar el respaldo en Google Drive.',
+      promotion: 'El respaldo se verificó, pero no se pudo publicar el lote.',
+    }[failure] + ' Se conservaron las listas vigentes.';
+    console.warn('price_sheet_backup_failed', {
+      jobId, attempt:claim.backup_attempts, phase:failure,
+      reason:error instanceof PriceScriptResponseError ? error.reason : undefined,
+    });
     const terminal = claim.backup_attempts >= 3 || (error as {code?:string})?.code === 'P0001';
     await db.query(`update public.price_sheet_jobs set state=case when $3 then 'error' else 'running' end,
       prepared_batch=case when $3 then null else prepared_batch end,
       finished_at=case when $3 then clock_timestamp() else null end,
       backup_retry_after=clock_timestamp()+interval '3 seconds',
-      message=case when $3 then 'No se pudo confirmar el respaldo y publicar. Se conservaron las listas vigentes.' else null end
-      where id=$1 and state='running' and backup_attempts=$2`,[jobId,claim.backup_attempts,terminal]);
+      message=case when $3 then $4 else null end
+      where id=$1 and state='running' and backup_attempts=$2`,[jobId,claim.backup_attempts,terminal,message]);
   }
 }
 
 export async function confirmPreparedPriceSheet(
-  db: PoolClient, jobId: string, payloadHash: string, versions: PriceBackup[], invokeWriter: Writer,
+  db: PoolClient, jobId: string, payloadHash: string, versions: PriceBackup[], invokeWriter: Writer, beforePromotion?: () => void,
 ) {
   return runPriceListUpdate(jobId,{
     kind:'publish',
     async promote(id,receipts) {
+      beforePromotion?.();
       await db.query('select public.confirm_price_sheet_batch($1,$2,$3::jsonb)',[
         id,payloadHash,JSON.stringify(receipts),
       ]);

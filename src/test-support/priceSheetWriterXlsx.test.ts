@@ -1,3 +1,4 @@
+import {createHmac} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
@@ -74,4 +75,38 @@ test('el escritor conserva un XLSX binario por clave y relee el JSON histórico'
   const oldKey='2026/12/00000000-0000-4000-8000-000000000002.json';
   archive.set(oldKey,{id:'legacy',mimeType:'application/json',data:Buffer.from(JSON.stringify({contentBase64:'eA=='}))});
   assert.equal(run({action:'read',key:oldKey}).contentBase64,'eA==');
+});
+
+test('doPost rechaza sin firma y autentica el error de Drive con un código fijo', () => {
+  const source = readFileSync(new URL('../../apps-script/price-sheet-backup/Respaldo.gs',import.meta.url),'utf8');
+  const key = 'k'.repeat(40);
+  const nonce = '00000000-0000-4000-8000-000000000001';
+  const stamp = String(Date.now());
+  const payload = JSON.stringify({action:'read',key:'2027/01/'+nonce+'.xlsx'});
+  const sign = (value:string) => createHmac('sha256',key).update(value).digest('base64url');
+  let driveCalls = 0;
+  const props = new Map([['LISTAS_BACKUP_HMAC',key],['LISTAS_BACKUP_FOLDER_ID','root']]);
+  const doPost = runInNewContext(source+'\ndoPost',{
+    ContentService:{MimeType:{JSON:'json'},createTextOutput:(body:string)=>({setMimeType:()=>JSON.parse(body)})},
+    PropertiesService:{getScriptProperties:()=>({
+      getProperty:(name:string)=>props.get(name),
+      getProperties:()=>Object.fromEntries(props),
+      setProperty:(name:string,value:string)=>props.set(name,value),
+    })},
+    LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},
+    ScriptApp:{getOAuthToken:()=> 'synthetic'},
+    Utilities:{
+      computeHmacSha256Signature:(value:string,secret:string)=>createHmac('sha256',secret).update(value).digest(),
+      base64EncodeWebSafe:(value:Buffer)=>value.toString('base64url'),
+    },
+    UrlFetchApp:{fetch:()=>{driveCalls++;return {getResponseCode:()=>403};}},
+  });
+  const send = (signature:string) => doPost({postData:{contents:JSON.stringify({stamp,nonce,payload,signature})}});
+  assert.equal(send('').ok,false);
+  assert.equal(driveCalls,0);
+  const reply = send(sign(['listas-backup-request',stamp,nonce,payload].join('\n')));
+  assert.equal(driveCalls,1);
+  assert.equal(reply.nonce,nonce);
+  assert.equal(reply.payload,JSON.stringify({error:'drive_request'}));
+  assert.equal(reply.signature,sign(['listas-backup-response',nonce,reply.payload].join('\n')));
 });

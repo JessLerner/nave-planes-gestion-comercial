@@ -112,11 +112,29 @@ function llamarDriveListas_(url,options,asBytes = false) {
 
 function doPost(event) {
   const reply = value => ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+  let verified;
   try {
-    const {nonce,request,sign} = verificarSobreFirmadoListas_(event,'backup','LISTAS_BACKUP_HMAC',1450000);
-    const payload = JSON.stringify(procesarRespaldoListas_(request));
-    return reply({nonce,payload,signature:sign(['listas-backup-response',nonce,payload].join('\n'))});
+    verified = verificarSobreFirmadoListas_(event,'backup','LISTAS_BACKUP_HMAC',1450000);
   } catch (_) { return reply({ok:false}); }
+  const {nonce,request,sign} = verified;
+  let result;
+  try {
+    result = procesarRespaldoListas_(request);
+  } catch (error) {
+    const codes = {
+      'Falta destino de respaldo.':'destination_missing',
+      'Destino no disponible para el escritor.':'destination_unavailable',
+      'El respaldo requiere acceso restringido al propietario.':'privacy',
+      'La carpeta de período es ambigua.':'period_folder',
+      'No se pudo acreditar la carpeta privada del período.':'period_folder',
+      'Referencia de respaldo duplicada.':'duplicate',
+      'Propietario de respaldo inesperado.':'file_metadata',
+      'Drive no confirmó la operación.':'drive_request',
+    };
+    result = {error:Object.hasOwn(codes,error?.message) ? codes[error.message] : 'writer_operation'};
+  }
+  const payload = JSON.stringify(result);
+  return reply({nonce,payload,signature:sign(['listas-backup-response',nonce,payload].join('\n'))});
 }
 function verificarSobreFirmadoListas_(event, purpose, property, maxLength) {
   const raw = event && event.postData && event.postData.contents;

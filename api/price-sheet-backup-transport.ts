@@ -1,5 +1,16 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
+const writerErrorCodes = new Set([
+  'destination_missing','destination_unavailable','privacy','period_folder',
+  'duplicate','file_metadata','drive_request','writer_operation',
+]);
+
+export class PriceScriptResponseError extends Error {
+  constructor(readonly reason: string) {
+    super('No se pudo verificar la respuesta privada de Google.');
+  }
+}
+
 const webApp = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
 
 export function authenticatedPriceAppsScript(config: {
@@ -25,17 +36,21 @@ export function authenticatedPriceAppsScript(config: {
     if (response.status === 302 || response.status === 303) {
       const target = new URL(response.headers.get('location') ?? config.url);
       if (target.origin !== 'https://script.googleusercontent.com' || target.pathname !== '/macros/echo') {
-        throw new Error('Google no devolvió el resultado privado del escritor.');
+        throw new PriceScriptResponseError('redirect');
       }
       response = await fetch(target,{redirect:'error',signal});
     }
-    if (!response.ok) throw new Error('El escritor privado no respondió.');
+    if (!response.ok) throw new PriceScriptResponseError('http');
     const result = await response.json() as {nonce?:unknown; payload?:unknown; signature?:unknown} | null;
     if (!result || result.nonce !== nonce || typeof result.payload !== 'string' ||
         typeof result.signature !== 'string' || !/^[\w-]{43}$/.test(result.signature) ||
         !timingSafeEqual(Buffer.from(result.signature),Buffer.from(sign(['listas-'+config.purpose+'-response',nonce,result.payload].join('\n'))))) {
-      throw new Error('El resultado del respaldo no tiene una firma válida.');
+      throw new PriceScriptResponseError('signature');
     }
-    return JSON.parse(result.payload);
+    const signed = JSON.parse(result.payload) as {error?:unknown} | null;
+    if (config.purpose === 'backup' && typeof signed?.error === 'string' && writerErrorCodes.has(signed.error)) {
+      throw new PriceScriptResponseError(signed.error);
+    }
+    return signed;
   };
 }

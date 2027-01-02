@@ -16,20 +16,13 @@ import {
   FileText,
   CheckSquare,
   Square,
-  Sliders,
   Sparkles,
   Info,
   Terminal,
-  ShieldCheck,
   ShieldAlert,
-  ArrowRight,
-  ExternalLink,
   Copy,
-  Layers,
-  ChevronRight,
   Clock,
-  Eye,
-  X
+  Eye
 } from 'lucide-react';
 import {
   initAuth,
@@ -110,7 +103,7 @@ export const ExtractorHubModule: React.FC = () => {
 
   // Logs and System Stats
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
-  const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
+  const [, setSystemStats] = useState<SystemStats | null>(null);
 
   // Execution states & notifications
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
@@ -428,7 +421,7 @@ export const ExtractorHubModule: React.FC = () => {
       const finalRows = filterColumns(rowsToProcess, selectedColumns);
 
       // Step 1: Save in Nave backend API / cache
-      const ingestRes = await extractorApi.ingestData({
+      await extractorApi.ingestData({
         sheetName: sourceName,
         spreadsheetTitle,
         spreadsheetId,
@@ -473,7 +466,7 @@ export const ExtractorHubModule: React.FC = () => {
   const handleDownloadExtension = async () => {
     setIsDownloading(true);
     try {
-      const zipBlob = await downloadExtensionZip(apiBaseUrl, apiKey);
+      const zipBlob = await downloadExtensionZip(apiBaseUrl);
       const url = URL.createObjectURL(zipBlob);
       const a = document.createElement('a');
       a.href = url;

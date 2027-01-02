@@ -11,9 +11,6 @@ import { formatOperationalDate, periodState } from '../../utils/operationalCalen
 import {
   FileCheck2,
   PlusCircle,
-  ShieldCheck,
-  ShieldAlert,
-  AlertCircle,
   Car,
   Lock,
   Unlock,
@@ -21,9 +18,6 @@ import {
   XCircle,
   PhoneCall,
   Search,
-  Filter,
-  DollarSign,
-  Info,
 } from 'lucide-react';
 import {
   SalesOperation,
@@ -50,7 +44,6 @@ export const OperationsModule: React.FC<OperationsModuleProps> = ({ view = 'cant
     linkScoring,
     sellers,
     teams,
-    priceLists,
     currentUser,
     selectedTeamId,
     auditScoring,

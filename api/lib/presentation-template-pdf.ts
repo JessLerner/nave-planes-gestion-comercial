@@ -1,5 +1,4 @@
 import { PDFDocument } from 'pdf-lib';
-import { composePresentationDossiers, type RenderedAttachment } from './presentation-dossiers';
 
 export type FieldValues = Readonly<Record<string, string | null | undefined>>;
 
@@ -37,31 +36,4 @@ export function cashTotalInCents(paymentRows: readonly (number | null)[]) {
   const cents = paymentRows.reduce<number>((total, amount) => total + (amount ?? 0), 0);
   if (!Number.isSafeInteger(cents)) throw new Error('Total de Caja fuera de rango.');
   return cents;
-}
-
-export async function renderPresentationDossiers(input: {
-  salesMinute: PresentationTemplate;
-  cashSheet: PresentationTemplate;
-  salesFields: FieldValues;
-  cashFields: FieldValues;
-  paymentRows: readonly (number | null)[];
-  contractFront: Uint8Array;
-  administrativeAttachments: readonly RenderedAttachment[];
-  cashAttachments: readonly RenderedAttachment[];
-}) {
-  const cashFields = { ...input.cashFields,
-    cashTotal: new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' })
-      .format(cashTotalInCents(input.paymentRows) / 100),
-  };
-  const [salesMinute, cashSheet] = await Promise.all([
-    fillTemplate(input.salesMinute, input.salesFields),
-    fillTemplate(input.cashSheet, cashFields),
-  ]);
-  return composePresentationDossiers({
-    salesMinute,
-    cashSheet,
-    contractFront: input.contractFront,
-    administrativeAttachments: input.administrativeAttachments,
-    cashAttachments: input.cashAttachments,
-  });
 }

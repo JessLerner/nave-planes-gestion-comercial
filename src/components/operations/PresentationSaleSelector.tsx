@@ -1,7 +1,7 @@
 import { ArrowLeft, Check, ClipboardList, Clock, Download, FileText, Upload } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { presentationMinuteFields, presentationCashFields, presentationReplacementFields, presentationFieldChoices, type PresentationManualFields } from '../../types/presentation-document-fields';
-import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments as CashPayments, type PresentationPaymentLine, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
+import { aggregatePresentationPayments, maxPresentationPayments, presentationReceiptKinds, type PresentationCashPayments as CashPayments, presentationPaymentMethods, presentationPaymentLabels, presentationPaymentCompany, presentationPaymentCompanyFields } from '../../types/presentation-payments';
 import { useAuth } from '../../auth/AuthProvider';
 import { useOperationalCalendar } from '../../context/OperationalCalendarContext';
 import { periodState } from '../../utils/operationalCalendar';
@@ -871,7 +871,7 @@ function SalesMinuteDraft({ sale, token, initial, onConfirmed }: { sale: Detail;
 
 function DraftLink({ sale, token, onConfirmed }: { sale: Detail; token: string; onConfirmed: () => void }) {
   const [status, setStatus] = useState(sale.draft_status);
-  const [cashSeller, setCashSeller] = useState(sale.cash_seller_name ?? null);
+  const [cashSeller] = useState(sale.cash_seller_name ?? null);
   const [minute, setMinute] = useState<Minute>({
     sales_method: sale.sales_method ?? null,
     sales_details: sale.sales_details,

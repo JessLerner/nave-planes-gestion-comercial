@@ -2,14 +2,8 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   PieChart,
-  FileSpreadsheet,
-  AlertTriangle,
-  TrendingDown,
   User,
-  Layers,
   Search,
-  Filter,
-  DollarSign,
 } from 'lucide-react';
 import { formatARS } from '../../utils/businessLogic';
 

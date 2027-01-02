@@ -27,7 +27,6 @@ import {
   EMPTY_CANDIDATES,
   EMPTY_LEADS,
   EMPTY_PRICE_LIST,
-  EMPTY_RECOMMENDATIONS,
 } from '../data/dbDefaults';
 import { DatabaseConnectorConfig } from '../types/database';
 import { argentinaDate } from '../utils/commercialPeriod';
@@ -35,7 +34,6 @@ import {
   calculateTeamTarget,
   calculateWorkingDays,
   calculatePacing,
-  canPresentToFactory,
   countSalesForAdvances,
   validateAdvanceEligibility,
 } from '../utils/businessLogic';

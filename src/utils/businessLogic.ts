@@ -1,4 +1,4 @@
-import { ScoringStatus, BrandType, LeadSource, type SalesOperation } from '../types';
+import { ScoringStatus, type SalesOperation } from '../types';
 import { formatOperationalDate } from './operationalCalendar';
 
 /**

@@ -6,16 +6,11 @@ import {
   Server,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Settings,
-  Link,
   Code,
   Copy,
   Check,
   FileSpreadsheet,
-  Upload,
-  ArrowRight,
-  ShieldCheck,
 } from 'lucide-react';
 import { DatabaseConnectorConfig } from '../../types/database';
 
@@ -32,7 +27,6 @@ export const DatabaseConnectorsModule: React.FC = () => {
     sellers,
     teams,
     carteraMora,
-    importBulkData,
   } = useApp();
 
   const [selectedConnector, setSelectedConnector] = useState<DatabaseConnectorConfig | null>(null);

@@ -2,7 +2,7 @@ import type { PriceBackupDestination } from './price-sheet-backup';
 
 type BackupRequest =
   | { action: 'read'; key: string }
-  | { action: 'create'; key: string; contentBase64: string };
+  | { action: 'create'; key: string; contentBase64: string; displayName?: string };
 
 // The transport belongs to the server and must authenticate the dedicated writer.
 // No URL, bearer token or file content is exposed through the frontend.
@@ -21,9 +21,10 @@ export function priceBackupDestination(
       if (bytes.toString('base64') !== response.contentBase64) throw new Error('Respaldo con codificación inválida.');
       return bytes;
     },
-    async createIfAbsent(key,content) {
+    async createIfAbsent(key,content,displayName) {
       const response = await invokeAuthenticatedWriter({
         action:'create',key,contentBase64:Buffer.from(content).toString('base64'),
+        ...(displayName ? {displayName} : {}),
       }) as {created?:unknown} | null;
       if (typeof response?.created !== 'boolean') throw new Error('El escritor no confirmó la creación.');
     },

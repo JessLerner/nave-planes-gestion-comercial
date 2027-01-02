@@ -8,6 +8,13 @@ function procesarRespaldoListas_(request) {
   const mimeType = isWorkbook
     ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     : 'application/json';
+  if (isWorkbook && request.action === 'create') {
+    const pattern = /^Listas - [\p{L}\p{N}-]{1,60} - (\d{4}-(?:0[1-9]|1[0-2])) - v[1-9]\d{0,15}\.xlsx$/u;
+    const name = typeof request.displayName === 'string' && request.displayName.match(pattern);
+    if (!name || name[1] !== request.key.slice(0,7).replace('/','-')) {
+      throw new Error('Nombre comercial de respaldo inválido.');
+    }
+  }
   const folder = PropertiesService.getScriptProperties().getProperty('LISTAS_BACKUP_FOLDER_ID');
   if (!/^[\w-]+$/.test(folder || '')) throw new Error('Falta destino de respaldo.');
   const lock = LockService.getScriptLock();
@@ -43,7 +50,7 @@ function procesarRespaldoListas_(request) {
     if (typeof request.contentBase64 !== 'string' || request.contentBase64.length > 1400000 ||
         !/^[A-Za-z0-9+/]*={0,2}$/.test(request.contentBase64)) throw new Error('Contenido de respaldo inválido.');
     const boundary = 'listas_' + Utilities.getUuid();
-    const metadata = {name:filename,parents:[monthFolder],mimeType,
+    const metadata = {name:isWorkbook ? request.displayName : filename,parents:[monthFolder],mimeType,
       appProperties:{listasVersion:request.key}};
     const prefix = '--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+
       JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: '+mimeType+'\r\n\r\n';

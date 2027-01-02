@@ -6,6 +6,7 @@ export type PriceBackup = {
   snapshotHash: string;
   content: Uint8Array;
   format?: 'xlsx';
+  displayName?: string;
   verifyContent?: (content: Uint8Array) => void;
 };
 
@@ -17,7 +18,7 @@ export type PriceBackupReceipt = {
 export type PriceBackupDestination = {
   read(key: string): Promise<Uint8Array | null>;
   // The destination must implement atomic creation by key, including across workers.
-  createIfAbsent(key: string, content: Uint8Array): Promise<void>;
+  createIfAbsent(key: string, content: Uint8Array, displayName?: string): Promise<void>;
 };
 
 export type ConfirmedPriceBackup = PriceBackupReceipt & {
@@ -46,7 +47,7 @@ export async function backupBeforePricePromotion(
     let saved = await destination.read(key);
     if (saved === null) {
       try {
-        await destination.createIfAbsent(key,version.content);
+        await destination.createIfAbsent(key,version.content,version.displayName);
       } catch {
         // A lost response can follow a successful write. Only a verified read
         // may confirm the copy, never the create response alone.

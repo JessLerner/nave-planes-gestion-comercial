@@ -3,13 +3,16 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
+import {priceWorkbookDisplayName} from '../../api/price-sheet-confirm';
+import {backupBeforePricePromotion} from '../../api/price-sheet-backup';
+import {priceBackupDestination} from '../../api/price-sheet-backup-destination';
 
-test('el escritor conserva un XLSX binario por clave y relee el JSON histórico', () => {
+test('el escritor conserva un XLSX binario por clave y relee el JSON histórico', async () => {
   const source = readFileSync(new URL('../../apps-script/price-sheet-backup/Respaldo.gs',import.meta.url),'utf8');
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet([['Modelo','Cuota'],['Sintético',1234.56]]),'Lista');
   const bytes: Buffer = XLSX.write(workbook,{type:'buffer',bookType:'xlsx'});
-  const archive = new Map<string,{id:string;mimeType:string;data:Buffer}>();
+  const archive = new Map<string,{id:string;mimeType:string;data:Buffer;name?:string}>();
   let copies = 0;
   const folder = (id:string,parent:string) => ({id,ownedByMe:true,parents:[parent],capabilities:{canAddChildren:true}});
   const run = runInNewContext(source+'\nprocesarRespaldoListas_',{
@@ -29,7 +32,7 @@ test('el escritor conserva un XLSX binario por clave y relee el JSON histórico'
         const offset=sections[1].indexOf('\r\n\r\n')+4;
         const data=Buffer.from(sections[1].slice(offset),'latin1');
         const id='copy-'+(++copies);
-        archive.set(metadata.appProperties.listasVersion,{id,mimeType:metadata.mimeType,data});
+        archive.set(metadata.appProperties.listasVersion,{id,mimeType:metadata.mimeType,data,name:metadata.name});
         json={id};
       } else if(url.pathname.endsWith('/permissions')) {
         json={permissions:[{type:'user',role:'owner'}]};
@@ -50,8 +53,20 @@ test('el escritor conserva un XLSX binario por clave y relee el JSON histórico'
   });
   const key='2026/12/00000000-0000-4000-8000-000000000001.xlsx';
   const contentBase64=bytes.toString('base64');
-  assert.equal(run({action:'create',key,contentBase64}).created,true);
-  assert.equal(run({action:'create',key,contentBase64}).created,false);
+  const displayName=priceWorkbookDisplayName('Jeep/RAM','2026-12',7);
+  assert.equal(displayName,'Listas - Jeep-RAM - 2026-12 - v7.xlsx');
+  assert.equal(priceWorkbookDisplayName('Citroën','2026-12',2),'Listas - Citroën - 2026-12 - v2.xlsx');
+  assert.throws(()=>run({action:'create',key,contentBase64,displayName:displayName.replace('2026-12','2027-01')}),/Nombre comercial/);
+  const destination=priceBackupDestination(async request=>run(request));
+  const version={versionId:key.split('/')[2].slice(0,-5),period:'2026-12',snapshotHash:'a'.repeat(64),
+    format:'xlsx' as const,displayName,content:bytes};
+  for(let attempt=0;attempt<2;attempt++) {
+    await backupBeforePricePromotion([version],destination,async ([receipt])=>{
+      assert.equal(receipt.key,key);
+    });
+  }
+  assert.equal(run({action:'create',key,contentBase64,displayName:displayName.replace('v7','v8')}).created,false);
+  assert.equal(archive.get(key)?.name,displayName);
   const saved=run({action:'read',key});
   assert.deepEqual(Buffer.from(saved.contentBase64,'base64'),bytes);
   assert.equal(XLSX.read(Buffer.from(saved.contentBase64,'base64')).Sheets.Lista.B2.v,1234.56);

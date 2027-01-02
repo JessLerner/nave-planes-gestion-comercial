@@ -8,10 +8,19 @@ import {encodePriceWorkbook, readVerifiedPriceWorkbook, type PriceWorkbookSnapsh
 type Writer = Parameters<typeof runPriceListUpdate>[2]['invokeWriter'];
 
 type Prepared = Pick<PriceBackup,'versionId'|'period'|'snapshotHash'> & {
-  contentBase64:string; workbookDigest?:string;
+  brand:string; versionNumber:number; contentBase64:string; workbookDigest?:string;
 };
 
 const hash = (content:Uint8Array) => createHash('sha256').update(content).digest('hex');
+
+export function priceWorkbookDisplayName(brand:string,period:string,versionNumber:number) {
+  const label = brand.normalize('NFC').replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'');
+  if (!label || label.length > 60 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period) ||
+      !Number.isSafeInteger(versionNumber) || versionNumber < 1) {
+    throw new Error('No se pudo identificar el nombre comercial del respaldo.');
+  }
+  return 'Listas - '+label+' - '+period+' - v'+versionNumber+'.xlsx';
+}
 
 export async function readPriceHistoryBackup(destination:PriceBackupDestination, receipt:ConfirmedPriceBackup, period:string) {
   const prefix = period.replace('-','/') + '/' + receipt.versionId;
@@ -50,7 +59,8 @@ export async function resumePreparedPriceSheet(db: PoolClient, jobId: string, in
       }
       const verifyContent = (bytes:Uint8Array) => { readVerifiedPriceWorkbook(bytes,version); };
       verifyContent(content);
-      return {metadata:{...version,workbookDigest},backup:{...version,content,format:'xlsx' as const,verifyContent}};
+      const displayName = priceWorkbookDisplayName(version.brand,version.period,version.versionNumber);
+      return {metadata:{...version,workbookDigest},backup:{...version,content,displayName,format:'xlsx' as const,verifyContent}};
     });
     const pinned = await db.query(`update public.price_sheet_jobs set prepared_batch=$3::jsonb
       where id=$1 and state='running' and backup_attempts=$2`,[

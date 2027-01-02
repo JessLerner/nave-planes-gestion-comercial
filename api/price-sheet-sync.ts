@@ -14,7 +14,7 @@ export async function stagePriceSheet(db: PoolClient, userId: string, sourceId: 
   if (!visible.length) throw new Error('La hoja no tiene listas de marcas visibles.');
   const expected = Object.keys(sheetBrands);
   if (expected.some(name=>!tabs.some(tab=>brandKey(tab)===name))) throw new Error('La fuente no contiene todas las pestañas comerciales esperadas.');
-  const results: Array<{brand:string;status:'pending_review'|'unchanged'|'error'|'indeterminate';message?:string; prepared?: {brand:string;versionId:string;baseId:string|null;period:string;snapshotHash:string;digest:string;contentBase64:string}}> = [];
+  const results: Array<{brand:string;status:'pending_review'|'unchanged'|'error'|'indeterminate';message?:string; prepared?: {brand:string;versionId:string;versionNumber:number;baseId:string|null;period:string;snapshotHash:string;digest:string;contentBase64:string}}> = [];
   for (const tab of visible) {
     const brand = sheetBrands[brandKey(tab)];
     await db.query('savepoint sheet_brand');
@@ -35,21 +35,21 @@ export async function stagePriceSheet(db: PoolClient, userId: string, sourceId: 
           continue;
         }
       }
-      const prepare = (versionId:string) => {
+      const prepare = (versionId:string,versionNumber:number) => {
         const content = Buffer.from(JSON.stringify({source,sheetTitle,tabTitle:tab.title}));
-        return {brand,versionId,baseId:current?.id ?? null,period:source.effectiveDate.slice(0,7),
+        return {brand,versionId,versionNumber,baseId:current?.id ?? null,period:source.effectiveDate.slice(0,7),
           snapshotHash:hash,digest:createHash('sha256').update(content).digest('hex'),contentBase64:content.toString('base64')};
       };
       const pending = (await db.query(
-        "select id from public.price_list_versions where brand=$1 and status='draft' and sheet_snapshot_hash=$2 and based_on_version_id is not distinct from $3::uuid limit 1",
+        "select id,version_number from public.price_list_versions where brand=$1 and status='draft' and sheet_snapshot_hash=$2 and based_on_version_id is not distinct from $3::uuid limit 1",
         [brand,hash,current?.id ?? null])).rows[0];
       if (current?.hash === hash || pending) {
         await db.query(`insert into public.price_list_import_audit(actor_id,source_id,source_tab,brand,effective_date,previous_version_id,previous_snapshot_hash,new_snapshot_hash,outcome,changed_summary) values($1,$2,$3,$4,$5,$6,$7,$8,'unchanged',$9::jsonb)`,[userId,sourceId,tab.title,brand,source.effectiveDate,current?.id ?? null,current?.hash ?? null,hash,JSON.stringify({reason:'snapshot_identical'})]);
         results.push(current?.hash === hash ? {brand,status:'unchanged'} :
-          {brand,status:'pending_review',prepared:requiresBackup ? prepare(pending.id) : undefined});
+          {brand,status:'pending_review',prepared:requiresBackup ? prepare(pending.id,pending.version_number) : undefined});
       } else {
-        const version = (await db.query<{id:string}>(
-          "insert into public.price_list_versions(brand,name,effective_date,version_number,status,created_by,sheet_snapshot_hash,based_on_version_id,sheet_source_id,sheet_source_tab) select $1,$2,$3,coalesce(max(version_number),0)+1,'draft',$4,$5,$6,$7,$8 from public.price_list_versions where brand=$1 and effective_date=$3 returning id",
+        const version = (await db.query<{id:string;version_number:number}>(
+          "insert into public.price_list_versions(brand,name,effective_date,version_number,status,created_by,sheet_snapshot_hash,based_on_version_id,sheet_source_id,sheet_source_tab) select $1,$2,$3,coalesce(max(version_number),0)+1,'draft',$4,$5,$6,$7,$8 from public.price_list_versions where brand=$1 and effective_date=$3 returning id,version_number",
           [brand,'Lista '+brand+' '+source.effectiveDate,source.effectiveDate,userId,hash,current?.id ?? null,sourceId,tab.title])).rows[0];
         for (const [index,item] of source.items.entries()) {
           const saved = (await db.query<{id:string}>(
@@ -61,7 +61,7 @@ export async function stagePriceSheet(db: PoolClient, userId: string, sourceId: 
           }
         }
         await db.query(`insert into public.price_list_import_audit(actor_id,source_id,source_tab,brand,effective_date,previous_version_id,previous_snapshot_hash,new_version_id,new_snapshot_hash,outcome,changed_summary) values($1,$2,$3,$4,$5,$6,$7,$8,$9,'drafted',$10::jsonb)`,[userId,sourceId,tab.title,brand,source.effectiveDate,current?.id ?? null,current?.hash ?? null,version.id,hash,JSON.stringify({items:source.items.length})]);
-        results.push({brand,status:'pending_review',prepared:requiresBackup ? prepare(version.id) : undefined});
+        results.push({brand,status:'pending_review',prepared:requiresBackup ? prepare(version.id,version.version_number) : undefined});
       }
       await db.query('release savepoint sheet_brand');
     } catch (error) {

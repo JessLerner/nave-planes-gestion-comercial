@@ -1,9 +1,13 @@
 // Call only from the authenticated server entry point once approved.
 function procesarRespaldoListas_(request) {
   if (!request || !['read','create'].includes(request.action) ||
-      !/^\d{4}\/(0[1-9]|1[0-2])\/[a-f0-9-]{36}\.json$/i.test(request.key)) {
+      !/^\d{4}\/(0[1-9]|1[0-2])\/[a-f0-9-]{36}\.(?:json|xlsx)$/i.test(request.key)) {
     throw new Error('Solicitud de respaldo inválida.');
   }
+  const isWorkbook = request.key.endsWith('.xlsx');
+  const mimeType = isWorkbook
+    ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    : 'application/json';
   const folder = PropertiesService.getScriptProperties().getProperty('LISTAS_BACKUP_FOLDER_ID');
   if (!/^[\w-]+$/.test(folder || '')) throw new Error('Falta destino de respaldo.');
   const lock = LockService.getScriptLock();
@@ -29,20 +33,25 @@ function procesarRespaldoListas_(request) {
     const existing = legacy || current;
 
     if (existing) {
-      if (!existing.ownedByMe) throw new Error('Propietario de respaldo inesperado.');
+      if (!existing.ownedByMe || existing.mimeType !== mimeType) throw new Error('Propietario de respaldo inesperado.');
       comprobarPrivacidadListas_(api,existing.id);
       if (request.action === 'create') return {created:false};
-      return llamarDriveListas_(api + 'files/' + existing.id + '?alt=media').body;
+      const media = llamarDriveListas_(api + 'files/' + existing.id + '?alt=media',undefined,isWorkbook).body;
+      return isWorkbook ? {contentBase64:Utilities.base64Encode(media)} : media;
     }
     if (request.action === 'read') return {contentBase64:null};
     if (typeof request.contentBase64 !== 'string' || request.contentBase64.length > 1400000 ||
         !/^[A-Za-z0-9+/]*={0,2}$/.test(request.contentBase64)) throw new Error('Contenido de respaldo inválido.');
     const boundary = 'listas_' + Utilities.getUuid();
-    const metadata = {name:filename,parents:[monthFolder],mimeType:'application/json',
+    const metadata = {name:filename,parents:[monthFolder],mimeType,
       appProperties:{listasVersion:request.key}};
-    const payload = '--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+
-      JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n'+
-      JSON.stringify({contentBase64:request.contentBase64})+'\r\n--'+boundary+'--';
+    const prefix = '--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+
+      JSON.stringify(metadata)+'\r\n--'+boundary+'\r\nContent-Type: '+mimeType+'\r\n\r\n';
+    const suffix = '\r\n--'+boundary+'--';
+    const payload = isWorkbook
+      ? Utilities.newBlob(prefix).getBytes().concat(Utilities.base64Decode(request.contentBase64),
+        Utilities.newBlob(suffix).getBytes())
+      : prefix + JSON.stringify({contentBase64:request.contentBase64}) + suffix;
     llamarDriveListas_('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{
       method:'post',contentType:'multipart/related; boundary='+boundary,payload,
     });
@@ -53,7 +62,7 @@ function procesarRespaldoListas_(request) {
 function buscarCopiaListas_(api,folder,key) {
   const filter = "'" + folder + "' in parents and trashed=false and appProperties has { key='listasVersion' and value='" + key + "' }";
   const found = llamarDriveListas_(api + 'files?q=' + encodeURIComponent(filter) +
-    '&fields=nextPageToken,files(id,ownedByMe)&pageSize=2').body;
+    '&fields=nextPageToken,files(id,ownedByMe,mimeType)&pageSize=2').body;
   if (found.nextPageToken || found.files.length > 1) throw new Error('Referencia de respaldo duplicada.');
   return found.files[0] || null;
 }
@@ -83,7 +92,7 @@ function comprobarPrivacidadListas_(api,id) {
   }
 }
 
-function llamarDriveListas_(url,options) {
+function llamarDriveListas_(url,options,asBytes = false) {
   const response = UrlFetchApp.fetch(url,{
     ...options, headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},
     followRedirects:false,muteHttpExceptions:true,
@@ -91,7 +100,7 @@ function llamarDriveListas_(url,options) {
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
     throw new Error('Drive no confirmó la operación.');
   }
-  return {body:JSON.parse(response.getContentText())};
+  return {body:asBytes ? response.getContent() : JSON.parse(response.getContentText())};
 }
 
 function doPost(event) {

@@ -48,6 +48,7 @@ export type PriceListsResponse = {
 async function request<T>(token: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/price-lists', {
     ...init,
+    signal: init?.signal ? AbortSignal.any([init.signal,AbortSignal.timeout(35000)]) : AbortSignal.timeout(35000),
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init?.headers },
   });
   const payload = await response.json() as T & { message?: string; success?: boolean };

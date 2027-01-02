@@ -96,7 +96,9 @@ export async function receivePriceSheet(request: Request, connect: (() => Promis
       }
     } catch {
       await db.query('rollback to savepoint sheet_payload');
-      message = 'No se pudo leer o validar la fuente. Se conservaron las listas vigentes.';
+      message = payload.error === true && payload.deliveryRejected === true
+        ? 'Google inició la actualización, pero el receptor rechazó la firma de la entrega. Se conservaron las listas vigentes.'
+        : 'No se pudo leer o validar la fuente. Se conservaron las listas vigentes.';
     }
     if (job.requires_backup && !message && prepared?.length) {
       await db.query(`update public.price_sheet_jobs set state='running',lease_until=null,

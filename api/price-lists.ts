@@ -77,7 +77,7 @@ export default async function handler(request: Request, response: Response) {
       }
       if (!process.env.PRICE_SHEETS_SPREADSHEET_ID) return response.status(503).json({success:false,message:'La fuente de Listas no está configurada.'});
       const job = await enqueueSheetJob(db,userId,withBackup);
-      const confirmed = await advanceJob(job.id,job.state);
+      const confirmed = withBackup ? job : await advanceJob(job.id,job.state);
       return response.status(202).json({success:true,job:confirmed});
     }
     if (request.method !== 'GET') return response.status(405).json({success:false,message:'Método no permitido.'});

@@ -29,6 +29,7 @@ export const PriceListModule: React.FC = () => {
     setVersionId('');
     setResults([]);
     setMessage('');
+    setPollPaused(false);
     if (!token) return;
     let active = true;
     void getPriceLists(token).then(value => { if (active) setData(value); })
@@ -39,9 +40,13 @@ export const PriceListModule: React.FC = () => {
   const bridge = data?.can_sync;
   const jobActive = job?.state === 'pending' || job?.state === 'running';
   const [pollError,setPollError] = useState(false);
+  const [pollPaused,setPollPaused] = useState(false);
+  const [pollRevision,setPollRevision] = useState(0);
   useEffect(() => {
-    if (!bridge || !token || (job && !jobActive)) return;
+    if (!bridge || !token || pollPaused || (job && !jobActive)) return;
     const controller = new AbortController();
+    const deadline = Date.now()+12*60_000;
+    let failures = 0;
     let timer: ReturnType<typeof setTimeout>;
     async function poll(accessToken: string) {
       try {
@@ -49,10 +54,8 @@ export const PriceListModule: React.FC = () => {
         if (controller.signal.aborted) return;
         setLastSuccess(lastSuccessAt);
         setPollError(false);
+        failures = 0;
         if (next && next.state !== 'pending' && next.state !== 'running') {
-          const refreshed = await getPriceLists(accessToken);
-          if (controller.signal.aborted) return;
-          setData(refreshed);
           setResults(next.results ?? []);
           setJob(next);
           return;
@@ -61,13 +64,29 @@ export const PriceListModule: React.FC = () => {
         if (!next) return;
       } catch {
         if (controller.signal.aborted) return;
+        failures++;
         setPollError(true);
+      }
+      if (failures >= 4 || Date.now() >= deadline) {
+        setPollPaused(true);
+        return;
       }
       timer = setTimeout(() => void poll(accessToken),2000);
     }
     void poll(token);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [bridge, token, job?.id, jobActive]);
+  }, [bridge, token, job?.id, jobActive, pollPaused, pollRevision]);
+
+  useEffect(() => {
+    if (!token || job?.state !== 'success') return;
+    let active = true;
+    void getPriceLists(token).then(refreshed => {
+      if (active) setData(refreshed);
+    }).catch(() => {
+      if (active) setMessage('La actualización terminó. No se pudo recargar el listado en esta pantalla.');
+    });
+    return () => { active = false; };
+  }, [token, job?.state, job?.id]);
 
   const update = async () => {
     if (!token || working || jobActive) return;
@@ -77,13 +96,15 @@ export const PriceListModule: React.FC = () => {
     try {
       const response = await syncMonthlyPriceSheet(token);
       setPollError(false);
+      setPollPaused(false);
       setJob(response.job);
       if (response.job.state === 'success' || response.job.state === 'error') {
         setResults(response.job.results ?? []);
-        setData(await getPriceLists(token));
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'No se pudo actualizar.');
+      setPollPaused(false);
+      setPollRevision(revision=>revision+1);
     } finally { setWorking(false); }
   };
   const versions = (data?.versions ?? []).filter(version => !month || version.effective_date.slice(0, 7) === month);
@@ -134,12 +155,16 @@ export const PriceListModule: React.FC = () => {
       {message && <p>{message}</p>}
       {job && <p>{{
         pending: 'En espera de que Google Sheets tome la solicitud',
-        running: job.results?.some(result=>result.status === 'pending_review') ? 'Confirmando respaldo privado' : 'Actualización en curso',
+        running: job.results?.some(result=>result.status === 'pending_review') ? 'Confirmando respaldo privado' : 'Google Sheets está leyendo y entregando la lista',
         success: results.length > 0 && results.every(result => result.status === 'unchanged')
           ? 'Google Sheets no tiene cambios' : 'Actualización finalizada',
         error: job.message ?? 'La actualización terminó con errores',
       }[job.state]}</p>}
-      {pollError && bridge && <p>No se pudo consultar el estado. Reintentando…</p>}
+      {pollError && bridge && !pollPaused && <p>No se pudo consultar el estado. Reintentando…</p>}
+      {pollPaused && bridge && <div>
+        <p>Se pausó el seguimiento. Podés consultar el resultado del mismo pedido.</p>
+        <button type="button" className="underline" onClick={() => { setPollError(false); setPollPaused(false); }}>Reanudar seguimiento</button>
+      </div>}
       {results.length > 0 && <ul>{results.map(result => <li key={result.brand}>
         {result.brand} · {result.status === 'published' ? 'Actualizada' : result.status === 'pending_review' ? 'Pendiente de respaldo' : result.status === 'unchanged' ? 'Sin cambios' : result.message ?? 'Error. Se conservó la última lista válida.'}
       </li>)}</ul>}

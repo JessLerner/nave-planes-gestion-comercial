@@ -14,15 +14,21 @@ function actualizarListas_(jobId) {
     const send = payload => {
       const body = JSON.stringify({ sourceId, leaseId, ...payload });
       const stamp = String(Date.now());
+      const utf8 = value => Utilities.newBlob(value,'application/json; charset=UTF-8').getBytes();
+      const bytes = utf8(body);
       const signature = Utilities.base64EncodeWebSafe(
-        Utilities.computeHmacSha256Signature(stamp + '\n' + body,key),
+        Utilities.computeHmacSha256Signature(utf8(stamp + '\n').concat(bytes),utf8(key)),
       ).replace(/=+$/,'');
       const response = UrlFetchApp.fetch(url,{
-        method:'post',contentType:'application/json',payload:body,
+        method:'post',contentType:'application/json; charset=UTF-8',payload:bytes,
         headers:{'X-Listas-Time':stamp,'X-Listas-Signature':signature},
         muteHttpExceptions:true,followRedirects:false,
       });
-      if (response.getResponseCode() !== 200) throw new Error('Receptor de Listas: HTTP '+response.getResponseCode());
+      if (response.getResponseCode() !== 200) {
+        const failure = new Error('El receptor no aceptó el pedido de Listas.');
+        failure.status = response.getResponseCode();
+        throw failure;
+      }
       return JSON.parse(response.getContentText());
     };
     const { job,mode } = send({ action:'claim',jobId });
@@ -35,7 +41,17 @@ function actualizarListas_(jobId) {
       outcome = { error:true };
     }
     const completion = { action:'complete',jobId:job.id,...outcome };
-    try { send(completion); } catch (_) { send(completion); }
+    try {
+      send(completion);
+    } catch (first) {
+      try {
+        send(completion);
+      } catch (second) {
+        if (first.status !== 401 || second.status !== 401) throw second;
+        send({action:'complete',jobId:job.id,error:true,deliveryRejected:true});
+        return;
+      }
+    }
     console.log(JSON.stringify({ module:'listas',jobId:job.id,status:'entregado' }));
   } finally { lock.releaseLock(); }
 }

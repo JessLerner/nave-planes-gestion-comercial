@@ -129,7 +129,7 @@
 
 | Aspecto | Evaluación |
 | --- | --- |
-| Evidencia | OCR local Stellantis y parsers mecánicos. La decisión previa de listas excluía IA. Dependencia `@google/genai` existe, pero no se observó flujo productivo de IA para listas. |
+| Evidencia | OCR local Stellantis y parsers mecánicos. La decisión previa de listas excluía IA. En el corte de esta matriz figuraba `@google/genai`; no se observó flujo productivo de IA para listas. |
 | Brecha/decisión | Definir si IA se incorpora como propuesta no autoritativa. No sustituye parser, fuente, confirmación ni publicación. |
 | Reutilizable | Upload/documentos, OCR, modelo de borrador y revisión de listas. |
 | Riesgos | Alucinación de importes, privacidad de documentos, costo, trazabilidad y cambios de formato. |

@@ -1,5 +1,7 @@
 # Estado real de NAVE.Plan
 
+Para empezar hoy, usar la [guía de desarrollo](README.md) y el Panel. Este documento conserva evidencia del corte indicado a continuación.
+
 **Corte:** 06/11/2026 · **Base:** checkout local, `AGENTS.md`, Documento Maestro, Plan Maestro, migraciones y validaciones locales; reconciliación remota controlada.
 **Alcance de este documento:** distingue evidencia local de la verificación puntual efectuada en Supabase `main / PRODUCTION`. No certifica por sí solo despliegue de Cloudflare, datos reales ni todos los flujos de producción.
 

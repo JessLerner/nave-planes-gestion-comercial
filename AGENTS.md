@@ -51,6 +51,13 @@ Trabajar sólo sobre el alcance pedido. Preservar los circuitos existentes y no 
 - **App Control Operaciones:** existe una Edge Function de lectura que exige vendedores `{ name, active }` y no modifica Parte Diario. La disponibilidad de Apps Script, sus secretos y su programación no están verificados por el repositorio.
 - **Listas/circulares y otros módulos:** distinguir siempre código/migraciones existentes de flujos pendientes de validación funcional, autorización y despliegue.
 
+## Base y cierre de cada cambio
+
+- Antes de abrir una rama o worktree, verificar el SHA de main remoto y las reservas del Panel. La guía de entrada está en [docs/README.md](docs/README.md). Crear una base aislada y preservar cualquier cambio local ajeno.
+- Buscar implementaciones y pruebas existentes antes de agregar otras. Si se reemplaza código, verificar consumidores de UI, APIs, cron, scripts y contratos externos antes de retirar la versión anterior. Mantener las pruebas que acreditan el contrato vigente.
+- Usar el diagnóstico de TypeScript para símbolos no utilizados y revisar el manifiesto y lockfile si cambia una dependencia. Ejecutar sólo verificaciones relacionadas con el lote y registrar su revisión y resultado en el Panel.
+- Al cerrar, registrar la rama, el SHA, el estado de integración y las reservas. Antes de dar de baja un worktree o rama, comprobar que esté limpio y que su historia o cambios estén preservados según corresponda.
+
 ## Migraciones y Supabase local
 
 - Crear migraciones incrementales, ordenadas y revisables en `supabase/migrations/`; no editar ni reordenar migraciones históricas aplicadas.

@@ -44,18 +44,6 @@ export function formatNumberWithThousands(val: number | string): string {
 }
 
 /**
- * Genera un ID de venta único y secuencial
- */
-export function generateSaleId(): string {
-  const now = new Date();
-  const year = String(now.getFullYear()).slice(-2);
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  return `VTA-${year}${month}${day}-${randomSuffix}`;
-}
-
-/**
  * Obtiene la fecha actual en formato YYYY-MM-DD para el input type="date"
  */
 export function getTodayDateString(): string {
@@ -64,20 +52,4 @@ export function getTodayDateString(): string {
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
-}
-
-/**
- * Formatea una fecha ISO a legible DD/MM/AAAA
- */
-export function formatDateLegible(dateStr: string): string {
-  if (!dateStr) return '';
-  try {
-    const [year, month, day] = dateStr.split('-');
-    if (year && month && day) {
-      return `${day}/${month}/${year}`;
-    }
-    return dateStr;
-  } catch {
-    return dateStr;
-  }
 }

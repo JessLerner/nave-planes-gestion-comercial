@@ -47,8 +47,6 @@ export interface UsadoPricingConfig {
 export type SenaOCompleta = 'Completa' | 'Seña' | 'Descuento Aprobado';
 // Valores nuevos persistidos en la columna existente "Normal/Ultra".
 export type ModalidadCuota = 'normal_1' | 'normal_3' | 'ultra';
-// Las filas anteriores no se migran: se conservan tal como fueron almacenadas.
-export type ModalidadCuotaHistorica = ModalidadCuota | 'Normal' | 'Ultra' | '';
 export type EntregaUsado = 'Sí' | 'No';
 export type RespuestaSiNo = 'Sí' | 'No';
 
@@ -60,8 +58,6 @@ export const AUTORIZADORES_DESCUENTO = [
   'Leonardo Soldano',
   'Otro',
 ] as const;
-
-export type AutorizadorDescuento = (typeof AUTORIZADORES_DESCUENTO)[number];
 
 export interface VentaFormData {
   fecha: string; // AAAA-MM-DD
@@ -91,17 +87,4 @@ export interface VentaFormData {
   equipoVenta: string;
   vendedor: string;
   origenDato: string;
-}
-
-export interface VentaRecord extends Omit<VentaFormData, 'modalidadCuota'> {
-  modalidadCuota: ModalidadCuotaHistorica;
-  timestamp: number;
-  syncStatus: 'synced' | 'pending' | 'error';
-  errorMessage?: string;
-}
-
-export interface SheetsConfig {
-  webAppUrl: string;
-  spreadsheetId?: string;
-  sheetNameDestino: string;
 }
